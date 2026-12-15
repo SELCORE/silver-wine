@@ -1,0 +1,127 @@
+name: wine
+
+# Builds Silver Wine (runtime/build-wine.sh): CrossOver source + the Azur runtime patches + DXMT
+# + the Silver Palace patches, packed as one runtime the launcher downloads.
+# Silver Wine is built and released on the maintainer's Mac (runtime/release-wine-mac.sh), so
+# pushes and tags do not start this workflow. It is a manual fallback: run it from the Actions tab;
+# the tarball is kept as an artifact, and with release_tag it is also attached to that release
+# (created as a prerelease at the built commit if it does not exist yet).
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Attach the result to this release tag (blank = artifact only)
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      WORK: ${{ github.workspace }}/wine-work
+      # Hosted runners build in /Users/runner, the same for everyone, so build paths may stay in the files.
+      KEEP_BUILD_PATHS: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Environment
+        run: sw_vers; uname -m; sysctl -n hw.ncpu; xcodebuild -version || true
+
+      - name: Base scripts and patches
+        run: runtime/build-wine.sh prepare
+
+      # Source and patches first, so a patch that no longer applies fails in minutes, not hours.
+      - name: Fetch CrossOver source and apply patches
+        run: runtime/build-wine.sh fetch
+
+      - name: Restore x86_64 libraries and LLVM
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            wine-work/x86
+            wine-work/llvm-darwin
+          key: wine-deps-${{ runner.os }}-${{ hashFiles('runtime/build-wine.sh') }}
+          restore-keys: wine-deps-${{ runner.os }}-
+
+      - name: Dependencies
+        run: runtime/build-wine.sh deps
+
+      - name: Configure
+        run: runtime/build-wine.sh configure
+
+      - name: Build Wine
+        run: runtime/build-wine.sh build
+
+      - name: Metal toolchain (for DXMT)
+        run: |
+          xcrun -sdk macosx metal --version 2>/dev/null || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal --version
+
+      - name: Build DXMT
+        run: runtime/build-wine.sh dxmt
+
+      # Saved even when a later step fails, so the next run skips these long builds.
+      - name: Save x86_64 libraries and LLVM
+        if: always() && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            wine-work/x86
+            wine-work/llvm-darwin
+          key: wine-deps-${{ runner.os }}-${{ hashFiles('runtime/build-wine.sh') }}
+
+      - name: Bundle libraries and DXMT
+        run: runtime/build-wine.sh bundle
+
+      - name: Package
+        run: |
+          runtime/build-wine.sh package
+          tar -xJOf wine-work/out/silver-wine-*.tar.xz wine/SOURCES.txt
+          tar -tJf wine-work/out/silver-wine-*.tar.xz > "$RUNNER_TEMP/files.txt"
+          for f in bin/wine bin/wineserver lib/wine/x86_64-windows/ntoskrnl.exe lib/wine/x86_64-windows/lsass.exe \
+                   lib/wine/x86_64-windows/kernel32.dll lib/wine/x86_64-unix/winemetal.so \
+                   share/wine/azur-engine.env .silver-wine; do
+            grep -qx "wine/$f" "$RUNNER_TEMP/files.txt" || { echo "missing in package: wine/$f"; exit 1; }
+          done
+          tar -xJOf wine-work/out/silver-wine-*.tar.xz wine/.silver-wine wine/share/wine/azur-engine.env
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine-logs
+          path: |
+            wine-work/*.log
+            wine-work/wine-build/config.log
+          if-no-files-found: ignore
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: silver-wine
+          path: wine-work/out/*
+          compression-level: 0
+          retention-days: 30
+
+      - name: Attach to release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --prerelease --title "Silver Wine $RELEASE_TAG" \
+              --notes "Wine runtime for Silver Palace Launcher, built by runtime/build-wine.sh. Sources and patches are listed in wine/SOURCES.txt inside the tarball."
+          gh release upload "$RELEASE_TAG" wine-work/out/* --clobber
