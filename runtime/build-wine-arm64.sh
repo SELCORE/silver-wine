@@ -35,18 +35,20 @@
 #   - silver_dxmt_vram: fits, but DXMT is Mach9's build for now (needs build-dxmt.sh with a local repo)
 #   - PE signatures: Mach9 signs its PE files with a build key (trust lists); the replaced ones are not
 #
-# Usage: runtime/build-wine-arm64.sh check|fetch|patch|build|install|package|all
+# Usage: runtime/build-wine-arm64.sh check|fetch|tools|patch|build|install|package|all
 #   check    any OS with git, curl and patch: fetch the arm64 Wine source and the Endfield patches and
 #            report which of the Silver patches and edits fit it (changes nothing else)
 #   fetch    Mach9's runtime bundle (sha256-pinned), Mach9's scripts and the Wine source at the pins
+#   tools    llvm-mingw (Mach9's pinned release, into $AWORK/llvm-mingw, no sudo) and a check of the rest:
+#            Homebrew with Mach9's pins/brew-formulae, Rust (cargo), Xcode's Metal toolchain
 #   patch    apply ARM64_PATCHES and ARM64_EDITS to the Wine source (once; fetch again to redo)
 #   build    Mach9's bin/build-wine.sh (Mesa, GStreamer, Wine, FEX, DXMT, vkd3d-proton). Needs what
 #            Mach9's docs/internals.md "Requirements" lists: Xcode's Metal toolchain, Homebrew at
-#            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust
+#            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust (see tools)
 #   install  `make install-lib` of the built Wine into $AWORK/inst
 #   package  Mach9's bundle + the changed modules + wine/.silver-wine -> $AWORK/out/<name>.tar.xz
 # Env: WORK (default ./wine-work; this script uses $WORK/arm64), SILVER_ARM64_REV (default a1),
-#      MINGW_DIR (default /opt/llvm-mingw).
+#      MINGW_DIR (default $AWORK/llvm-mingw, where tools puts it).
 # Try it: SILVER_HOME=<test folder> silverctl.sh install-runtime --from <tar.xz>, with engine dxmt and a
 # copy of the prefix (an arm64 Wine updates the prefix it runs in; keep the x86_64 one untouched).
 set -euo pipefail
@@ -173,6 +175,25 @@ cmd_fetch() {
   fetch_patches
 }
 
+cmd_tools() {
+  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "tools runs on an Apple silicon Mac"
+  [ -x "$ROOT/scripts/bin/ci/llvm-mingw.sh" ] || die "run fetch first"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" f missing=""
+  WINE_BUILD_ROOT="$ROOT" "$ROOT/scripts/bin/ci/llvm-mingw.sh" "$m"
+  [ -x /opt/homebrew/bin/brew ] || die "Homebrew is not at /opt/homebrew: install it from https://brew.sh first"
+  for f in $(grep -v '^#' "$ROOT/scripts/pins/brew-formulae" | grep -v '^$'); do
+    /opt/homebrew/bin/brew list --formula "$f" >/dev/null 2>&1 || missing="$missing $f"
+  done
+  if [ -n "$missing" ]; then
+    say "Homebrew formulae:$missing"
+    /opt/homebrew/bin/brew install $missing
+  fi
+  command -v cargo >/dev/null || [ -x "$HOME/.cargo/bin/cargo" ] ||
+    die "Rust is missing: curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal, then open a new shell"
+  xcrun -f metal >/dev/null 2>&1 || die "Xcode's Metal toolchain is missing: xcodebuild -downloadComponent MetalToolchain"
+  echo "tools ok: llvm-mingw at $m, Homebrew formulae, Rust, Metal"
+}
+
 cmd_patch() {
   local p n line record="$SRC/.silver-arm64"
   [ -f "$SRC/configure" ] || die "run fetch first"
@@ -194,10 +215,11 @@ cmd_patch() {
 cmd_build() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "build runs on an Apple silicon Mac"
   [ -f "$SRC/.silver-arm64" ] || die "run fetch and patch first"
-  local m="${MINGW_DIR:-/opt/llvm-mingw}"
-  [ -x "$m/bin/arm64ec-w64-mingw32-clang" ] || die "llvm-mingw with arm64ec is not at $m (MINGW_DIR; Mach9: bin/ci/llvm-mingw.sh)"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}"
+  [ -x "$m/bin/arm64ec-w64-mingw32-clang" ] || die "llvm-mingw with arm64ec is not at $m (MINGW_DIR; run tools)"
   [ -x /opt/homebrew/bin/brew ] || die "Homebrew is not at /opt/homebrew (Mach9: bin/ci/brew.sh installs pins/brew-formulae)"
-  command -v cargo >/dev/null || die "Rust (cargo) is missing"
+  [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
+  command -v cargo >/dev/null || die "Rust (cargo) is missing (run tools)"
   xcrun -f metal >/dev/null 2>&1 || die "Xcode's Metal toolchain is missing (xcodebuild -downloadComponent MetalToolchain)"
   say "Mach9 build (Wine with the Silver patches, Mesa, GStreamer, FEX, DXMT, vkd3d-proton): long the first time"
   WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" \
@@ -281,10 +303,11 @@ EOF
 case "${1:-}" in
   check) cmd_check ;;
   fetch) cmd_fetch ;;
+  tools) cmd_tools ;;
   patch) cmd_patch ;;
   build) cmd_build ;;
   install) cmd_install ;;
   package) cmd_package ;;
-  all) cmd_fetch; cmd_patch; cmd_build; cmd_install; cmd_package ;;
+  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_install; cmd_package ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
 esac
