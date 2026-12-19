@@ -34,6 +34,9 @@
 #   While a full-screen game window is in front, the Dock and the menu bar are hidden, so the
 #   pointer at the bottom edge no longer brings the Dock up and the Mac cursor back over the game
 #   (silver_fullscreen_dock; WINE_SILVER_FULLSCREEN_DOCK=1 turns it off).
+#   In a full-screen game the pointer stays a couple of points inside the screen's edges, so hot
+#   corners and the Dock no longer react at the corners and edges (silver_fullscreen_corners;
+#   WINE_SILVER_EDGE_INSET sets the points, 0 turns it off).
 #   ntdll makes the official launcher's thread that spins in a busy loop around the clock sleep
 #   between its reads once the launcher has started the game, so it no longer keeps a CPU core busy
 #   while the game loads (silver_tzpoll; WINE_SILVER_TZPOLL=0 turns it off).
@@ -82,7 +85,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
-SILVER_REV="${SILVER_REV:-sp13}"   # bump when the patch set or base commit changes
+SILVER_REV="${SILVER_REV:-sp14}"   # bump when the patch set or base commit changes
 export WORK
 
 # Azur Promilia launcher runtime scripts at a fixed commit; each file is checked by sha256.
@@ -115,6 +118,7 @@ silver_hidden_pacing dlls/winemac.drv|winemac.drv: hidden windows get at most WI
 silver_retina_refresh dlls/winemac.drv|winemac.drv: Retina mode ignores the refresh rate when it looks for the display mode Wine started in
 silver_launcher_dock dlls/winemac.drv|winemac.drv: the official launcher has a Dock icon only while one of its windows is on screen (WINE_SILVER_LAUNCHER_DOCK=1 turns it off)
 silver_fullscreen_dock dlls/winemac.drv|winemac.drv: while a full-screen window is on screen the app hides the Dock and the menu bar, so the screen edges do not bring them up (WINE_SILVER_FULLSCREEN_DOCK=1 turns it off)
+silver_fullscreen_corners dlls/winemac.drv|winemac.drv: while the front window is full screen, a cursor clip that covers the whole desktop keeps the pointer WINE_SILVER_EDGE_INSET points (default 2, 0 = off) inside the screen edges, so hot corners do not fire
 silver_tzpoll dlls/ntdll/unix|ntdll: once the official launcher has started the game, its thread that reads the clock in a busy loop sleeps between reads (WINE_SILVER_TZPOLL=0 turns it off)
 silver_pad_sdl dlls/winebus.sys|winebus: while SDL runs, DualSense and DualShock 4 go through SDL (XInput pads), not raw HID only (WineBus\Devices\054C Hidraw=1 undoes it)
 silver_pad_deadzone dlls/winebus.sys|winebus: SDL game controllers get a small stick and trigger dead zone and send no report when nothing changed (WINE_SILVER_PAD_DEADZONE, 0 = off)
@@ -775,6 +779,78 @@ call = '''        [self silverFullscreenDock];  /* ''' + mark + ''' */
 if text.count(method) != 1:
     sys.exit('ERROR: dlls/winemac.drv: updateFullscreenWindows is not as this edit expects it')
 text = text.replace(method, helper + method + call)
+with open(path, 'w', encoding='utf-8') as f:
+    f.write(text)
+print('applied ' + mark)
+PY
+}
+
+# Issue #14, second part: macOS hot corners still fired during play with sp13. On a Mac with one
+# display the game's full-screen cursor clip (win32u clip_fullscreen_window, the monitor's rect) is
+# the whole desktop, and macdrv_clip_cursor turns a clip that covers every screen into no clip at
+# all, so the pointer reaches the screen's corners and edges, where hot corners (and the Dock)
+# react. With this edit, while the front Wine window is full screen, such a clip becomes the desktop
+# rect pulled in by WINE_SILVER_EDGE_INSET points on each side (default 2, 0 turns it off), so the
+# pointer stays just inside the edges. Windows programs still get the clip they asked for; the
+# game's camera keeps getting mouse movement at the edge as before.
+silver_fullscreen_corners() { # <dlls/winemac.drv>
+  python3 -I - "$1" <<'PY'
+import sys
+mark = 'silver-fullscreen-corners v1'
+path = sys.argv[1] + '/cocoa_app.m'
+with open(path, encoding='utf-8') as f:
+    text = f.read()
+if mark in text:
+    print('already ' + mark)
+    sys.exit(0)
+if 'silver-fullscreen-corners' in text or 'silver_edge_inset' in text:
+    sys.exit('ERROR: dlls/winemac.drv has another silver-fullscreen-corners: run fetch for a new tree')
+func = '''int macdrv_clip_cursor(CGRect r)
+{
+'''
+loop_end = '''                if (!NSContainsRect(nsrect, [screen frame]))
+                {
+                    clipping = TRUE;
+                    break;
+                }
+            }
+'''
+helper = '''/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), ''' + mark + '''.
+ * A clip that covers every screen means no clip on the Mac, so in a full-screen game the pointer
+ * reached the screen's corners and edges, where hot corners and the Dock react. While the front Wine
+ * window is full screen, such a clip is pulled in by WINE_SILVER_EDGE_INSET points (default 2,
+ * 0 = off) on each side instead. Returns TRUE with the new rect when it applies. */
+static BOOL silver_edge_inset(WineApplicationController* controller, CGRect* rect)
+{
+    static double inset = -1;
+    WineWindow* front;
+    CGRect inner;
+
+    if (inset < 0)
+    {
+        const char* env = getenv("WINE_SILVER_EDGE_INSET");
+        inset = env ? strtod(env, NULL) : 2;
+        if (!(inset >= 0 && inset <= 64)) inset = 2;
+    }
+    if (inset == 0) return FALSE;
+
+    front = [controller frontWineWindow];
+    if (!front || !front.fullscreen) return FALSE;
+
+    inner = CGRectInset(*rect, inset, inset);
+    if (CGRectIsEmpty(inner)) return FALSE;
+    *rect = inner;
+    return TRUE;
+}
+
+'''
+hook = '''            if (!clipping && silver_edge_inset(controller, &rect))  /* ''' + mark + ''' */
+                clipping = TRUE;
+'''
+if text.count(func) != 1 or text.count(loop_end) != 1 or text.index(loop_end) < text.index(func):
+    sys.exit('ERROR: dlls/winemac.drv: macdrv_clip_cursor is not as this edit expects it')
+text = text.replace(loop_end, loop_end + hook)
+text = text.replace(func, helper + func)
 with open(path, 'w', encoding='utf-8') as f:
     f.write(text)
 print('applied ' + mark)
