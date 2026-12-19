@@ -50,7 +50,8 @@
 #            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust (see tools)
 #   dxmt     Mach9's DXMT commit + ARM64_DXMT_EDITS, built with Mach9's bin/build-dxmt.sh against the Wine
 #            that build made (the first run also builds LLVM 15's static libraries). Optional: without it
-#            the package keeps Mach9's DXMT
+#            the package keeps Mach9's DXMT. export-dxmt <dir> writes those edits as
+#            <dir>/arm64/dxmt/NNNN-name.patch (source only, no build)
 #   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at the commit of Mach9's bundle +
 #            patches/arm64/mesa, built with Mach9's bin/build-mesa.sh in folders of its own. Optional:
 #            without it the package keeps Mach9's driver
@@ -256,7 +257,7 @@ export_step() { # <name> <description>: what changed since the last snapshot
   [ -n "${SILVER_EXPORT:-}" ] || return 0
   local now out
   now="$(export_snap)"; EXPORT_N=$((EXPORT_N + 1))
-  out="$SILVER_EXPORT/arm64/wine/$(printf '%04d' "$EXPORT_N")-$1.patch"
+  out="$SILVER_EXPORT/arm64/${EXPORT_KIND:-wine}/$(printf '%04d' "$EXPORT_N")-$1.patch"
   mkdir -p "${out%/*}"
   { printf '%s\n%s\n---\n' "$1" "$2"
     git -C "$SRC" diff --no-color "$EXPORT_TREE" "$now"
@@ -403,6 +404,22 @@ cmd_dxmt() {
     { tail -n 30 "$log"; die "the DXMT build failed (see $log)"; }
   [ "$(cat "$DXMT_OUT/COMMIT")" = "$(git -C "$DXMT_SILVER" rev-parse silver)" ] || die "$DXMT_OUT is not this DXMT"
   echo "DXMT $(cat "$DXMT_OUT/DESCRIBE") in $DXMT_OUT"
+}
+
+# ARM64_DXMT_EDITS as patch files, from a checkout of their own (no build).
+cmd_export_dxmt() { # <out dir>
+  local f name SRC="$AWORK/dxmt-export" EXPORT_KIND=dxmt EXPORT_N=0 EXPORT_TREE SILVER_EXPORT
+  mkdir -p "$1"; SILVER_EXPORT="$(cd "$1" && pwd)"
+  say "DXMT source ($DXMT_REF) for export"
+  fetch_at "$SRC" https://github.com/athei/dxmt "$DXMT_REF"
+  rm -f "$AWORK/export.index"; EXPORT_TREE="$(export_snap)"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    edit "$f" "$SRC"
+    name="${f#silver_}"
+    export_step "${name//_/-}" "$(WORK="$WORK" "$HERE/build-wine.sh" describe "$f")"
+  done <<< "$ARM64_DXMT_EDITS"
+  rm -rf "$AWORK/export.index" "$SRC"
 }
 
 # DXMT's own files of the bundle from the dxmt step. nvngx.dll and nvapi64.dll stay Mach9's: nvngx.dll
@@ -639,6 +656,7 @@ case "${1:-}" in
   patch) cmd_patch ;;
   build) cmd_build ;;
   dxmt) cmd_dxmt ;;
+  export-dxmt) [ -n "${2:-}" ] || die "usage: export-dxmt <out dir>"; cmd_export_dxmt "$2" ;;
   mesa) cmd_mesa ;;
   install) cmd_install ;;
   package) cmd_package ;;

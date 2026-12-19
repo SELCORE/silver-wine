@@ -1,0 +1,309 @@
+audio-cushion (silver_audio_cushion)
+winecoreaudio: shared-mode playback gets a buffer of at least WINE_SILVER_AUDIO_MIN_MS (default 60, 0 = off), float sound fades out and in around a gap instead of clicking, gaps are logged (silver-audio:, WINE_SILVER_AUDIO_LOG=0 off)
+---
+diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
+index 1779bf0..ef23f6c 100644
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -48,6 +48,7 @@
+ #include <AudioToolbox/AudioConverter.h>
+ #include <AudioUnit/AudioUnit.h>
+ #include <os/lock.h>
++#include <mach/mach_time.h>  /* silver-audio-cushion v3 */
+ 
+ #undef LoadResource
+ #undef CompareString
+@@ -102,6 +103,16 @@ struct coreaudio_stream
+     INT32 getbuf_last;
+     WAVEFORMATEX *fmt;
+     BYTE *local_buffer, *cap_buffer, *wrap_buffer, *resamp_buffer, *tmp_buffer;
++    /* silver-audio-cushion v3 */
++    BOOL silver_float, silver_dry, silver_log;
++    float silver_last[8];
++    UINT32 silver_gaps, silver_gap_frames, silver_min_held;
++    LONGLONG silver_last_write, silver_max_wait, silver_report_at;
++    UINT64 silver_lock_slow, silver_max_lock;  /* mach ticks */
++    UINT32 silver_slow_locks, silver_skips, silver_skip_frames;
++    Float64 silver_next_sample;
++    float silver_prev[8], silver_zlast;
++    UINT32 silver_zrun, silver_drops, silver_drop_max, silver_jumps;
+ };
+ 
+ static const REFERENCE_TIME def_period = 100000;
+@@ -109,6 +120,126 @@ static const REFERENCE_TIME min_period = 50000;
+ 
+ static ULONG_PTR zero_bits = 0;
+ 
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-audio-cushion v3: a bigger buffer
++ * for shared-mode playback, a short fade instead of a click when the buffer runs dry, and a line
++ * in the log about such gaps. */
++#define SILVER_RAMP 128  /* frames, 2.7 ms at 48 kHz */
++
++static int silver_env_int(const char *name, int def)
++{
++    const char *v = getenv(name);
++    return v && *v >= '0' && *v <= '9' ? atoi(v) : def;
++}
++
++static BOOL silver_is_float(const WAVEFORMATEX *fmt)
++{
++    const WAVEFORMATEXTENSIBLE *ext = (const WAVEFORMATEXTENSIBLE *)fmt;
++    if (fmt->wBitsPerSample != 32 || !fmt->nChannels || fmt->nChannels > 8) return FALSE;
++    return fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
++           (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && fmt->cbSize >= 22 &&
++            IsEqualGUID(&ext->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
++}
++
++/* In the render callback, after "got" of "n" frames came from the buffer and the rest is zeros:
++ * fade in what follows a gap, ramp from the last sample down to 0 where a gap starts. */
++static void silver_declick(struct coreaudio_stream *stream, float *buf, UINT32 got, UINT32 n)
++{
++    UINT32 ch = stream->fmt->nChannels, i, c, ramp;
++
++    if (got && stream->silver_dry)
++    {
++        ramp = min(got, SILVER_RAMP);
++        for (i = 0; i < ramp; i++)
++            for (c = 0; c < ch; c++) buf[i * ch + c] *= (float)(i + 1) / (ramp + 1);
++    }
++    if (got) memcpy(stream->silver_last, buf + (got - 1) * ch, ch * sizeof(float));
++    if (got == n)
++    {
++        stream->silver_dry = FALSE;
++        return;
++    }
++    if (!stream->silver_dry || got)
++    {
++        ramp = min(n - got, SILVER_RAMP);
++        for (i = 0; i < ramp; i++)
++            for (c = 0; c < ch; c++)
++                buf[(got + i) * ch + c] = stream->silver_last[c] * (float)(ramp - i - 1) / ramp;
++        if (stream->written_frames) stream->silver_gaps++;
++    }
++    if (stream->written_frames) stream->silver_gap_frames += n - got;
++    memset(stream->silver_last, 0, sizeof(stream->silver_last));
++    stream->silver_dry = TRUE;
++}
++
++/* On the game's audio thread, as it hands over "n" frames: count holes inside sound (64+ frames of
++ * exact zeros between samples louder than 0.01) and jumps of more than 0.5 between two samples. These
++ * are in what the game wrote, so Wine's output cannot be their cause. */
++static void silver_scan(struct coreaudio_stream *stream, const float *buf, UINT32 n)
++{
++    UINT32 ch = stream->fmt->nChannels, i, c;
++
++    for (i = 0; i < n; i++)
++    {
++        float peak = 0;
++        for (c = 0; c < ch; c++)
++        {
++            float v = buf[i * ch + c], d = v - stream->silver_prev[c];
++            if (d > 0.5f || d < -0.5f) stream->silver_jumps++;
++            stream->silver_prev[c] = v;
++            if (v < 0) v = -v;
++            if (v > peak) peak = v;
++        }
++        if (peak == 0) { stream->silver_zrun++; continue; }
++        if (stream->silver_zrun >= 64 && stream->silver_zlast > 0.01f && peak > 0.01f)
++        {
++            stream->silver_drops++;
++            if (stream->silver_zrun > stream->silver_drop_max) stream->silver_drop_max = stream->silver_zrun;
++        }
++        stream->silver_zrun = 0;
++        stream->silver_zlast = peak;
++    }
++}
++
++/* From the stream's timer thread (every period, not the real-time thread): every 10 s with a gap. */
++static void silver_report(struct coreaudio_stream *stream)
++{
++    LARGE_INTEGER now;
++    UINT32 gaps, gap_frames, min_held, rate, slow_locks, skips, skip_frames, drops, drop_max, jumps;
++    LONGLONG max_wait;
++    UINT64 max_lock;
++    mach_timebase_info_data_t tb;
++
++    if (!stream->silver_log || stream->flow != eRender) return;
++    NtQueryPerformanceCounter(&now, NULL);
++    if (now.QuadPart < stream->silver_report_at) return;
++    os_unfair_lock_lock(&stream->lock);
++    gaps = stream->silver_gaps; gap_frames = stream->silver_gap_frames;
++    min_held = stream->silver_min_held; max_wait = stream->silver_max_wait;
++    slow_locks = stream->silver_slow_locks; max_lock = stream->silver_max_lock;
++    skips = stream->silver_skips; skip_frames = stream->silver_skip_frames;
++    stream->silver_slow_locks = stream->silver_skips = stream->silver_skip_frames = 0;
++    stream->silver_max_lock = 0;
++    drops = stream->silver_drops; drop_max = stream->silver_drop_max; jumps = stream->silver_jumps;
++    stream->silver_drops = stream->silver_drop_max = stream->silver_jumps = 0;
++    stream->silver_gaps = stream->silver_gap_frames = 0;
++    stream->silver_min_held = ~0u; stream->silver_max_wait = 0;
++    stream->silver_report_at = now.QuadPart + 100000000;  /* 10 s in 100 ns units */
++    os_unfair_lock_unlock(&stream->lock);
++    if (!gaps && !slow_locks && !skips && !drops && !jumps) return;
++    rate = stream->fmt->nSamplesPerSec;
++    mach_timebase_info(&tb);
++    if (gaps) fprintf(stderr, "silver-audio: last 10 s: %u gaps, %.1f ms of silence filled in, lowest fill %.1f ms"
++            " of %.1f ms, longest wait between the game's writes %.1f ms\n", gaps,
++            gap_frames * 1000.0 / rate, (min_held == ~0u ? 0 : min_held) * 1000.0 / rate,
++            stream->bufsize_frames * 1000.0 / rate, max_wait / 10000.0);
++    else fprintf(stderr, "silver-audio: last 10 s: no gaps\n");
++    fprintf(stderr, "silver-audio: last 10 s: the output callback waited over 2 ms for the stream lock %u times"
++            " (longest %.1f ms); macOS skipped %u output cycles (%.1f ms)\n", slow_locks,
++            max_lock * (double)tb.numer / tb.denom / 1e6, skips, skip_frames * 1000.0 / rate);
++    fprintf(stderr, "silver-audio: last 10 s: in the sound the game wrote, %u holes (longest %.1f ms), %u jumps\n",
++            drops, drop_max * 1000.0 / rate, jumps);
++}
++
+ static NTSTATUS unix_not_implemented(void *args)
+ {
+     return STATUS_SUCCESS;
+@@ -397,10 +528,23 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
+ {
+     struct coreaudio_stream *stream = user;
+     UINT32 to_copy_bytes, to_copy_frames, chunk_bytes, lcl_offs_bytes;
++    UINT64 silver_t0 = mach_absolute_time();  /* silver-audio-cushion v3: how long the lock takes */
+ 
+     os_unfair_lock_lock(&stream->lock);
++    silver_t0 = mach_absolute_time() - silver_t0;
++    if(silver_t0 > stream->silver_max_lock) stream->silver_max_lock = silver_t0;
++    if(stream->silver_lock_slow && silver_t0 > stream->silver_lock_slow) stream->silver_slow_locks++;
++    if(ts && (ts->mFlags & kAudioTimeStampSampleTimeValid)){  /* output cycles macOS skipped */
++        if(stream->silver_next_sample > 0 && ts->mSampleTime > stream->silver_next_sample + 0.5){
++            stream->silver_skips++;
++            stream->silver_skip_frames += (UINT32)(ts->mSampleTime - stream->silver_next_sample);
++        }
++        stream->silver_next_sample = ts->mSampleTime + nframes;
++    }
+ 
+     if(stream->playing){
++        if(stream->held_frames < stream->silver_min_held)  /* silver-audio-cushion v3 */
++            stream->silver_min_held = stream->held_frames;
+         lcl_offs_bytes = stream->lcl_offs_frames * stream->fmt->nBlockAlign;
+         to_copy_frames = min(nframes, stream->held_frames);
+         to_copy_bytes = to_copy_frames * stream->fmt->nBlockAlign;
+@@ -422,6 +566,9 @@ static OSStatus ca_render_cb(void *user, AudioUnitRenderActionFlags *flags,
+     if(nframes > to_copy_frames)
+         silence_buffer(stream, ((BYTE *)data->mBuffers[0].mData) + to_copy_bytes, nframes - to_copy_frames);
+ 
++    if(stream->playing && stream->silver_float)  /* silver-audio-cushion v3 */
++        silver_declick(stream, data->mBuffers[0].mData, to_copy_frames, nframes);
++
+     os_unfair_lock_unlock(&stream->lock);
+ 
+     return noErr;
+@@ -777,6 +924,28 @@ static NTSTATUS unix_create_stream(void *args)
+     stream->bufsize_frames = muldiv(params->duration, stream->fmt->nSamplesPerSec, 10000000);
+     if(params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+         stream->bufsize_frames -= stream->bufsize_frames % stream->period_frames;
++    else if(stream->flow == eRender)  /* silver-audio-cushion v3 */
++    {
++        int ms = silver_env_int("WINE_SILVER_AUDIO_MIN_MS", 60);
++        UINT32 floor_frames = ms > 0 && ms <= 1000 ? muldiv(ms, stream->fmt->nSamplesPerSec, 1000) : 0;
++        UINT32 asked = stream->bufsize_frames;
++
++        if(stream->bufsize_frames < floor_frames) stream->bufsize_frames = floor_frames;
++        stream->silver_float = silver_is_float(stream->fmt);
++        stream->silver_log = silver_env_int("WINE_SILVER_AUDIO_LOG", 1) != 0;
++        stream->silver_min_held = ~0u;
++        {
++            mach_timebase_info_data_t tb;
++            mach_timebase_info(&tb);
++            stream->silver_lock_slow = (UINT64)2000000 * tb.denom / tb.numer;  /* 2 ms */
++        }
++        if(stream->silver_log)
++            fprintf(stderr, "silver-audio: playback stream %u Hz, %u ch, %u-bit%s, flags 0x%x, buffer %.1f ms"
++                    " (Wine gave %.1f ms), period %.1f ms\n", (unsigned)stream->fmt->nSamplesPerSec,
++                    stream->fmt->nChannels, stream->fmt->wBitsPerSample, stream->silver_float ? " float" : "",
++                    (unsigned)stream->flags, stream->bufsize_frames * 1000.0 / stream->fmt->nSamplesPerSec,
++                    asked * 1000.0 / stream->fmt->nSamplesPerSec, stream->period / 10000.0);
++    }
+ 
+     if(!(stream->unit = get_audiounit(stream->flow, stream->dev_id))){
+         params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+@@ -841,6 +1010,13 @@ static NTSTATUS unix_create_stream(void *args)
+         goto end;
+     }
+     silence_buffer(stream, stream->local_buffer, stream->bufsize_frames);
++    if(stream->flow == eRender)  /* silver-audio-cushion v3: no allocation later, while the output callback waits */
++    {
++        size = stream->bufsize_frames * stream->fmt->nBlockAlign;
++        if(!NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&stream->tmp_buffer, zero_bits,
++                                    &size, MEM_COMMIT, PAGE_READWRITE))
++            stream->tmp_buffer_frames = stream->bufsize_frames;
++    }
+ 
+     if(stream->flow == eCapture){
+         stream->cap_bufsize_frames = muldiv(params->duration, stream->dev_desc.mSampleRate, 10000000);
+@@ -1350,7 +1526,8 @@ static NTSTATUS unix_get_latency(void *args)
+     AudioObjectPropertyAddress addr;
+     OSStatus sc;
+ 
+-    os_unfair_lock_lock(&stream->lock);
++    /* silver-audio-cushion v3: no stream lock around the HAL queries (they only read fields that do not change),
++     * so the output callback never waits for coreaudiod */
+ 
+     addr.mScope = get_scope(stream->flow);
+     addr.mSelector = kAudioDevicePropertyLatency;
+@@ -1360,14 +1537,12 @@ static NTSTATUS unix_get_latency(void *args)
+     sc = AudioObjectGetPropertyData(stream->dev_id, &addr, 0, NULL, &size, &latency);
+     if(sc != noErr){
+         WARN("Couldn't get _Latency property: %x\n", (int)sc);
+-        os_unfair_lock_unlock(&stream->lock);
+         params->result = osstatus_to_hresult(sc);
+         return STATUS_SUCCESS;
+     }
+ 
+     params->result = ca_get_max_stream_latency(stream, &stream_latency);
+     if(FAILED(params->result)){
+-        os_unfair_lock_unlock(&stream->lock);
+         return STATUS_SUCCESS;
+     }
+ 
+@@ -1376,7 +1551,6 @@ static NTSTATUS unix_get_latency(void *args)
+      * the period time */
+     *params->latency = muldiv(latency, 10000000, stream->fmt->nSamplesPerSec) + stream->period;
+ 
+-    os_unfair_lock_unlock(&stream->lock);
+     params->result = S_OK;
+     return STATUS_SUCCESS;
+ }
+@@ -1412,6 +1586,7 @@ static NTSTATUS unix_start(void *args)
+         params->result = AUDCLNT_E_NOT_STOPPED;
+     else{
+         stream->playing = TRUE;
++        stream->silver_last_write = 0;  /* silver-audio-cushion v3: no wait across a stop */
+         params->result = S_OK;
+     }
+ 
+@@ -1479,6 +1654,7 @@ static NTSTATUS unix_timer_loop(void *args)
+     next.QuadPart = last.QuadPart + stream->period;
+ 
+     while(!stream->please_quit){
++        silver_report(stream);  /* silver-audio-cushion v3 */
+         NtSetEvent(stream->event, NULL);
+         NtDelayExecution(FALSE, &delay);
+         NtQueryPerformanceCounter(&last, NULL);
+@@ -1577,6 +1753,9 @@ static NTSTATUS unix_release_render_buffer(void *args)
+         if(params->flags & AUDCLNT_BUFFERFLAGS_SILENT)
+             silence_buffer(stream, buffer, params->written_frames);
+ 
++        if(stream->silver_float)  /* silver-audio-cushion v3 */
++            silver_scan(stream, (const float *)buffer, params->written_frames);
++
+         if(stream->getbuf_last < 0)
+             ca_wrap_buffer(stream->local_buffer,
+                            stream->wri_offs_frames * stream->fmt->nBlockAlign,
+@@ -1588,6 +1767,13 @@ static NTSTATUS unix_release_render_buffer(void *args)
+         stream->held_frames += params->written_frames;
+         stream->written_frames += params->written_frames;
+         stream->getbuf_last = 0;
++        {   /* silver-audio-cushion v3: the longest wait between two writes */
++            LARGE_INTEGER now;
++            NtQueryPerformanceCounter(&now, NULL);
++            if(stream->silver_last_write && now.QuadPart - stream->silver_last_write > stream->silver_max_wait)
++                stream->silver_max_wait = now.QuadPart - stream->silver_last_write;
++            stream->silver_last_write = now.QuadPart;
++        }
+ 
+         params->result = S_OK;
+     }

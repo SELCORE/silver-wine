@@ -1,0 +1,245 @@
+spawn (silver_spawn)
+ntdll: a new process's loader starts with posix_spawn instead of a double fork(), which held up the whole parent (a game's picture and sound) for tens of ms per GB of its memory (WINE_SILVER_SPAWN=0 turns it off)
+---
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index 1176da7..ac3dc63 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -3074,3 +3074,86 @@ DECLSPEC_EXPORT void __wine_main( int argc, char *argv[] )
+ #endif
+     start_main_thread();
+ }
++
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-spawn v1: start the loader for a
++ * new process with posix_spawn, with the environment exec_wineloader and preloader_exec would set in a
++ * forked child. "changes" holds NAME=value entries to set and NAME entries to remove. argv[0] and
++ * argv[1] are free, as for exec_wineloader. Returns 0 or an errno value. */
++static void silver_env_change( char **env, size_t *count, char *change )
++{
++    size_t i = 0, len = strcspn( change, "=" );
++    BOOL set = change[len] == '=';
++
++    while (i < *count)
++    {
++        if (strncmp( env[i], change, len ) || env[i][len] != '=') { i++; continue; }
++        if (set) { env[i] = change; return; }
++        env[i] = env[--*count];
++    }
++    if (set) env[(*count)++] = change;
++}
++
++int silver_spawn_wineloader( pid_t *pid, char **argv, char **changes, int socketfd,
++                             const struct pe_image_info *pe_info, const char *image_path,
++                             const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr )
++{
++    static char noexec[] = "WINELOADERNOEXEC=1";
++    WORD machine = pe_info->machine;
++    ULONGLONG res_start = pe_info->base;
++    ULONGLONG res_end = pe_info->base + pe_info->map_size;
++    char preloader_reserve[64], socket_env[64], *app_name = NULL, *app_env = NULL, *loader, **env;
++    size_t count = 0, extra = 4, i;
++    int ret = ENOENT, pass;
++
++    if (pe_info->wine_fakedll) res_start = res_end = 0;
++    if (pe_info->image_flags & IMAGE_FLAGS_ComPlusNativeReady) machine = native_machine;
++    snprintf( socket_env, sizeof(socket_env), "WINESERVERSOCKET=%u", socketfd );
++    snprintf( preloader_reserve, sizeof(preloader_reserve), "WINEPRELOADRESERVE=%x%08x-%x%08x",
++              (UINT)(res_start >> 32), (UINT)res_start, (UINT)(res_end >> 32), (UINT)res_end );
++#ifdef __APPLE__
++    if (getenv("WINEDLLPATH") || !getenv("AZUR_NO_APP_BUNDLE"))  /* as preloader_exec */
++        app_name = extract_exe_name( image_path );
++    if (app_name && asprintf( &app_env, "WINEPRELOADERAPPNAME=%s", app_name ) < 0) app_env = NULL;
++#endif
++
++    for (i = 0; changes && changes[i]; i++) extra++;
++    while (environ[count]) count++;
++    if (!(env = malloc( (count + extra + 1) * sizeof(*env) )))
++    {
++        free( app_name );
++        free( app_env );
++        return ENOMEM;
++    }
++    memcpy( env, environ, count * sizeof(*env) );
++    for (i = 0; changes && changes[i]; i++) silver_env_change( env, &count, changes[i] );
++    silver_env_change( env, &count, preloader_reserve );
++    silver_env_change( env, &count, socket_env );
++    silver_env_change( env, &count, noexec );
++    if (app_env) silver_env_change( env, &count, app_env );
++    env[count] = NULL;
++
++    for (pass = 0; pass < 2; pass++)  /* as loader_exec: the other architecture's loader first */
++    {
++        if (!(loader = pass ? strdup( wineloader ) : get_alternate_wineloader( machine ))) continue;
++#ifdef __APPLE__
++        if (app_name)
++        {
++            char *link = create_preloader_link( loader, app_name );
++            if (link)
++            {
++                free( loader );
++                loader = link;
++            }
++        }
++#endif
++        argv[1] = loader;
++        ret = posix_spawn( pid, loader, fa, attr, argv + 1, env );
++        argv[1] = NULL;
++        free( loader );
++        if (!ret) break;
++    }
++    free( env );
++    free( app_env );
++    free( app_name );
++    return ret;
++}
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+index d48b7a2..aa86085 100644
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -40,6 +40,8 @@
+ #endif
+ #include <sys/types.h>
+ #include <sys/wait.h>
++#include <spawn.h>    /* silver-spawn v1 */
++#include <pthread.h>
+ #include <stdint.h>
+ #ifdef HAVE_SYS_UN_H
+ # include <sys/un.h>
+@@ -841,6 +843,127 @@ static BOOL is_unix_console_handle( HANDLE handle )
+ /***********************************************************************
+  *           spawn_process
+  */
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-spawn v1: the double fork() below
++ * copies the memory map of the whole process, which holds up the parent's other threads for tens of ms
++ * in a game (its sound skipped). posix_spawn does not; this does in the parent what the forked child
++ * does before exec_wineloader. Returns 0 when the process was started, else the fork path runs. */
++extern int silver_spawn_wineloader( pid_t *pid, char **argv, char **changes, int socketfd,
++                                    const struct pe_image_info *pe_info, const char *image_path,
++                                    const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr );
++
++static void *silver_reap( void *arg )
++{
++    pid_t pid = (pid_t)(intptr_t)arg, ret;
++
++    do ret = waitpid( pid, NULL, 0 ); while (ret < 0 && errno == EINTR);
++    return NULL;
++}
++
++static int silver_spawn( const RTL_USER_PROCESS_PARAMETERS *params, int socketfd, int unixdir,
++                         char *winedebug, const struct pe_image_info *pe_info, int stdin_fd, int stdout_fd )
++{
++    static const WCHAR cx_unixW[] = {'_','_','C','X','_','U','N','I','X','_',0};
++    const char *off = getenv( "WINE_SILVER_SPAWN" );
++    posix_spawn_file_actions_t fa;
++    posix_spawnattr_t attr;
++    pthread_attr_t tattr;
++    pthread_t thread;
++    sigset_t sigs, old;
++    char **argv, **changes, *image;
++    const WCHAR *ptr;
++    size_t n = 0, first;
++    int ret, len, in = stdin_fd, out = stdout_fd;
++    short flags = POSIX_SPAWN_SETSIGDEF;
++    pid_t pid;
++
++    if (off && *off == '0') return -1;
++    for (ptr = params->Environment; *ptr; ptr += wcslen( ptr ) + 1) n++;
++    if (!(changes = calloc( n + 2, sizeof(*changes) ))) return -1;
++    if (!(argv = build_argv( &params->CommandLine, 2 )))  /* (build_argv keeps its UTF-8 copy) */
++    {
++        free( changes );
++        return -1;
++    }
++    len = params->ImagePathName.Length / sizeof(WCHAR);  /* CW HACK 22144: the real image name */
++    if ((image = malloc( len * 3 + 1 )))
++    {
++        len = ntdll_wcstoumbs( params->ImagePathName.Buffer, len, image, len * 3, FALSE );
++        image[len] = 0;
++    }
++
++    n = 0;
++    if (winedebug) changes[n++] = winedebug;
++    first = n;
++    for (ptr = params->Environment; *ptr; ptr += wcslen( ptr ) + 1)  /* CW Hack 24717 */
++    {
++        const WCHAR *name = ptr + ARRAY_SIZE( cx_unixW ) - 1;
++        DWORD wlen, mb_len;
++        char *mb, *eq;
++
++        if (wcsncmp( ptr, cx_unixW, ARRAY_SIZE( cx_unixW ) - 1 ) || ptr[ARRAY_SIZE( cx_unixW )] == '\0' ||
++            ptr[ARRAY_SIZE( cx_unixW )] == '=') continue;
++        wlen = wcslen( name );
++        mb_len = wlen * 3 + 1;
++        if (!(mb = malloc( mb_len ))) continue;
++        ntdll_wcstoumbs( name, wlen + 1, mb, mb_len, FALSE );
++        if ((eq = strchr( mb, '=' )) && !eq[1]) *eq = 0;  /* empty value: remove it */
++        changes[n++] = mb;
++    }
++
++    posix_spawn_file_actions_init( &fa );
++    posix_spawnattr_init( &attr );
++    if ((peb->ProcessParameters && params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
++        params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
++        params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
++        params->ConsoleHandle == NULL)
++    {
++        flags |= POSIX_SPAWN_SETSID;
++        in = out = -1;
++    }
++    /* as set_stdio_fd, then the child closes its extra copies */
++    if (in == -1) posix_spawn_file_actions_addopen( &fa, 0, "/dev/null", O_RDWR, 0 );
++    else if (in != 0) posix_spawn_file_actions_adddup2( &fa, in, 0 );
++    if (out == -1) posix_spawn_file_actions_addopen( &fa, 1, "/dev/null", O_RDWR, 0 );
++    else if (out != 1) posix_spawn_file_actions_adddup2( &fa, out, 1 );
++    if (stdin_fd > 1) posix_spawn_file_actions_addclose( &fa, stdin_fd );
++    if (stdout_fd > 1 && stdout_fd != stdin_fd) posix_spawn_file_actions_addclose( &fa, stdout_fd );
++    if (unixdir != -1)
++    {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++        posix_spawn_file_actions_addfchdir_np( &fa, unixdir );  /* macOS 10.15+ */
++#pragma clang diagnostic pop
++        posix_spawn_file_actions_addclose( &fa, unixdir );
++    }
++    sigemptyset( &sigs );
++    sigaddset( &sigs, SIGPIPE );
++    posix_spawnattr_setsigdefault( &attr, &sigs );
++    posix_spawnattr_setflags( &attr, flags );
++
++    ret = silver_spawn_wineloader( &pid, argv, changes, socketfd, pe_info, image ? image : argv[2], &fa, &attr );
++    if (!ret)
++    {
++        /* the double fork left the process to launchd: a thread that gets no signals waits for it */
++        sigfillset( &sigs );
++        pthread_sigmask( SIG_BLOCK, &sigs, &old );
++        pthread_attr_init( &tattr );
++        pthread_attr_setdetachstate( &tattr, PTHREAD_CREATE_DETACHED );
++        if (pthread_create( &thread, &tattr, silver_reap, (void *)(intptr_t)pid ))
++            WARN( "no thread to wait for process %d\n", (int)pid );
++        pthread_attr_destroy( &tattr );
++        pthread_sigmask( SIG_SETMASK, &old, NULL );
++    }
++    else WARN( "posix_spawn failed (%d), using fork\n", ret );
++
++    posix_spawn_file_actions_destroy( &fa );
++    posix_spawnattr_destroy( &attr );
++    while (n > first) free( changes[--n] );
++    free( changes );
++    free( image );
++    free( argv );
++    return ret;
++}
++
+ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int socketfd,
+                                int unixdir, char *winedebug, const struct pe_image_info *pe_info )
+ {
+@@ -864,6 +987,9 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
+                           winedebug, pe_info))
+         goto done;
+ 
++    if (!silver_spawn( params, socketfd, unixdir, winedebug, pe_info, stdin_fd, stdout_fd ))
++        goto done;  /* silver-spawn v1 */
++
+     if (!(pid = fork()))  /* child */
+     {
+         if (!(pid = fork()))  /* grandchild */

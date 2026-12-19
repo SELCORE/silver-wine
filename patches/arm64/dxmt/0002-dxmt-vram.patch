@@ -1,0 +1,65 @@
+dxmt-vram
+DXMT dxgi: on unified memory one value from the RAM size is the adapter's video memory and the local budget; the non-local budget is 0
+---
+diff --git a/src/dxgi/dxgi_adapter.cpp b/src/dxgi/dxgi_adapter.cpp
+index 3169530..63e8f27 100644
+--- a/src/dxgi/dxgi_adapter.cpp
++++ b/src/dxgi/dxgi_adapter.cpp
+@@ -27,6 +27,28 @@ GetAdapterLuid(WMT::Device device) {
+   return GetMetalDeviceLuid(device.registryID(), name, WMT::CopyAllDevices().count());
+ }
+ 
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-dxmt-vram v1.
++ * The graphics memory reported on a Mac with unified memory, as the adapter's video memory and
++ * as the budget of the local segment alike: a share of the RAM (45% up to 16 GB, 50% up to 24 GB,
++ * 60% above), at most what Metal recommends. Worked out once; the log has one line with it. */
++static uint64_t SilverUnifiedMemoryCap(WMT::Device device) {
++  static const uint64_t cap = [&]() -> uint64_t {
++    const uint64_t gib = 1ull << 30;
++    uint64_t recommended = device.recommendedMaxWorkingSetSize();
++    MEMORYSTATUSEX status = {};
++    status.dwLength = sizeof(status);
++    uint64_t ram = GlobalMemoryStatusEx(&status) ? status.ullTotalPhys : 0;
++    uint64_t value = ram / 100 * (ram <= 16 * gib ? 45 : ram <= 24 * gib ? 50 : 60);
++    if (!value || value > recommended)
++      value = recommended;
++    WARN("silver-dxmt-vram: unified memory, RAM ", ram >> 20, " MB, Metal recommends ",
++         recommended >> 20, " MB: video memory and local budget ", value >> 20,
++         " MB, non-local budget 0");
++    return value;
++  }();
++  return cap;
++}
++
+ class MTLDXGIAdapter : public MTLDXGIObject<IMTLDXGIAdapter> {
+ public:
+   MTLDXGIAdapter(WMT::Device device, IDXGIFactory *factory, Config &config)
+@@ -178,7 +200,7 @@ public:
+     pDesc->SubSysId = 0;
+     pDesc->Revision = 0;
+     if (device_.hasUnifiedMemory())
+-      pDesc->DedicatedVideoMemory = device_.recommendedMaxWorkingSetSize() / 2; // FIXME: use a more appropriate value
++      pDesc->DedicatedVideoMemory = SilverUnifiedMemoryCap(device_); /* silver-dxmt-vram v1 */
+     else
+       pDesc->DedicatedVideoMemory = device_.recommendedMaxWorkingSetSize();
+     pDesc->DedicatedSystemMemory = 0;
+@@ -247,9 +269,16 @@ public:
+         MemorySegmentGroup != DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)
+       return E_INVALIDARG;
+ 
+-    // we don't actually care about MemorySegmentGroup
+-    pVideoMemoryInfo->Budget = device_.recommendedMaxWorkingSetSize();
+-    pVideoMemoryInfo->CurrentUsage = device_.currentAllocatedSize();
++    if (device_.hasUnifiedMemory()) {
++      /* silver-dxmt-vram v1: unified memory has no second pool, and a program that adds the two
++       * budgets up must not get more than the Mac has */
++      bool local = MemorySegmentGroup == DXGI_MEMORY_SEGMENT_GROUP_LOCAL;
++      pVideoMemoryInfo->Budget = local ? SilverUnifiedMemoryCap(device_) : 0;
++      pVideoMemoryInfo->CurrentUsage = local ? device_.currentAllocatedSize() : 0;
++    } else {
++      pVideoMemoryInfo->Budget = device_.recommendedMaxWorkingSetSize();
++      pVideoMemoryInfo->CurrentUsage = device_.currentAllocatedSize();
++    }
+     pVideoMemoryInfo->AvailableForReservation = 0;
+     pVideoMemoryInfo->CurrentReservation =
+         mem_reserved_[uint32_t(MemorySegmentGroup)];
