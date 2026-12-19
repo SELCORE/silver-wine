@@ -243,19 +243,20 @@ cmd_build() {
   [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
   command -v cargo >/dev/null || die "Rust (cargo) is missing (run tools)"
   xcrun -f metal >/dev/null 2>&1 || die "Xcode's Metal toolchain is missing (xcodebuild -downloadComponent MetalToolchain)"
-  # The package takes FEX, DXMT and vkd3d-proton from Mach9's bundle, so once Mach9's build has
-  # configured Wine (and built Mesa and GStreamer, which configure needs), only Wine is made again.
-  # Mach9's build-fex.sh stages into /usr/local/share/fex-emu (its absolute DATA_DIRECTORY), which
-  # needs root on most Macs: that is where a first full build stops, after Wine is built.
-  if [ -f "$ROOT/build/wine/Makefile" ]; then
-    say "make in build/wine (Wine with the Silver patches)"
-    PATH="$PATH:$m/bin" make -C "$ROOT/build/wine" -j"$(sysctl -n hw.ncpu)"
-    return
+  # Always through Mach9's build-wine.sh: it skips configure and the parts that are current, and it
+  # patches the library sonames in config.h before and after make (a plain make that regenerates
+  # config.h loses them: SDL, FreeType, GnuTLS would not load from the bundle). The package takes FEX,
+  # DXMT and vkd3d-proton from Mach9's bundle, and Mach9's build-fex.sh stages into
+  # /usr/local/share/fex-emu (its absolute DATA_DIRECTORY), which needs root on most Macs: a build
+  # that stops there, after "Wine SDK staged", has all this package needs.
+  local log="$AWORK/build-mach9.log"
+  say "Mach9 build (Mesa, GStreamer, Wine with the Silver patches, then FEX, DXMT, vkd3d-proton); log: $log"
+  if ! WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" \
+      "$ROOT/scripts/bin/build-wine.sh" > "$log" 2>&1; then
+    tail -n 30 "$log"
+    grep -q '^==> Wine SDK staged for' "$log" || die "Mach9's build failed before Wine was built (see $log)"
+    echo "Mach9's build stopped after Wine was built (FEX, DXMT, vkd3d-proton come from Mach9's bundle)"
   fi
-  say "Mach9 build (Mesa, GStreamer, Wine with the Silver patches, then FEX, DXMT, vkd3d-proton): long"
-  WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" \
-    "$ROOT/scripts/bin/build-wine.sh" ||
-    [ -f "$ROOT/build/wine/dlls/ntdll/ntdll.so" ] || die "Mach9's build failed before Wine was built"
 }
 
 cmd_install() {
