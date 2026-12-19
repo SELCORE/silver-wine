@@ -1190,7 +1190,8 @@ PY
 # so the loop just burns it. Now a thread that has yielded without a break for WINE_SILVER_YIELD_SPIN_US
 # (default 500) sleeps WINE_SILVER_YIELD_SLEEP_US (default 50, 0 = off) per call from then on, until it
 # does anything else for a moment. Waits shorter than the spin time are never touched.
-# Not yet game-tested: compare title and the same fight with and without before any release.
+# Mac, 2026-12-19/20 (DXMT, with silver_dxmt_getdata): title 240% -> 165% CPU, render thread 90% -> 19% of a
+# core, 120 FPS either way; one blind fight round each felt the same to the owner. No change on D3DMetal.
 silver_yield() { # <dlls/ntdll/unix>
   python3 -I - "$1" <<'PY'
 import sys
@@ -1390,7 +1391,8 @@ PY
 # signals: for an EVENT query the event it was issued with, for the others the next event (every
 # command chunk signals one). Each wait ends after WINE_SILVER_DXMT_POLL_WAIT_MS at the latest
 # (default 1, 0 = off, at most 4).
-# Not yet game-tested: compare title and the same fight with and without before any release.
+# Mac, 2026-12-19: title 325% -> 240% CPU (RHI thread 94% -> 12% of a core), 120 FPS and no frame over
+# 20 ms either way; with silver_yield 165%.
 silver_dxmt_getdata() { # <DXMT source directory>
   python3 -I - "$1" <<'PY'
 import sys
