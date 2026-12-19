@@ -21,15 +21,17 @@
 # Silver Palace changes carried over (ARM64_PATCHES and ARM64_EDITS below; `check` reports which of
 # build-wine.sh's set fit this Wine):
 #   Endfield_FineWine stage1-macos/0005, 0006 (msync), 0012 (pipe2); ace-core 0003-0006, 0012, 0014,
-#   0015; misc 0009-0010 (tpshell, still opt-in through WINE_SILVER_TPSHELL=1)
-#   build-wine.sh's edits: tpshell retarget, Retina refresh, tzpoll, SDL pads (DualSense), pad dead
-#   zone, volume root
+#   0015 (0014's x86_64 assembly thunk is kept for x86_64 only, see arm64_fixups)
+#   build-wine.sh's edits: Retina refresh, tzpoll, SDL pads (DualSense), pad dead zone, volume root
 # Not yet (to port by hand; `check` shows them failing):
 #   - em-backports 0001-0017: upstream Wine 12 already has these ntoskrnl functions (backports)
 #   - ace-core 0001-0002, 0007-0011, 0013, 0016-0020 (lsass stub, kernel object types, MDL, notify
 #     routines): the ACE kernel driver does not load at the title screen on x86_64 either
 #     (ace-status.md), so the first test goes without them
 #   - stage1-macos/0001 (Rosetta exception fixes): no Rosetta here, not needed
+#   - misc/0009-0010 and silver_tpshell_retarget (tpshell): its int3 stub is x86 assembly under
+#     #ifdef __x86_64__, which clang also defines for ARM64EC, so kernel32 does not build. Off by
+#     default on x86_64 too (WINE_SILVER_TPSHELL=1); left out here, the marker says tpshell=none
 #   - stage1-macos/0004 (msync alert index), misc/0011 (NtDelayExecution on QPC): code moved
 #   - silver_hidden_pacing, silver_launcher_dock (winemac.drv), silver_dxmt_timestamp (DXMT): code moved
 #   - silver_dxmt_vram: fits, but DXMT is Mach9's build for now (needs build-dxmt.sh with a local repo)
@@ -85,12 +87,9 @@ stage2-dwproton/ace-core/0006-*.patch
 stage2-dwproton/ace-core/0012-*.patch
 stage2-dwproton/ace-core/0014-*.patch
 stage2-dwproton/ace-core/0015-*.patch
-stage2-dwproton/misc/0009-*.patch
-stage2-dwproton/misc/0010-*.patch
 "
 # build-wine.sh's own edits ("function path"), run through its `edit` step.
 ARM64_EDITS="
-silver_tpshell_retarget dlls/kernel32/module.c
 silver_retina_refresh dlls/winemac.drv
 silver_tzpoll dlls/ntdll/unix
 silver_pad_sdl dlls/winebus.sys
@@ -194,6 +193,18 @@ cmd_tools() {
   echo "tools ok: llvm-mingw at $m, Homebrew formulae, Rust, Metal"
 }
 
+# Clang defines __x86_64__ for ARM64EC as well, so x86_64 assembly a patch puts under #ifdef __x86_64__
+# would go to the ARM assembler: such a guard also needs !defined(__arm64ec__) (as ace-core/0003 has).
+arm64_fixups() {
+  local f="$SRC/dlls/ntoskrnl.exe/ntoskrnl.c" guard='#ifdef __x86_64__'
+  # ace-core/0014: PsGetContextThread's x86_64 thunk; ARM64EC takes the plain C function after #else
+  [ "$(grep -A1 -xF "$guard" "$f" | grep -c '^__ASM_GLOBAL_FUNC( PsGetContextThread,$')" = 1 ] ||
+    die "ntoskrnl.c: ace-core/0014's PsGetContextThread thunk is not as arm64_fixups expects"
+  perl -0pi -e 's/^#ifdef __x86_64__\n(__ASM_GLOBAL_FUNC\( PsGetContextThread,)/#if defined(__x86_64__) \&\& !defined(__arm64ec__)\n$1/m' "$f"
+  grep -q '^#if defined(__x86_64__) && !defined(__arm64ec__)$' "$f" || die "ntoskrnl.c: arm64ec guard not written"
+  echo "applied arm64 fixup: ace-core/0014 thunk x86_64 only"
+}
+
 cmd_patch() {
   local p n line record="$SRC/.silver-arm64"
   [ -f "$SRC/configure" ] || die "run fetch first"
@@ -209,6 +220,7 @@ cmd_patch() {
     [ -n "$line" ] || continue
     edit "${line% *}" "$SRC/${line#* }"
   done <<< "$ARM64_EDITS"
+  arm64_fixups
   echo "$ENDFIELD_REV $SILVER_ARM64_REV" > "$record"
 }
 
@@ -279,7 +291,7 @@ rev=$SILVER_ARM64_REV
 arch=arm64
 base=mach9 $MACH9_TAG
 ace=partial
-tpshell=optin
+tpshell=none
 engines=dxmt
 EOF
   { echo "Silver Wine arm64 ($SILVER_ARM64_REV, draft): built by runtime/build-wine-arm64.sh in"
