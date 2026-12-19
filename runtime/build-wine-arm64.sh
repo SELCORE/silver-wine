@@ -60,7 +60,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock (not built yet)
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock and silver_yield (not built yet)
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -98,6 +98,7 @@ silver_tpshell_retarget dlls/kernel32/module.c
 silver_retina_refresh dlls/winemac.drv
 silver_fullscreen_dock dlls/winemac.drv
 silver_tzpoll dlls/ntdll/unix
+silver_yield dlls/ntdll/unix
 silver_pad_sdl dlls/winebus.sys
 silver_pad_deadzone dlls/winebus.sys
 silver_volume_root dlls/kernelbase/volume.c
