@@ -32,6 +32,7 @@ apple silicon mac, macos 27, xcode.
     runtime/build-wine-arm64.sh tools              # llvm-mingw (no sudo), brew formulae, checks
     runtime/build-wine-arm64.sh patch
     runtime/build-wine-arm64.sh build              # ~20 min on an m5 pro
+    runtime/build-wine-arm64.sh mesa               # vulkan driver with the shader store, ~1 min (DEVELOPER_DIR=xcode if the command line tools are selected)
     runtime/build-wine-arm64.sh install
     runtime/build-wine-arm64.sh package            # $WORK/arm64/out/silver-wine-arm64-mach9-<ver>-<rev>.tar.xz
 
@@ -55,6 +56,20 @@ a3 (2026-12-20): `package` now makes the release archive by itself (home path sc
 - both source patches apply to clean checkouts of their base commits
 - wineboot, cmd 64/32 bit, 7 dxmt smoke cases on x86_64 + i686, getdata and yield tests ok. vram and fullscreen_dock not tested
 - `nvext=true` for the game exe name loads nvngx/nvapi64, other exes don't get it. dlss in the game not tried
+
+a4 (2026-12-20): a3 + our own kosmickrisp (`patches/arm64/mesa`). local only, not published. the driver is the only binary that differs from a3.
+
+- why: on dx12 the game bakes shaders all the time, and at every start the driver redid SPIR-V -> MSL for everything baked so far. now it keeps the result on disk
+- title screen, dx12, 3 min each, test build with the slow zlib level (and one mesa commit newer, gpu hang handling only): time above 600 % cpu at the start 65 s -> 5 s, game cpu time 1132 -> 561 s. fps the same (95 / 92), new shaders still bake. the very first start was heavier (95 s)
+- a4 itself uses the fastest zlib level. 850 shaders from the game: 24 cpu-s without the store, 24 while filling it (slow level: 32), 0.5 from it. files ~20 % bigger. not run in the game yet
+- same pixels with the store off, filling, on and with damaged files (vs/ps/gs/cs, no tessellation)
+
+it's off unless `MESA_SHADER_CACHE_DIR` is set. the launcher has to set:
+
+    MESA_SHADER_CACHE_DIR=<data folder>/cache/kosmickrisp    # made if missing; the files go into mesa_shader_cache in it
+    MESA_SHADER_CACHE_MAX_SIZE=4G                            # mesa's default is 1G, the test clone was past that
+
+clearing = delete that folder while the game is closed. worth doing when the wine version changes, the old driver's files are never read again.
 
 don't know yet: if it gets to the title and logs in, in-game speed vs x86_64, dxmt/d3d11 with this game, what ACE thinks about running under fex. one short run, not a benchmark.
 

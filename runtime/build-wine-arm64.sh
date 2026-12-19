@@ -36,7 +36,7 @@
 #   - silver_hidden_pacing, silver_launcher_dock (winemac.drv), silver_dxmt_timestamp (DXMT): code moved
 #   - PE signatures: Mach9 signs its PE files with a build key (trust lists); the replaced ones are not
 #
-# Usage: runtime/build-wine-arm64.sh check|fetch|tools|patch|build|dxmt|install|package|all
+# Usage: runtime/build-wine-arm64.sh check|fetch|tools|patch|build|dxmt|mesa|install|package|all
 #   check    any OS with git, curl and patch: fetch the arm64 Wine source and the Endfield patches and
 #            report which of the Silver patches and edits fit it (changes nothing else)
 #   fetch    Mach9's runtime bundle (sha256-pinned), Mach9's scripts and the Wine source at the pins
@@ -51,8 +51,11 @@
 #   dxmt     Mach9's DXMT commit + ARM64_DXMT_EDITS, built with Mach9's bin/build-dxmt.sh against the Wine
 #            that build made (the first run also builds LLVM 15's static libraries). Optional: without it
 #            the package keeps Mach9's DXMT
+#   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at the commit of Mach9's bundle +
+#            patches/arm64/mesa, built with Mach9's bin/build-mesa.sh in folders of its own. Optional:
+#            without it the package keeps Mach9's driver
 #   install  `make install-lib` of the built Wine into $AWORK/inst
-#   package  Mach9's bundle + the changed modules (+ DXMT when the dxmt step ran) + wine/.silver-wine and
+#   package  Mach9's bundle + the changed modules (+ DXMT and the driver when their steps ran) + wine/.silver-wine and
 #            the source notes and patches -> $AWORK/out/<name>.tar.xz, ready to release: the home folder's
 #            name is replaced in every file (package stops if any is left), changed Mach-O files are
 #            signed ad hoc again, and the archive names no owner
@@ -65,7 +68,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet)
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a4}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -80,6 +83,10 @@ BASE_SHA256=59ad449a083849a3e08cd6211b73f41812b4a6764be35bd067bdaab1c39b440c
 # were at for v0.8.0's scripts, passed to its build as *_REF so a rebuild gets the same sources.
 FEX_REF="${FEX_REF:-babdaa53b4dc2ae7e4344c97b179d09bc7f0bce7}"
 DXMT_REF="${DXMT_REF:-1308b66e9304f9f12aa9b36cd196522b50308b0c}"
+
+# The commit Mach9's bundle has its Vulkan driver from ("Mesa 27.0.0-devel (git-ec4684d478)" in it).
+MESA_REPO=https://github.com/athei/mesa
+MESA_REV=ec4684d47860553b33891d8fe37675d36ad808d1
 
 # Endfield_FineWine at build-wine.sh's pin; ARM64_PATCHES is the part that fits this Wine.
 ENDFIELD_REV="$(sed -n 's/^ENDFIELD_REV="\${ENDFIELD_REV:-\([0-9a-f]*\)}"$/\1/p' "$HERE/build-wine.sh")"
@@ -414,6 +421,47 @@ package_dxmt() { # <lib/wine of the package>
   echo "replaced DXMT (9 files)"
 }
 
+# KosmicKrisp with patches/arm64/mesa, the same way as DXMT: one commit with fixed dates in a local
+# clone. MESA_BUILD_DIR is not Mach9's, so the Mesa that Wine was built against stays as it is.
+MESA_SILVER="$AWORK/mesa-silver"
+MESA_OUT="$AWORK/mesa-build/dist"
+MESA_DRIVER=libvulkan_kosmickrisp.dylib
+cmd_mesa() {
+  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "mesa runs on an Apple silicon Mac"
+  [ -x "$ROOT/scripts/bin/build-mesa.sh" ] || die "run fetch first"
+  local p from="$MESA_REPO" log="$AWORK/build-mesa.log"
+  say "Mesa source ($MESA_REV) + patches/arm64/mesa"
+  # the Wine build left a clone of the same repository: saves the download
+  git -C "$ROOT/src-mesa" cat-file -e "$MESA_REV^{commit}" 2>/dev/null && from="$ROOT/src-mesa"
+  [ -d "$MESA_SILVER/.git" ] || git clone -q --no-checkout "$from" "$MESA_SILVER"
+  git -C "$MESA_SILVER" cat-file -e "$MESA_REV^{commit}" 2>/dev/null || git -C "$MESA_SILVER" fetch -q "$MESA_REPO" "$MESA_REV"
+  git -C "$MESA_SILVER" checkout -q -f -B silver "$MESA_REV"
+  for p in "$HERE"/../patches/arm64/mesa/*.patch; do
+    git -C "$MESA_SILVER" apply --index "$p" || die "${p##*/} does not fit"
+    echo "applied ${p##*/}"
+  done
+  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
+  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+    git -C "$MESA_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
+  say "Mach9's Mesa build; log: $log"
+  rm -f "$MESA_OUT/COMMIT"
+  PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" MESA_REPO="$MESA_SILVER" MESA_REF=silver \
+    MESA_SRC="$AWORK/mesa-src" MESA_BUILD_DIR="$AWORK/mesa-build" "$ROOT/scripts/bin/build-mesa.sh" > "$log" 2>&1 ||
+    { tail -n 30 "$log"; die "the Mesa build failed (see $log)"; }
+  [ "$(cat "$MESA_OUT/COMMIT")" = "$(git -C "$MESA_SILVER" rev-parse silver)" ] || die "$MESA_OUT is not this Mesa"
+  echo "KosmicKrisp in $MESA_OUT/lib/$MESA_DRIVER"
+}
+
+# Only the driver: Zink and the Vulkan loader of the bundle stay Mach9's.
+package_mesa() { # <lib/external of the package>
+  [ -f "$1/$MESA_DRIVER" ] || die "the bundle has no lib/external/$MESA_DRIVER"
+  # same base as the bundle's own driver, or the package would differ in more than our patch
+  grep -qa "git-${MESA_REV:0:10}" "$1/$MESA_DRIVER" || die "the bundle's driver is not from Mesa $MESA_REV"
+  cp "$MESA_OUT/lib/$MESA_DRIVER" "$1/$MESA_DRIVER"
+  codesign --force --options runtime --sign - "$1/$MESA_DRIVER" 2>/dev/null || die "could not sign $MESA_DRIVER"
+  echo "replaced the Vulkan driver ($MESA_DRIVER)"
+}
+
 cmd_install() {
   [ -f "$ROOT/build/wine/Makefile" ] || die "run build first"
   say "Staged install of the built Wine"
@@ -507,7 +555,7 @@ wine_patch() { # <file>
 }
 
 cmd_package() {
-  local pkg="$AWORK/pkg" tree lib from m f n copied list="" dxmt=0
+  local pkg="$AWORK/pkg" tree lib from m f n copied list="" dxmt=0 mesa=0
   [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
   # A changed server protocol would need every module replaced (checked here: a die inside
   # $(changed_modules) would only end that subshell).
@@ -534,6 +582,7 @@ cmd_package() {
     echo "replaced $m ($copied files)"; list="$list $m"
   done
   if [ -f "$DXMT_OUT/COMMIT" ]; then package_dxmt "$lib"; dxmt=1; fi
+  if [ -f "$MESA_OUT/COMMIT" ]; then package_mesa "$tree/lib/external"; mesa=1; fi
   cat > "$pkg/wine/.silver-wine" <<EOF
 name=$NAME
 rev=$SILVER_ARM64_REV
@@ -564,6 +613,13 @@ EOF
       echo "and run Mach9's bin/build-dxmt.sh with DXMT_REPO=<the clone> DXMT_REF=<the commit>."
       echo "nvngx.dll and nvapi64.dll are Mach9's own."
     fi
+    if [ "$mesa" = 1 ]; then
+      git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"
+      echo "Replaced Vulkan driver: lib/external/$MESA_DRIVER (KosmicKrisp), built from"
+      echo "$MESA_REPO at $MESA_REV with SOURCES-SILVER-MESA.patch."
+      echo "To build it: commit that patch on top of that commit in a clone and run Mach9's bin/build-mesa.sh"
+      echo "with MESA_REPO=<the clone> MESA_REF=<the commit>. License: MIT, as Mesa (share/licenses/mesa)."
+    fi
     echo "After the build the home folder name in debug paths was replaced and the changed files signed ad hoc."
     echo "License: the Endfield_FineWine patches are under the GNU GPL version 3, so this package as a"
     echo "whole is distributed under the GNU GPL version 3; its parts keep their own licenses."
@@ -583,8 +639,9 @@ case "${1:-}" in
   patch) cmd_patch ;;
   build) cmd_build ;;
   dxmt) cmd_dxmt ;;
+  mesa) cmd_mesa ;;
   install) cmd_install ;;
   package) cmd_package ;;
-  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_dxmt; cmd_install; cmd_package ;;
+  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_dxmt; cmd_mesa; cmd_install; cmd_package ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
 esac
