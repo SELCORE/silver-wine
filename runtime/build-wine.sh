@@ -31,6 +31,9 @@
 #   refresh rate (60 Hz <-> 120 Hz) for one, so the desktop keeps its size (silver_retina_refresh).
 #   The hidden official launcher has no Dock icon unless one of its windows is on screen
 #   (silver_launcher_dock; WINE_SILVER_LAUNCHER_DOCK=1 turns it off).
+#   While a full-screen game window is in front, the Dock and the menu bar are hidden, so the
+#   pointer at the bottom edge no longer brings the Dock up and the Mac cursor back over the game
+#   (silver_fullscreen_dock; WINE_SILVER_FULLSCREEN_DOCK=1 turns it off).
 #   ntdll makes the official launcher's thread that spins in a busy loop around the clock sleep
 #   between its reads once the launcher has started the game, so it no longer keeps a CPU core busy
 #   while the game loads (silver_tzpoll; WINE_SILVER_TZPOLL=0 turns it off).
@@ -79,7 +82,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
-SILVER_REV="${SILVER_REV:-sp12}"   # bump when the patch set or base commit changes
+SILVER_REV="${SILVER_REV:-sp13}"   # bump when the patch set or base commit changes
 export WORK
 
 # Azur Promilia launcher runtime scripts at a fixed commit; each file is checked by sha256.
@@ -111,6 +114,7 @@ silver_tpshell_retarget dlls/kernel32/module.c|misc/0010 retargeted to SilverPal
 silver_hidden_pacing dlls/winemac.drv|winemac.drv: hidden windows get at most WINE_SILVER_HIDDEN_FPS (default 60) drawables a second
 silver_retina_refresh dlls/winemac.drv|winemac.drv: Retina mode ignores the refresh rate when it looks for the display mode Wine started in
 silver_launcher_dock dlls/winemac.drv|winemac.drv: the official launcher has a Dock icon only while one of its windows is on screen (WINE_SILVER_LAUNCHER_DOCK=1 turns it off)
+silver_fullscreen_dock dlls/winemac.drv|winemac.drv: while a full-screen window is on screen the app hides the Dock and the menu bar, so the screen edges do not bring them up (WINE_SILVER_FULLSCREEN_DOCK=1 turns it off)
 silver_tzpoll dlls/ntdll/unix|ntdll: once the official launcher has started the game, its thread that reads the clock in a busy loop sleeps between reads (WINE_SILVER_TZPOLL=0 turns it off)
 silver_pad_sdl dlls/winebus.sys|winebus: while SDL runs, DualSense and DualShock 4 go through SDL (XInput pads), not raw HID only (WineBus\Devices\054C Hidraw=1 undoes it)
 silver_pad_deadzone dlls/winebus.sys|winebus: SDL game controllers get a small stick and trigger dead zone and send no report when nothing changed (WINE_SILVER_PAD_DEADZONE, 0 = off)
@@ -680,6 +684,100 @@ for path, text in zip(paths, texts):
     with open(path, 'w', encoding='utf-8') as f:
         f.write(text)
 print(('replaced %s with ' % was if was else 'applied ') + mark)
+PY
+}
+
+# Issue #14: the game's full-screen window is a borderless window over the whole screen, not a macOS
+# full-screen Space, and winemac.drv never sets the app's presentation options. Wine holds the
+# pointer inside the screen while the camera turns, but the real pointer still reaches the bottom
+# edge, where macOS brings up the Dock (the Dock's reveal zone), and the Mac cursor shows over the
+# game until the pointer leaves that zone. Clipping settings (UseConfinementCursorClipping, the
+# event tap) only decide how the pointer is held inside the screen, so they cannot stop it. The
+# Mac driver's CaptureDisplaysForFullscreen would, but it captures every display, which also hides
+# the input method's candidate window and notifications.
+# With this edit, while one of the app's visible windows on the current Space is full screen, the app
+# asks for NSApplicationPresentationHideDock | HideMenuBar (macOS keeps them only while the app is
+# in front, and puts the Dock back on Cmd-Tab). When no such window is left the edit takes back only
+# what it set. WINE_SILVER_FULLSCREEN_DOCK=1 turns it off.
+silver_fullscreen_dock() { # <dlls/winemac.drv>
+  python3 -I - "$1" <<'PY'
+import sys
+mark = 'silver-fullscreen-dock v1'
+path = sys.argv[1] + '/cocoa_app.m'
+with open(path, encoding='utf-8') as f:
+    text = f.read()
+if mark in text:
+    print('already ' + mark)
+    sys.exit(0)
+if 'silver-fullscreen-dock' in text or 'silverFullscreenDock' in text:
+    sys.exit('ERROR: dlls/winemac.drv has another silver-fullscreen-dock: run fetch for a new tree')
+method = '''    - (void) updateFullscreenWindows
+    {
+'''
+helper = '''    /* Silver Palace (runtime/build-wine.sh in silver-wine), ''' + mark + '''.
+     * A full-screen Wine window is a borderless window over the whole screen, not a full-screen
+     * Space, so the pointer at the bottom edge brought up the Dock (and the Mac cursor) over the
+     * game. While a visible window of this app on the current Space is full screen, the app hides
+     * the Dock and the menu bar; macOS applies that only while the app is in front. When none is
+     * left, only what this set is taken back. WINE_SILVER_FULLSCREEN_DOCK=1 turns it off. */
+    - (void) silverFullscreenDock
+    {
+        static int off = -1;
+        static BOOL hidden = NO;
+        const NSApplicationPresentationOptions hide = NSApplicationPresentationHideDock |
+                                                      NSApplicationPresentationHideMenuBar;
+        const NSApplicationPresentationOptions others = NSApplicationPresentationAutoHideDock |
+                                                        NSApplicationPresentationAutoHideMenuBar |
+                                                        NSApplicationPresentationFullScreen;
+        NSApplicationPresentationOptions now, want;
+        BOOL anyFullscreen = NO;
+        NSNumber* windowNumber;
+
+        if (off < 0)
+        {
+            const char* env = getenv("WINE_SILVER_FULLSCREEN_DOCK");
+            off = env && !strcmp(env, "1");
+        }
+        if (off) return;
+
+        for (windowNumber in [NSWindow windowNumbersWithOptions:0])
+        {
+            WineWindow* window = (WineWindow*)[NSApp windowWithWindowNumber:[windowNumber integerValue]];
+            if ([window isKindOfClass:[WineWindow class]] && window.fullscreen && [window isVisible])
+            {
+                anyFullscreen = YES;
+                break;
+            }
+        }
+
+        now = [NSApp presentationOptions];
+        want = now;
+        if (anyFullscreen && !hidden && !(now & (hide | others)))
+            want = now | hide;  /* never over other Dock or menu bar options or a full-screen Space */
+        else if (!anyFullscreen && hidden)
+            want = now & ~hide;
+        if (want == now) return;
+
+        @try
+        {
+            [NSApp setPresentationOptions:want];
+            hidden = (want & hide) == hide;
+        }
+        @catch (NSException* e)
+        {
+            NSLog(@"''' + mark + ''': presentation options 0x%lx not taken: %@", (unsigned long)want, e);
+        }
+    }
+
+'''
+call = '''        [self silverFullscreenDock];  /* ''' + mark + ''' */
+'''
+if text.count(method) != 1:
+    sys.exit('ERROR: dlls/winemac.drv: updateFullscreenWindows is not as this edit expects it')
+text = text.replace(method, helper + method + call)
+with open(path, 'w', encoding='utf-8') as f:
+    f.write(text)
+print('applied ' + mark)
 PY
 }
 
