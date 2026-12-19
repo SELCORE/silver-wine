@@ -48,6 +48,14 @@ apple silicon mac, macos 27, xcode.
 - winemine opens and closes
 - the game, one 80 second run, tpshell off: window after 24.3 s (x86_64 build: 15.4 s), 3600x2338, no crash, ~113-120 fps at the 120 cap on a loading/title screen, cpu 308-338 %, 2.2 GB ram. it rendered through d3d12 (vkd3d-proton) with dx=auto
 
+a3 (2026-12-20): `package` now makes the release archive by itself (home path scrub, ad hoc re-sign, source notes + patches, no owner names). local only, not published.
+
+- wine.app is byte for byte the a3t build that ran the title screen
+- title screen on dx11, cpu: edits off 301 / 293 %, on 138 / 140 %. dx12 377 % (one run on a busy mac, so don't trust it much)
+- both source patches apply to clean checkouts of their base commits
+- wineboot, cmd 64/32 bit, 7 dxmt smoke cases on x86_64 + i686, getdata and yield tests ok. vram and fullscreen_dock not tested
+- `nvext=true` for the game exe name loads nvngx/nvapi64, other exes don't get it. dlss in the game not tried
+
 don't know yet: if it gets to the title and logs in, in-game speed vs x86_64, dxmt/d3d11 with this game, what ACE thinks about running under fex. one short run, not a benchmark.
 
 ## todo

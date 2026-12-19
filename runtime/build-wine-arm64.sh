@@ -52,7 +52,10 @@
 #            that build made (the first run also builds LLVM 15's static libraries). Optional: without it
 #            the package keeps Mach9's DXMT
 #   install  `make install-lib` of the built Wine into $AWORK/inst
-#   package  Mach9's bundle + the changed modules (+ DXMT when the dxmt step ran) + wine/.silver-wine -> $AWORK/out/<name>.tar.xz
+#   package  Mach9's bundle + the changed modules (+ DXMT when the dxmt step ran) + wine/.silver-wine and
+#            the source notes and patches -> $AWORK/out/<name>.tar.xz, ready to release: the home folder's
+#            name is replaced in every file (package stops if any is left), changed Mach-O files are
+#            signed ad hoc again, and the archive names no owner
 # Env: WORK (default ./wine-work; this script uses $WORK/arm64), SILVER_ARM64_REV (see below),
 #      MINGW_DIR (default $AWORK/llvm-mingw, where tools puts it).
 # Try it: SILVER_HOME=<test folder> silverctl.sh install-runtime --from <tar.xz>, with engine dxmt and a
@@ -62,7 +65,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (built 2026-12-19, not tried in the game yet)
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet)
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -432,6 +435,77 @@ changed_modules() {
   done < <(git -C "$SRC" diff --name-only "$WINE_REV") | sort -u
 }
 
+# A build leaves the home folder's path in debug information, __FILE__ strings and C++ names made from
+# file paths (?1Users?1<name>?1). Each is replaced by one of the same length, so nothing in a file moves;
+# the replacement is the one build-wine.sh's scrub-home.py uses. A changed Mach-O file gets a new ad hoc
+# signature. Ends with an error if the folder's name is left anywhere: in a file (any letter case, also
+# as UTF-16), a file name or a link target.
+scrub_home() { # <folder>
+  python3 -I - "$1" "$HOME" <<'PY' || die "the package still names the home folder (see above)"
+import os, re, subprocess, sys
+top, home = sys.argv[1], os.fsencode(sys.argv[2].rstrip('/'))
+parent, name = os.path.split(home)
+if len(name) < 4:
+    sys.exit('home folder name too short to look for: check the package by hand')
+fake = (b'azurbuilder' * (len(name) // 11 + 1))[:len(name)]
+dash = lambda p: re.sub(rb'[^A-Za-z0-9]', b'-', p)
+mangle = lambda p: p.replace(b'/', b'?1') + b'?1'
+new = os.path.join(parent, fake)
+end = rb'(?![A-Za-z0-9._-])'
+subs = [(re.compile(re.escape(home) + end), new), (re.compile(re.escape(mangle(home))), mangle(new)),
+        (re.compile(rb'(?<![A-Za-z0-9._-])' + re.escape(dash(home)) + rb'(?![A-Za-z0-9._])'), dash(new))]
+text = os.fsdecode(name).lower()
+left = {text.encode(), dash(name).lower(), text.encode('utf-16le'), text.encode('utf-16be')}
+named = lambda b: any(x in b.lower() for x in left)
+macho = (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf')
+changed = signed = 0
+bad = []
+for folder, dirs, names in os.walk(top):
+    for n in dirs + names:
+        p = os.path.join(folder, n)
+        if named(os.fsencode(n)) or (os.path.islink(p) and named(os.fsencode(os.readlink(p)))):
+            bad.append(p + ' (its name or link target)')
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        with open(p, 'rb') as f:
+            data = f.read()
+        out = data
+        for pat, rep in subs:
+            out = pat.sub(lambda m: rep, out)
+        if out != data:
+            assert len(out) == len(data)
+            st = os.stat(p)
+            os.chmod(p, st.st_mode | 0o200)
+            with open(p, 'r+b') as f:
+                f.write(out)
+            changed += 1
+            if out[:4] in macho:
+                subprocess.run(['codesign', '--force', '--sign', '-', p], check=True, capture_output=True)
+                subprocess.run(['codesign', '--verify', p], check=True)
+                signed += 1
+            os.chmod(p, st.st_mode & 0o7777)
+            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        if named(out):
+            bad.append(p)
+print('home folder name replaced in %d files (%d signed again)' % (changed, signed))
+for p in bad:
+    print('still there: ' + p)
+sys.exit(1 if bad else 0)
+PY
+}
+
+# Everything the patch command changed in the Wine source, new files included, as one patch on WINE_REV
+# (made in an index of its own). .silver-arm64 is only this script's note.
+wine_patch() { # <file>
+  local idx="$AWORK/sources.index"
+  rm -f "$idx"
+  GIT_INDEX_FILE="$idx" git -C "$SRC" read-tree "$WINE_REV"
+  GIT_INDEX_FILE="$idx" git -C "$SRC" add -A -- . ':!.silver-arm64'
+  GIT_INDEX_FILE="$idx" git -C "$SRC" -c core.abbrev=12 diff --no-color --cached "$WINE_REV" > "$1"
+  rm -f "$idx"
+  grep -q '^diff --git ' "$1" || die "no Wine changes for $1"
+}
+
 cmd_package() {
   local pkg="$AWORK/pkg" tree lib from m f n copied list="" dxmt=0
   [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
@@ -469,25 +543,35 @@ ace=partial
 tpshell=optin
 engines=dxmt
 EOF
-  { echo "Silver Wine arm64 ($SILVER_ARM64_REV, draft): built by runtime/build-wine-arm64.sh in"
-    echo "https://github.com/SELCORE/silver-wine"
+  wine_patch "$pkg/wine/SOURCES-SILVER.patch"
+  { echo "Silver Wine arm64 ($SILVER_ARM64_REV, experimental), a runtime of https://github.com/SELCORE/silver-palace-launcher"
     echo "Base: Mach9 $MACH9_TAG runtime bundle ($BASE_URL, sha256 $BASE_SHA256);"
     echo "source notice of its parts: share/licenses/ inside wine.app."
     echo "Replaced modules:$list, built from $WINE_REPO at $WINE_REV with these patches of"
     echo "https://github.com/stoicswe/Endfield_FineWine (commit $ENDFIELD_REV):"
     patch_list "$ARM64_PATCHES" | sed "s|^$PATCHES/patches/x64/|  |"
-    echo "and these edits of runtime/build-wine.sh:"
+    echo "and these edits (functions of runtime/build-wine.sh in silver-palace-launcher), adapted to arm64:"
     sed -e '/^$/d' -e 's/ .*//' -e 's/^/  /' <<< "$ARM64_EDITS"
+    echo "All of these changes as one patch against that Wine commit: SOURCES-SILVER.patch next to this file."
+    echo "To build them: apply it to that commit and build with Mach9 $MACH9_TAG's bin/build-wine.sh"
+    echo "($MACH9_REPO at $MACH9_REV, WINE_SRC=<the patched source>)."
     if [ "$dxmt" = 1 ]; then
+      git -C "$DXMT_SILVER" -c core.abbrev=12 diff --no-color "$DXMT_REF" "$(cat "$DXMT_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-DXMT.patch"
       echo "Replaced DXMT files: dxgi, d3d10core, d3d11, winemetal (.dll) and winemetal.so, built from"
-      echo "https://github.com/athei/dxmt at $DXMT_REF with these edits of runtime/build-wine.sh:"
+      echo "https://github.com/athei/dxmt at $DXMT_REF with these edits (from the same place):"
       sed -e '/^$/d' -e 's/^/  /' <<< "$ARM64_DXMT_EDITS"
+      echo "as one patch: SOURCES-SILVER-DXMT.patch. To build them: commit it on top of that commit in a clone"
+      echo "and run Mach9's bin/build-dxmt.sh with DXMT_REPO=<the clone> DXMT_REF=<the commit>."
+      echo "nvngx.dll and nvapi64.dll are Mach9's own."
     fi
+    echo "After the build the home folder name in debug paths was replaced and the changed files signed ad hoc."
     echo "License: the Endfield_FineWine patches are under the GNU GPL version 3, so this package as a"
     echo "whole is distributed under the GNU GPL version 3; its parts keep their own licenses."
   } > "$pkg/wine/SOURCES-SILVER.txt"
   cp "$PATCHES/LICENSE" "$pkg/wine/LICENSE-Endfield_FineWine" 2>/dev/null || true
-  (cd "$pkg" && tar -cJf "$AWORK/out/$NAME.tar.xz" wine)
+  scrub_home "$pkg/wine"
+  (cd "$pkg" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname '' --gname '' \
+    --options xz:compression-level=9 -cJf "$AWORK/out/$NAME.tar.xz" wine)
   (cd "$AWORK/out" && sha_of "$NAME.tar.xz" > "$NAME.tar.xz.sha256")
   echo "$AWORK/out/$NAME.tar.xz ($(du -h "$AWORK/out/$NAME.tar.xz" | cut -f1), sha256 $(cat "$AWORK/out/$NAME.tar.xz.sha256"))"
 }
