@@ -1,0 +1,51 @@
+fullscreen-corners (silver_fullscreen_corners)
+winemac.drv: while the front window is full screen, a cursor clip that covers the whole desktop keeps the pointer WINE_SILVER_EDGE_INSET points (default 2, 0 = off) inside the screen edges, so hot corners do not fire
+---
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 78bb06e..ac52ea4 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -2985,6 +2985,34 @@ int macdrv_set_cursor_position(CGPoint pos)
+  * to or larger than the whole desktop region, the cursor is unclipped.
+  * Returns zero on failure, non-zero on success.
+  */
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-fullscreen-corners v1.
++ * A clip that covers every screen means no clip on the Mac, so in a full-screen game the pointer
++ * reached the screen's corners and edges, where hot corners and the Dock react. While the front Wine
++ * window is full screen, such a clip is pulled in by WINE_SILVER_EDGE_INSET points (default 2,
++ * 0 = off) on each side instead. Returns TRUE with the new rect when it applies. */
++static BOOL silver_edge_inset(WineApplicationController* controller, CGRect* rect)
++{
++    static double inset = -1;
++    WineWindow* front;
++    CGRect inner;
++
++    if (inset < 0)
++    {
++        const char* env = getenv("WINE_SILVER_EDGE_INSET");
++        inset = env ? strtod(env, NULL) : 2;
++        if (!(inset >= 0 && inset <= 64)) inset = 2;
++    }
++    if (inset == 0) return FALSE;
++
++    front = [controller frontWineWindow];
++    if (!front || !front.fullscreen) return FALSE;
++
++    inner = CGRectInset(*rect, inset, inset);
++    if (CGRectIsEmpty(inner)) return FALSE;
++    *rect = inner;
++    return TRUE;
++}
++
+ int macdrv_clip_cursor(CGRect r)
+ {
+     __block int ret;
+@@ -3014,6 +3042,8 @@ int macdrv_clip_cursor(CGRect r)
+                     break;
+                 }
+             }
++            if (!clipping && silver_edge_inset(controller, &rect))  /* silver-fullscreen-corners v1 */
++                clipping = TRUE;
+         }
+ 
+         if (clipping)

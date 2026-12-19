@@ -1,0 +1,96 @@
+dxmt-getdata
+DXMT d3d11: a thread spinning on one not-ready query waits for the GPU's next signal on DXMT's shared event (at most 1 ms a time) instead of polling on (WINE_SILVER_DXMT_POLL_WAIT_MS=0 turns it off)
+---
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 95acb77..de804a6 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -9,6 +9,57 @@
+ #include "dxmt_staging.hpp"
+ 
+ namespace dxmt {
++
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-dxmt-getdata v3.
++ * A thread that has asked about the same query SilverPollSetting(spin) times in a row and got
++ * "not yet" every time is spinning on it. From then on each such answer first waits on the command
++ * queue's Metal shared event: for the value an EVENT query was issued with, or for the next value
++ * (every command chunk signals one when the GPU is done with it). The wait ends when the GPU
++ * signals, or after SilverPollSetting(wait) ms. After a signal the count starts again, so the
++ * thread polls freely while the result is handed over. */
++static uint64_t SilverPollSetting(bool spin) {
++  static const struct Settings {
++    uint64_t spin = 1024, wait_ms = 1;
++    static bool read(const char *name, uint64_t &value) {
++      char text[16];
++      DWORD n = GetEnvironmentVariableA(name, text, sizeof(text));
++      if (!n || n >= sizeof(text))
++        return false;
++      value = 0;
++      for (DWORD i = 0; i < n && text[i] >= '0' && text[i] <= '9'; i++)
++        value = value * 10 + (text[i] - '0');
++      return true;
++    }
++    Settings() {
++      read("WINE_SILVER_DXMT_POLL_SPIN", spin);
++      read("WINE_SILVER_DXMT_POLL_WAIT_MS", wait_ms);
++      if (spin < 1)
++        spin = 1;
++      if (wait_ms > 4)
++        wait_ms = 4;
++      WARN("silver-dxmt-getdata: after ", spin, " polls in a row of a query that is not ready, each waits for the GPU's next signal, at most ",
++           wait_ms, " ms (WINE_SILVER_DXMT_POLL_SPIN, WINE_SILVER_DXMT_POLL_WAIT_MS, 0 = off)");
++    }
++  } settings;
++  return spin ? settings.spin : settings.wait_ms;
++}
++
++static void SilverPollDone(CommandQueue &queue, ID3D11Asynchronous *query, bool not_ready, uint64_t signal_at) {
++  static thread_local ID3D11Asynchronous *previous;
++  static thread_local uint64_t run;
++  if (!not_ready || previous != query) {
++    previous = not_ready ? query : nullptr;
++    run = 0;
++    return;
++  }
++  if (++run < SilverPollSetting(true) || !SilverPollSetting(false))
++    return;
++  uint64_t signaled = queue.SignaledEventSeqId();
++  uint64_t target = signal_at > signaled ? signal_at : signaled + 1;
++  queue.event.waitUntilSignaledValue(target, SilverPollSetting(false));
++  if (queue.SignaledEventSeqId() >= target)
++    run = 0;
++}
+ struct ContextInternalState {
+   using device_mutex_t = d3d11_device_mutex;
+   CommandQueue &cmd_queue;
+@@ -517,6 +568,9 @@ public:
+       cmd_queue.CurrentFrameStatistics().event_stall++;
+       Flush();
+     }
++    SilverPollDone(cmd_queue, pAsync, hr == S_FALSE, /* silver-dxmt-getdata v3 */
++                   hr == S_FALSE && desc.Query == D3D11_QUERY_EVENT
++                       ? static_cast<MTLD3D11EventQuery *>(pAsync)->SilverSignalAt() : 0);
+     return hr;
+   }
+ 
+diff --git a/src/d3d11/d3d11_query.hpp b/src/d3d11/d3d11_query.hpp
+index 6232bd1..3504505 100644
+--- a/src/d3d11/d3d11_query.hpp
++++ b/src/d3d11/d3d11_query.hpp
+@@ -162,6 +162,7 @@ constexpr size_t kEventStallThreshold = 64;
+ struct MTLD3D11EventQuery : public MTLD3D11Query {
+   virtual void Issue(uint64_t current_seq_id) = 0;
+   virtual EventState CheckEventState(uint64_t coherent_seq_id) = 0;
++  virtual uint64_t SilverSignalAt() = 0; /* silver-dxmt-getdata v3 */
+ };
+ 
+ template <typename DataType>
+@@ -178,6 +179,8 @@ public:
+     stall_counter = 0;
+   }
+ 
++  uint64_t SilverSignalAt() override { return should_be_signaled_at; } /* silver-dxmt-getdata v3 */
++
+   EventState CheckEventState(uint64_t coherent_seq_id) override {
+     if (state == QueryState::Undefined)
+       return EventState::Invalid;

@@ -7,10 +7,12 @@ these are generated, don't edit them by hand. the real source is the `silver_*` 
     WORK=<some new folder> runtime/build-wine.sh export-patches patches     # x86_64/wine
     runtime/build-wine.sh export-dxmt-patches patches                       # x86_64/dxmt
     SILVER_EXPORT=$PWD/patches runtime/build-wine-arm64.sh patch            # arm64/wine (after fetch)
+    runtime/build-wine-arm64.sh export-dxmt patches                         # arm64/dxmt
 
 - `x86_64/wine` goes on top of crossover source + base patches + Endfield_FineWine patches
 - `x86_64/dxmt` goes on top of dxmt + the base's dxmt patches
 - `arm64/wine` goes on top of mach9's wine fork + the Endfield patches listed in `ARM64_PATCHES`
+- `arm64/dxmt` goes on top of mach9's dxmt
 - `arm64/mesa` goes on top of mach9's mesa. the only one written by hand: there is no edit function, the `mesa` step applies the files as they are
 
 apply with `patch -p1` or `git apply`, the text at the top of each file is skipped. the Endfield patches aren't copied here, the scripts fetch them at a pinned commit.

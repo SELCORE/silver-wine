@@ -1,0 +1,98 @@
+yield
+ntdll: a thread that yields in a tight loop for WINE_SILVER_YIELD_SPIN_US (default 500) sleeps WINE_SILVER_YIELD_SLEEP_US (default 50, 0 = off) per yield until it does other work
+---
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index a3bcbec..67b9f77 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2520,11 +2520,90 @@ NTSTATUS WINAPI NtSignalAndWaitForSingleObject( HANDLE signal, HANDLE wait,
+ }
+ 
+ 
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-yield v1.
++ * A thread that calls NtYieldExecution (SwitchToThread, Sleep(0)) in a tight loop is waiting for
++ * another thread, and sched_yield() comes straight back when no other thread wants the core, so
++ * the loop keeps a core busy. The clock is read on every SILVER_YIELD_BATCH-th call: when a batch
++ * took less than SILVER_YIELD_BATCH_NS the thread did nothing but yield. Once that has gone on for
++ * the spin time, every call sleeps the sleep time instead of yielding, until one comes more than
++ * SILVER_YIELD_GAP_NS after the last sleep ended (the thread did other work), which starts the
++ * count again. WINE_SILVER_YIELD_SPIN_US (default 500, at most 100000) and
++ * WINE_SILVER_YIELD_SLEEP_US (default 50, at most 1000, 0 = off). */
++#define SILVER_YIELD_BATCH    64
++#define SILVER_YIELD_BATCH_NS 200000ull
++#define SILVER_YIELD_GAP_NS   30000ull
++
++struct silver_yield
++{
++    ULONGLONG    last;   /* when the last batch ended or the last sleep ended */
++    ULONGLONG    start;  /* when the run of tight batches began */
++    unsigned int calls;
++    BOOL         slow;   /* sleeping instead of yielding */
++};
++
++static __thread struct silver_yield silver_yield_state;
++
++static ULONGLONG silver_yield_now(void)
++{
++    struct timespec ts;
++
++    clock_gettime( CLOCK_MONOTONIC, &ts );
++    return ts.tv_sec * 1000000000ull + ts.tv_nsec;
++}
++
++static unsigned int silver_yield_setting( const char *name, unsigned int value, unsigned int max )
++{
++    const char *env = getenv( name );
++
++    if (env && *env >= '0' && *env <= '9') value = atoi( env );
++    return value > max ? max : value;
++}
++
++/* TRUE: slept, the caller does not yield */
++static BOOL silver_yield(void)
++{
++    static int sleep_us = -1;
++    static ULONGLONG spin_ns;
++    struct silver_yield *st = &silver_yield_state;
++    ULONGLONG now;
++
++    if (sleep_us < 0)
++    {
++        spin_ns = silver_yield_setting( "WINE_SILVER_YIELD_SPIN_US", 500, 100000 ) * 1000ull;
++        sleep_us = silver_yield_setting( "WINE_SILVER_YIELD_SLEEP_US", 50, 1000 );
++    }
++    if (!sleep_us) return FALSE;
++    if (!st->slow)
++    {
++        if (++st->calls % SILVER_YIELD_BATCH) return FALSE;
++        now = silver_yield_now();
++        if (now - st->last > SILVER_YIELD_BATCH_NS) st->start = now;
++        else if (now - st->start >= spin_ns) st->slow = TRUE;
++        st->last = now;
++        if (!st->slow) return FALSE;
++    }
++    else
++    {
++        now = silver_yield_now();
++        if (now - st->last > SILVER_YIELD_GAP_NS)
++        {
++            st->slow = FALSE;
++            st->calls = 0;
++            st->start = st->last = now;
++            return FALSE;
++        }
++    }
++    usleep( sleep_us );
++    st->last = silver_yield_now();
++    return TRUE;
++}
++
+ /******************************************************************
+  *		NtYieldExecution (NTDLL.@)
+  */
+ NTSTATUS WINAPI NtYieldExecution(void)
+ {
++    if (silver_yield()) return STATUS_SUCCESS;  /* silver-yield v1 */
+ #if defined(__APPLE__)
+     return swtch() ? STATUS_SUCCESS : STATUS_NO_YIELD_PERFORMED;
+ #elif defined(HAVE_SCHED_YIELD)

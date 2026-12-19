@@ -2564,7 +2564,7 @@ step() {
       [ -n "${2:-}" ] || die "usage: export-dxmt-patches <out dir>"
       mkdir -p "$2"; cmd_export_dxmt "$(cd "$2" && pwd)" ;;
     describe) # <function>: the SOURCES.txt line of an edit
-      sed -n "s/^${2:-none}[ |][^|]*|\{0,1\}//p" <<< "$SILVER_EDITS$SILVER_DXMT_EDITS" | head -1 ;;
+      sed -n "s/^${2:-none}\( [^|]*\)\{0,1\}|//p" <<< "$SILVER_EDITS$SILVER_DXMT_EDITS" | head -1 ;;
     edit) # <function> <path>: one of SILVER_EDITS or SILVER_DXMT_EDITS on another source tree
       # (runtime/build-wine-arm64.sh runs them on the arm64 Wine and DXMT sources)
       grep -q "^${2:-none}[ |]" <<< "$SILVER_EDITS$SILVER_DXMT_EDITS" || die "not an edit of this script: ${2:-}"
