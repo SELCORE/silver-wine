@@ -203,6 +203,16 @@ arm64_fixups() {
   perl -0pi -e 's/^#ifdef __x86_64__\n(__ASM_GLOBAL_FUNC\( PsGetContextThread,)/#if defined(__x86_64__) \&\& !defined(__arm64ec__)\n$1/m' "$f"
   grep -q '^#if defined(__x86_64__) && !defined(__arm64ec__)$' "$f" || die "ntoskrnl.c: arm64ec guard not written"
   echo "applied arm64 fixup: ace-core/0014 thunk x86_64 only"
+  # silver_tzpoll: the unix-side NtCurrentTeb() of this Wine is get_thread_data()->teb, still NULL when
+  # the first process starts wineboot (NtCreateUserProcess -> silver_tzpoll_child): Wine crashed at
+  # start. ntdll's global peb is what process.c uses there.
+  f="$SRC/dlls/ntdll/unix/system.c"
+  [ "$(grep -cF 'RTL_USER_PROCESS_PARAMETERS *params = NtCurrentTeb()->Peb->ProcessParameters;' "$f")" = 1 ] ||
+    die "system.c: silver_tzpoll_wanted is not as arm64_fixups expects"
+  sed -i.bak 's|RTL_USER_PROCESS_PARAMETERS \*params = NtCurrentTeb()->Peb->ProcessParameters;|RTL_USER_PROCESS_PARAMETERS *params = peb ? peb->ProcessParameters : NULL;|' "$f"
+  rm -f "$f.bak"
+  grep -qF 'params = peb ? peb->ProcessParameters : NULL;' "$f" || die "system.c: tzpoll fixup not written"
+  echo "applied arm64 fixup: silver_tzpoll reads ntdll's peb"
 }
 
 cmd_patch() {
@@ -233,16 +243,27 @@ cmd_build() {
   [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
   command -v cargo >/dev/null || die "Rust (cargo) is missing (run tools)"
   xcrun -f metal >/dev/null 2>&1 || die "Xcode's Metal toolchain is missing (xcodebuild -downloadComponent MetalToolchain)"
-  say "Mach9 build (Wine with the Silver patches, Mesa, GStreamer, FEX, DXMT, vkd3d-proton): long the first time"
+  # The package takes FEX, DXMT and vkd3d-proton from Mach9's bundle, so once Mach9's build has
+  # configured Wine (and built Mesa and GStreamer, which configure needs), only Wine is made again.
+  # Mach9's build-fex.sh stages into /usr/local/share/fex-emu (its absolute DATA_DIRECTORY), which
+  # needs root on most Macs: that is where a first full build stops, after Wine is built.
+  if [ -f "$ROOT/build/wine/Makefile" ]; then
+    say "make in build/wine (Wine with the Silver patches)"
+    PATH="$PATH:$m/bin" make -C "$ROOT/build/wine" -j"$(sysctl -n hw.ncpu)"
+    return
+  fi
+  say "Mach9 build (Mesa, GStreamer, Wine with the Silver patches, then FEX, DXMT, vkd3d-proton): long"
   WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" \
-    "$ROOT/scripts/bin/build-wine.sh"
+    "$ROOT/scripts/bin/build-wine.sh" ||
+    [ -f "$ROOT/build/wine/dlls/ntdll/ntdll.so" ] || die "Mach9's build failed before Wine was built"
 }
 
 cmd_install() {
   [ -f "$ROOT/build/wine/Makefile" ] || die "run build first"
   say "Staged install of the built Wine"
   rm -rf "$INST"
-  make -C "$ROOT/build/wine" install-lib DESTDIR="$INST" >/dev/null
+  # make install may remake stale PE modules, which needs llvm-mingw on PATH (appended, as Mach9 does)
+  PATH="$PATH:${MINGW_DIR:-$AWORK/llvm-mingw}/bin" make -C "$ROOT/build/wine" install-lib DESTDIR="$INST" >/dev/null
   [ -d "$INST/usr/local/lib/wine/aarch64-unix" ] || die "no lib/wine/aarch64-unix in $INST/usr/local"
 }
 
