@@ -53,7 +53,7 @@ don't know yet: if it gets to the title and logs in, in-game speed vs x86_64, dx
 ## todo
 
 - port `silver_hidden_pacing`, `silver_launcher_dock`, stage1-macos/0004, misc/0011 and the rest of ace-core
-- port `silver_dxmt_timestamp` and build dxmt here instead of using mach9's
+- port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata + vram edits)
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
 - launcher side: own prefix handling (arm64 wine updates the prefix it runs in), no d3dmetal engine, no rosetta check
 

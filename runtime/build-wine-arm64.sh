@@ -24,8 +24,8 @@
 #   Endfield_FineWine stage1-macos/0005, 0006 (msync), 0012 (pipe2); ace-core 0003-0006, 0012, 0014,
 #   0015 (0014's x86_64 assembly thunk is kept for x86_64 only, see ARM64_FIXUPS); misc 0009-0010
 #   (tpshell, opt-in through WINE_SILVER_TPSHELL=1; its int3 stub becomes x86_64 code, see ARM64_FIXUPS)
-#   build-wine.sh's edits: tpshell retarget, Retina refresh, full-screen Dock, tzpoll, SDL pads
-#   (DualSense), pad dead zone, volume root
+#   build-wine.sh's edits: tpshell retarget, Retina refresh, full-screen Dock, tzpoll, yield, SDL pads
+#   (DualSense), pad dead zone, volume root; for DXMT (ARM64_DXMT_EDITS, the dxmt step): getdata, vram
 # Not yet (to port by hand; `check` shows them failing):
 #   - em-backports 0001-0017: upstream Wine 12 already has these ntoskrnl functions (backports)
 #   - ace-core 0001-0002, 0007-0011, 0013, 0016-0020 (lsass stub, kernel object types, MDL, notify
@@ -34,10 +34,9 @@
 #   - stage1-macos/0001 (Rosetta exception fixes): no Rosetta here, not needed
 #   - stage1-macos/0004 (msync alert index), misc/0011 (NtDelayExecution on QPC): code moved
 #   - silver_hidden_pacing, silver_launcher_dock (winemac.drv), silver_dxmt_timestamp (DXMT): code moved
-#   - silver_dxmt_vram: fits, but DXMT is Mach9's build for now (needs build-dxmt.sh with a local repo)
 #   - PE signatures: Mach9 signs its PE files with a build key (trust lists); the replaced ones are not
 #
-# Usage: runtime/build-wine-arm64.sh check|fetch|tools|patch|build|install|package|all
+# Usage: runtime/build-wine-arm64.sh check|fetch|tools|patch|build|dxmt|install|package|all
 #   check    any OS with git, curl and patch: fetch the arm64 Wine source and the Endfield patches and
 #            report which of the Silver patches and edits fit it (changes nothing else)
 #   fetch    Mach9's runtime bundle (sha256-pinned), Mach9's scripts and the Wine source at the pins
@@ -49,8 +48,11 @@
 #   build    Mach9's bin/build-wine.sh (Mesa, GStreamer, Wine, FEX, DXMT, vkd3d-proton). Needs what
 #            Mach9's docs/internals.md "Requirements" lists: Xcode's Metal toolchain, Homebrew at
 #            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust (see tools)
+#   dxmt     Mach9's DXMT commit + ARM64_DXMT_EDITS, built with Mach9's bin/build-dxmt.sh against the Wine
+#            that build made (the first run also builds LLVM 15's static libraries). Optional: without it
+#            the package keeps Mach9's DXMT
 #   install  `make install-lib` of the built Wine into $AWORK/inst
-#   package  Mach9's bundle + the changed modules + wine/.silver-wine -> $AWORK/out/<name>.tar.xz
+#   package  Mach9's bundle + the changed modules (+ DXMT when the dxmt step ran) + wine/.silver-wine -> $AWORK/out/<name>.tar.xz
 # Env: WORK (default ./wine-work; this script uses $WORK/arm64), SILVER_ARM64_REV (see below),
 #      MINGW_DIR (default $AWORK/llvm-mingw, where tools puts it).
 # Try it: SILVER_HOME=<test folder> silverctl.sh install-runtime --from <tar.xz>, with engine dxmt and a
@@ -60,7 +62,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock and silver_yield (not built yet)
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (built 2026-12-19, not tried in the game yet)
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -102,6 +104,11 @@ silver_yield dlls/ntdll/unix
 silver_pad_sdl dlls/winebus.sys
 silver_pad_deadzone dlls/winebus.sys
 silver_volume_root dlls/kernelbase/volume.c
+"
+# build-wine.sh's DXMT edits that fit DXMT_REF (silver_dxmt_timestamp does not).
+ARM64_DXMT_EDITS="
+silver_dxmt_getdata
+silver_dxmt_vram
 "
 
 ROOT="$AWORK/root"        # Mach9's layout: scripts/ (Mach9), src/ (Wine), build/, cache/
@@ -352,6 +359,58 @@ cmd_build() {
   fi
 }
 
+# DXMT with ARM64_DXMT_EDITS. build-dxmt.sh builds a commit of a repository, so the edits become one
+# commit in a local clone, with fixed dates: the same edits give the same commit, and its trees stay
+# incremental. It puts llvm-mingw last in PATH and refuses another mingw before it (Homebrew's), so it
+# runs with a PATH of its own.
+DXMT_SILVER="$AWORK/dxmt-silver"
+DXMT_OUT="$ROOT/build/dxmt/dist"
+cmd_dxmt() {
+  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "dxmt runs on an Apple silicon Mac"
+  [ -f "$ROOT/build/sdk/WINE_COMMIT" ] || die "run build first (DXMT links against that Wine)"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" t f log="$AWORK/build-dxmt.log" tools="$AWORK/dxmt-tools"
+  xcrun -f metal >/dev/null 2>&1 || die "no Metal compiler (xcodebuild -downloadComponent MetalToolchain; with the command line tools selected, set DEVELOPER_DIR to Xcode)"
+  mkdir -p "$tools"
+  for t in meson ninja cmake; do
+    [ -x "/opt/homebrew/bin/$t" ] || die "$t is missing (run tools)"
+    ln -sfn "/opt/homebrew/bin/$t" "$tools/$t"
+  done
+  say "DXMT source ($DXMT_REF) + Silver edits"
+  [ -d "$DXMT_SILVER/.git" ] || git clone -q --no-checkout https://github.com/athei/dxmt "$DXMT_SILVER"
+  git -C "$DXMT_SILVER" cat-file -e "$DXMT_REF^{commit}" 2>/dev/null || git -C "$DXMT_SILVER" fetch -q --tags origin
+  git -C "$DXMT_SILVER" checkout -q -f -B silver "$DXMT_REF"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    edit "$f" "$DXMT_SILVER"
+  done <<< "$ARM64_DXMT_EDITS"
+  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
+  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+    git -C "$DXMT_SILVER" -c commit.gpgsign=false commit -q -a -m "silver-wine edits"
+  say "Mach9's DXMT build; log: $log"
+  rm -f "$DXMT_OUT/COMMIT"
+  PATH="$tools:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" \
+    DXMT_REPO="$DXMT_SILVER" DXMT_REF=silver "$ROOT/scripts/bin/build-dxmt.sh" > "$log" 2>&1 ||
+    { tail -n 30 "$log"; die "the DXMT build failed (see $log)"; }
+  [ "$(cat "$DXMT_OUT/COMMIT")" = "$(git -C "$DXMT_SILVER" rev-parse silver)" ] || die "$DXMT_OUT is not this DXMT"
+  echo "DXMT $(cat "$DXMT_OUT/DESCRIBE") in $DXMT_OUT"
+}
+
+# DXMT's own files of the bundle from the dxmt step. nvngx.dll and nvapi64.dll stay Mach9's: nvngx.dll
+# carries the signature of Mach9's build key, which a rebuilt one cannot have.
+package_dxmt() { # <lib/wine of the package>
+  local lib="$1" m="${MINGW_DIR:-$AWORK/llvm-mingw}" a f
+  for a in aarch64-windows i386-windows; do
+    for f in dxgi d3d10core d3d11 winemetal; do
+      [ -f "$lib/dxgi/dxmt/$a/$f.dll" ] || die "the bundle has no dxgi/dxmt/$a/$f.dll"
+      "$m/bin/llvm-strip" --strip-all -o "$lib/dxgi/dxmt/$a/$f.dll" "$DXMT_OUT/$a/$f.dll"
+      head -c 128 "$lib/dxgi/dxmt/$a/$f.dll" | grep -qa "Wine builtin DLL" || die "$a/$f.dll lost its builtin marker"
+    done
+  done
+  [ -f "$lib/aarch64-unix/winemetal.so" ] || die "the bundle has no aarch64-unix/winemetal.so"
+  cp "$DXMT_OUT/aarch64-unix/winemetal.so" "$lib/aarch64-unix/winemetal.so"
+  echo "replaced DXMT (9 files)"
+}
+
 cmd_install() {
   [ -f "$ROOT/build/wine/Makefile" ] || die "run build first"
   say "Staged install of the built Wine"
@@ -374,7 +433,7 @@ changed_modules() {
 }
 
 cmd_package() {
-  local pkg="$AWORK/pkg" tree lib from m f n copied list=""
+  local pkg="$AWORK/pkg" tree lib from m f n copied list="" dxmt=0
   [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
   # A changed server protocol would need every module replaced (checked here: a die inside
   # $(changed_modules) would only end that subshell).
@@ -400,6 +459,7 @@ cmd_package() {
     [ "$copied" -gt 0 ] || die "$m: no file of it in both the bundle and the build"
     echo "replaced $m ($copied files)"; list="$list $m"
   done
+  if [ -f "$DXMT_OUT/COMMIT" ]; then package_dxmt "$lib"; dxmt=1; fi
   cat > "$pkg/wine/.silver-wine" <<EOF
 name=$NAME
 rev=$SILVER_ARM64_REV
@@ -418,6 +478,11 @@ EOF
     patch_list "$ARM64_PATCHES" | sed "s|^$PATCHES/patches/x64/|  |"
     echo "and these edits of runtime/build-wine.sh:"
     sed -e '/^$/d' -e 's/ .*//' -e 's/^/  /' <<< "$ARM64_EDITS"
+    if [ "$dxmt" = 1 ]; then
+      echo "Replaced DXMT files: dxgi, d3d10core, d3d11, winemetal (.dll) and winemetal.so, built from"
+      echo "https://github.com/athei/dxmt at $DXMT_REF with these edits of runtime/build-wine.sh:"
+      sed -e '/^$/d' -e 's/^/  /' <<< "$ARM64_DXMT_EDITS"
+    fi
     echo "License: the Endfield_FineWine patches are under the GNU GPL version 3, so this package as a"
     echo "whole is distributed under the GNU GPL version 3; its parts keep their own licenses."
   } > "$pkg/wine/SOURCES-SILVER.txt"
@@ -433,8 +498,9 @@ case "${1:-}" in
   tools) cmd_tools ;;
   patch) cmd_patch ;;
   build) cmd_build ;;
+  dxmt) cmd_dxmt ;;
   install) cmd_install ;;
   package) cmd_package ;;
-  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_install; cmd_package ;;
+  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_dxmt; cmd_install; cmd_package ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
 esac
