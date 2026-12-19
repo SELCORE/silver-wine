@@ -38,6 +38,8 @@ build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's
 
 **silver_fullscreen_dock** (sp13) - winemac. while a fullscreen window is in front, dock and menu bar are hidden so screen edges don't pull them (and the mac cursor) up. `WINE_SILVER_FULLSCREEN_DOCK=1` turns it off. arm64: in the script, not built yet
 
+**silver_game_mode** (next spN, not built yet) - loader. adds `LSApplicationCategoryType` games + `LSSupportsGameMode` to the Info.plist wine links into the loader, so macos can turn game mode on for the fullscreen game without gamepolicyctl. `build-wine.sh game-mode-check` after bundle shows which binaries have it. plan: docs/plans/game-mode-info-plist.md. arm64: no (mach9's signed loader)
+
 ## my dxmt edits
 
 **silver_dxmt_timestamp** (sp6) - d3d11. a TIMESTAMP query is ready once an event issued after it is signalled. without this the game dies at start on dxmt. arm64: not ported, mach9's dxmt is different there

@@ -76,6 +76,8 @@
 #   patch     apply this script's own source edits again (SILVER_EDITS below); the Endfield
 #             patches go in at fetch (to change them, fetch again). After an edit-only
 #             change: patch, build, bundle, package (make rebuilds what changed)
+#   game-mode-check  after bundle: which binaries carry an embedded Info.plist with the Game Mode keys
+#             (silver_game_mode); test on the Mac: full-screen game, Game Mode icon in the menu bar
 #   package-lite  after package: Silver Wine lite from the packed archive, 57 MB instead of 295 MB
 #             (no debug information, headers or build tools; see cmd_package_lite). Not part of all,
 #             and the only step that needs neither the base scripts nor the network.
@@ -140,6 +142,7 @@ silver_pad_sdl dlls/winebus.sys|winebus: while SDL runs, DualSense and DualShock
 silver_pad_deadzone dlls/winebus.sys|winebus: SDL game controllers get a small stick and trigger dead zone and send no report when nothing changed (WINE_SILVER_PAD_DEADZONE, 0 = off)
 silver_volume_root dlls/kernelbase/volume.c|kernelbase: GetVolumeInformationW accepts a Mac disk's mount folder (Z:\\Volumes\\<disk>\\) that GetVolumePathNameW gives as a volume root, and GetVolumePathNameW ends that root with a backslash
 silver_audio_cushion dlls/winecoreaudio.drv|winecoreaudio: shared-mode playback gets a buffer of at least WINE_SILVER_AUDIO_MIN_MS (default 60, 0 = off), float sound fades out and in around a gap instead of clicking, gaps are logged (silver-audio:, WINE_SILVER_AUDIO_LOG=0 off)
+silver_game_mode loader|loader: the Info.plist linked into the Wine loader (__TEXT,__info_plist) says it is a game (LSApplicationCategoryType public.app-category.games, LSSupportsGameMode), so macOS can turn Game Mode on for a full-screen game window without gamepolicyctl
 silver_spawn dlls/ntdll/unix|ntdll: a new process's loader starts with posix_spawn instead of a double fork(), which held up the whole parent (a game's picture and sound) for tens of ms per GB of its memory (WINE_SILVER_SPAWN=0 turns it off)
 "
 # This script's edits of the DXMT source, run by the base's dxmt step after its own patches:
@@ -2022,6 +2025,63 @@ PY
 # the Mac app bundle link is made as before. The double fork left the process to launchd; now a thread
 # with every signal blocked waits for it. If posix_spawn fails, the old fork path runs.
 # WINE_SILVER_SPAWN=0 turns it off.
+# Game Mode (plan: docs/plans/game-mode-info-plist.md). macOS turns Game Mode on for a full-screen app whose own
+# Info.plist says it is a game. The game window belongs to the Wine loader, which has no bundle; Wine links an Info.plist
+# into the loader on macOS instead (configure: -sectcreate,__TEXT,__info_plist,loader/wine_info.plist, made from
+# loader/wine_info.plist.in). This edit adds the two game keys to that template. It stops the build when the template or
+# the link flag is not there, so a base that embeds no plist is noticed (then the flag has to be added by hand).
+# After the build: runtime/build-wine.sh game-mode-check shows which binaries carry the keys.
+silver_game_mode() { # <loader>
+  python3 -I - "$1" <<'PY'
+import glob, os, sys
+d = sys.argv[1]
+src = os.path.dirname(os.path.abspath(d))
+mark = 'silver-game-mode v1'
+plists = sorted(glob.glob(os.path.join(d, '*info.plist.in')))
+if not plists:
+    sys.exit('ERROR: no loader/*info.plist.in in this Wine source (silver-game-mode): the loader embeds no Info.plist to edit')
+conf = open(os.path.join(src, 'configure'), encoding='utf-8', errors='replace').read()
+if '__info_plist' not in conf:
+    sys.exit('ERROR: configure does not link an Info.plist into the loader (no __info_plist): add -sectcreate by hand (silver-game-mode)')
+keys = (('LSApplicationCategoryType', '<string>public.app-category.games</string>'),
+        ('LSSupportsGameMode', '<true/>'))
+for path in plists:
+    s = open(path, encoding='utf-8').read()
+    if mark in s:
+        print('already ' + mark + ' in ' + os.path.basename(path))
+        continue
+    if s.count('</dict>') != 1:
+        sys.exit('ERROR: ' + path + ' is not one plist dict (silver-game-mode)')
+    add = '    <!-- Silver Palace (runtime/build-wine.sh), ' + mark + ': the loader runs games, so macOS may use Game Mode -->\n'
+    for k, v in keys:
+        if '<key>' + k + '</key>' in s:   # the base may set it already (its Game Mode patch): keep it if it says the same
+            i = s.index('<key>' + k + '</key>') + len('<key>' + k + '</key>')
+            if s[i:].lstrip().startswith(v):
+                print(os.path.basename(path) + ': ' + k + ' already set')
+                continue
+            sys.exit('ERROR: ' + path + ' sets ' + k + ' to something else: look at it first (silver-game-mode)')
+        add += '    <key>' + k + '</key>\n    ' + v + '\n'
+    s = s.replace('</dict>', add + '</dict>')
+    open(path, 'w', encoding='utf-8').write(s)
+    print('edited ' + os.path.basename(path) + ' (' + mark + ')')
+PY
+}
+# After build/bundle: which Mach-O files in the package carry an Info.plist, and whether it has the Game Mode keys.
+# The one that owns the game window (lsappinfo info -only executablepath on the game's pid) is the one that counts.
+cmd_game_mode_check() {
+  local dist="$WORK/dist/wine" f p n=0
+  [ -d "$dist" ] || die "run build and bundle first"
+  while IFS= read -r f; do
+    file -b "$f" 2>/dev/null | grep -q 'Mach-O' || continue
+    otool -l "$f" 2>/dev/null | grep -q '__info_plist' || continue
+    n=$((n + 1))
+    p="$(launchctl plist __TEXT,__info_plist "$f" 2>/dev/null || true)"
+    printf '%s: plist %s, games category %s, LSSupportsGameMode %s\n' "${f#"$dist"/}" "$( [ -n "$p" ] && echo yes || echo unreadable)" \
+      "$(grep -q 'public.app-category.games' <<< "$p" && echo yes || echo no)" "$(grep -q 'LSSupportsGameMode' <<< "$p" && echo yes || echo no)"
+  done < <(find "$dist/bin" "$dist/lib/wine" -maxdepth 2 -type f -perm -u+x 2>/dev/null)
+  [ "$n" -gt 0 ] || die "no binary in $dist carries an Info.plist (__TEXT,__info_plist)"
+}
+
 silver_spawn() { # <dlls/ntdll/unix>
   python3 -I - "$1" <<'PY'
 import sys
@@ -2551,6 +2611,7 @@ step() {
     patch) cmd_prepare; cmd_silver_patches ;;
     package) cmd_prepare; write_marker; write_engine_env; write_licenses; base package ;;
     package-lite) cmd_package_lite ;;
+    game-mode-check) cmd_game_mode_check ;;
     dxmt-edits) # <DXMT source directory>: this script's DXMT edits (the base's dxmt step calls it)
       [ -d "${2:-}" ] || die "usage: dxmt-edits <DXMT source directory>"
       while IFS= read -r line; do

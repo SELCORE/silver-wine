@@ -25,4 +25,15 @@ todo
 - side effects: Dock name/icon of the game process, the silver-launcher-dock winemac edit, notarization of the runtime
 - no game files touched, ACE only sees a different host binary section, low risk
 
-status: not built. if it doesn't trigger game mode, drop it and keep the gamepolicyctl switch.
+status: script part in (12/20), not built yet.
+- `silver_game_mode` (in SILVER_EDITS, x86_64 only) adds `LSApplicationCategoryType` games + `LSSupportsGameMode` to
+  `loader/*info.plist.in`. wine already links that plist into the loader on macos (configure has
+  `-sectcreate,__TEXT,__info_plist,loader/wine_info.plist`), so no new link flag. the edit stops the build if the
+  template or the `__info_plist` flag isn't there, or if the plist already has one of the keys.
+- `runtime/build-wine.sh game-mode-check` after bundle: lists every mach-o under bin/ and lib/wine/ that carries a
+  plist and whether it has the keys. compare with `lsappinfo info -only executablepath` of the game pid (if the
+  preloader is the main executable and has no plist, add the sectcreate there too).
+- arm64 (mach9) not touched: its loader is mach9's signed binary.
+- next: `patch` on an sp15 tree, build, bundle, game-mode-check, then the mac test above with the launcher's
+  game_mode_force off. bump SILVER_REV when it ships. export-patches again so patches/ has it.
+if it doesn't trigger game mode, drop it and keep the gamepolicyctl switch.
