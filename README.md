@@ -1,53 +1,39 @@
-# Silver Wine
+# silver wine
 
-The Wine runtime of [Silver Palace Launcher](https://github.com/SELCORE/silver-palace-launcher), built
-for Silver Palace on Apple silicon Macs.
+wine build for [silver palace launcher](https://github.com/SELCORE/silver-palace-launcher). only cares about one game (silver palace) on apple silicon macs.
 
-| Variant | Script | Status |
-|---|---|---|
-| x86_64 (runs under Rosetta 2) | `runtime/build-wine.sh` | In use, released as `wine-spN` and `wine-spN-lite`. CrossOver 26.3 source, the Azur runtime patches, DXMT, the Endfield_FineWine patches and Silver Palace's own edits. |
-| arm64 (no Rosetta) | `runtime/build-wine-arm64.sh` | Experimental. Mach9's signed arm64 Wine (FEX, DXMT, vkd3d-proton) with Silver Palace's modules put in. Starts and opens the game window; not released. |
+two flavours:
 
-## What Silver Wine adds
+- **x86_64** (`runtime/build-wine.sh`) - the one people actually use. crossover 26.3 source + azur launcher's runtime patches + dxmt + Endfield_FineWine patches + my own edits. runs under rosetta. released as `wine-spN` / `wine-spN-lite`.
+- **arm64** (`runtime/build-wine-arm64.sh`) - no rosetta, experimental. mach9's signed arm64 wine with my modules dropped in. game window opens, that's about all i know so far. not released.
 
-- ACE (Tencent anti-cheat) support built into ntoskrnl, and an opt-in workaround for its protection shell
-- msync fixes for UE5's many worker threads
-- A covered or hidden game window stops drawing 100+ frames a second for nobody
-- The hidden official launcher: no busy CPU core while the game loads, no second Dock icon
-- DualSense, DualShock 4 and Switch Pro pads as XInput pads, with a dead zone
-- Fixes for Retina refresh-rate changes, full-screen Dock and cursor, external-disk installs
-- DXMT: the game starts on Direct3D 11, and graphics memory is reported sensibly on unified memory
+## what's different from plain wine
 
-Every change, its reason and its off switch: [docs/PATCHES.md](docs/PATCHES.md).
+- ACE anti-cheat bits in ntoskrnl (from Endfield_FineWine), plus an opt-in workaround for the tencent protection shell
+- msync fixes, ue5 spawns a ton of worker threads
+- game window that's hidden/covered stops rendering 100+ fps for nobody
+- the hidden official launcher doesn't burn a cpu core while the game loads and doesn't get a second dock icon
+- dualsense / ds4 / switch pro show up as xinput pads, with a small dead zone
+- retina 60/120hz mouse bug, fullscreen dock popping up, installer showing -1B on external disks
+- dxmt: game starts on d3d11, vram reported sanely on unified memory
 
-## Documentation
+full list with the env switches is in [docs/PATCHES.md](docs/PATCHES.md).
 
-| | |
-|---|---|
-| [docs/PATCHES.md](docs/PATCHES.md) | every patch and edit: what, why, since when, switch, arm64 status |
-| [docs/BUILDING.md](docs/BUILDING.md) | building, trying and releasing the x86_64 runtime |
-| [docs/ARM64.md](docs/ARM64.md) | how the no-Rosetta build works, how to build it, what was tested |
-| [docs/RELEASES.md](docs/RELEASES.md) | what each `wine-spN` changed |
-| [patches/](patches/) | the edits as patch files (generated from the scripts) |
+## where stuff is
 
-## Layout
+- `runtime/build-wine.sh` - x86_64 build. every `silver_*` edit lives in here
+- `runtime/build-wine-arm64.sh` - arm64 build. `check` tells you which patches still fit
+- `runtime/release-wine-mac.sh` - publishes a tested build from my mac
+- `runtime/symbolize-wine.sh` - turns `module+0xoffset` from a crash into function + line
+- `runtime/test/` - small windows test programs i used while writing the patches
+- `patches/` - the edits dumped as patch files so you can read them without running the script
+- `docs/` - [PATCHES](docs/PATCHES.md), [BUILDING](docs/BUILDING.md), [ARM64](docs/ARM64.md), [RELEASES](docs/RELEASES.md)
+- `.github/workflows/wine.yml` - manual fallback build, normally not used
 
-- `runtime/build-wine.sh`: builds the x86_64 Silver Wine; holds every `silver_*` edit.
-- `runtime/build-wine-arm64.sh`: the arm64 build (`check` reports which Silver patches fit the arm64 Wine).
-- `runtime/release-wine-mac.sh`: publishes a tested build from the maintainer's Mac as a GitHub release.
-- `runtime/symbolize-wine.sh`: names the function and line of a `module+0xoffset` crash address.
-- `runtime/test/`: small Windows test programs and tools used while making the patches.
-- `patches/`: generated patch files, for reading and review.
-- `.github/workflows/wine.yml`: a manual fallback build on a hosted Mac.
+## note about the launcher repo
 
-## Moving from the launcher repository
+releases still live in the launcher repo (`wine-spN` tags there) and the launcher downloads from there. `runtime/` over there stays until this repo fully takes over.
 
-Until this repository is complete, the launcher keeps downloading the runtimes released in the
-launcher repository (`wine-spN` tags there), and its `runtime/` folder stays as it is. Once the
-launcher's download address points here, the copy there can go.
+## license
 
-## License
-
-The scripts are under the MIT License (`LICENSE`). A built package includes the Endfield_FineWine
-patches, which are under the GNU GPL version 3, so a package as a whole is distributed under the GNU
-GPL version 3; `wine/SOURCES.txt` inside it lists every source, patch and checksum.
+scripts are MIT. a built package contains the Endfield_FineWine patches (GPL 3), so the package as a whole is GPL 3. `wine/SOURCES.txt` inside a package lists every source and checksum.

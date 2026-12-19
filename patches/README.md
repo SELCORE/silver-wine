@@ -1,17 +1,15 @@
-# patches/
+# patches
 
-Silver Palace's own changes as patch files, one per edit, in the order they are applied.
+my edits as patch files, numbered in the order they get applied.
 
-These files are **generated**. The source of each change is its function in
-`runtime/build-wine.sh` (`silver_*`) or `runtime/build-wine-arm64.sh` (`arm64_*`). To change one,
-change the function and export again; do not edit a patch file.
+these are generated, don't edit them by hand. the real source is the `silver_*` functions in `runtime/build-wine.sh` (and `arm64_*` in `build-wine-arm64.sh`). change the function, then export again:
 
-| Folder | Applies to | Made by |
-|---|---|---|
-| `x86_64/wine/` | CrossOver source with the base's patches and the Endfield_FineWine patches | `WORK=<new folder> runtime/build-wine.sh export-patches patches` |
-| `x86_64/dxmt/` | DXMT with the base's DXMT patches | `runtime/build-wine.sh export-dxmt-patches patches` |
-| `arm64/wine/` | Mach9's Wine fork at the pinned commit with the Endfield_FineWine patches of `ARM64_PATCHES` | `SILVER_EXPORT=$PWD/patches runtime/build-wine-arm64.sh patch` (after `fetch`) |
+    WORK=<some new folder> runtime/build-wine.sh export-patches patches     # x86_64/wine
+    runtime/build-wine.sh export-dxmt-patches patches                       # x86_64/dxmt
+    SILVER_EXPORT=$PWD/patches runtime/build-wine-arm64.sh patch            # arm64/wine (after fetch)
 
-Each file starts with a short description and what it applies to; `git apply` and `patch -p1` skip
-that header. The Endfield_FineWine patches themselves are not copied here: the scripts fetch them at
-a pinned commit. What each patch is for: `docs/PATCHES.md`.
+- `x86_64/wine` goes on top of crossover source + base patches + Endfield_FineWine patches
+- `x86_64/dxmt` goes on top of dxmt + the base's dxmt patches
+- `arm64/wine` goes on top of mach9's wine fork + the Endfield patches listed in `ARM64_PATCHES`
+
+apply with `patch -p1` or `git apply`, the text at the top of each file is skipped. the Endfield patches aren't copied here, the scripts fetch them at a pinned commit.
