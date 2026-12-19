@@ -5,7 +5,7 @@ wine build for [silver palace launcher](https://github.com/SELCORE/silver-palace
 two flavours:
 
 - **x86_64** (`runtime/build-wine.sh`) - the one people actually use. crossover 26.3 source + azur launcher's runtime patches + dxmt + Endfield_FineWine patches + my own edits. runs under rosetta. released as `wine-spN` / `wine-spN-lite`.
-- **arm64** (`runtime/build-wine-arm64.sh`) - no rosetta, experimental. mach9's signed arm64 wine with my modules dropped in. game window opens, that's about all i know so far. not released.
+- **arm64** (`runtime/build-wine-arm64.sh`) - no rosetta, experimental. mach9's signed arm64 wine with my modules dropped in. runs at the title screen, nobody has really played on it yet. released as `wine-arm64-aN` prereleases.
 
 ## what's different from plain wine
 
@@ -15,7 +15,10 @@ two flavours:
 - the hidden official launcher doesn't burn a cpu core while the game loads and doesn't get a second dock icon
 - dualsense / ds4 / switch pro show up as xinput pads, with a small dead zone
 - retina 60/120hz mouse bug, fullscreen dock popping up, installer showing -1B on external disks
-- dxmt: game starts on d3d11, vram reported sanely on unified memory
+- hot corners don't fire in fullscreen
+- no more freezes and sound pops when the game starts a helper process, bigger audio buffer
+- dxmt: game starts on d3d11, vram reported sanely on unified memory, waits for the gpu instead of burning two cores
+- arm64: dx12 shaders are kept on disk between starts
 
 full list with the env switches is in [docs/PATCHES.md](docs/PATCHES.md).
 
@@ -26,6 +29,7 @@ full list with the env switches is in [docs/PATCHES.md](docs/PATCHES.md).
 - `runtime/release-wine-mac.sh` - publishes a tested build from my mac
 - `runtime/symbolize-wine.sh` - turns `module+0xoffset` from a crash into function + line
 - `runtime/test/` - small windows test programs i used while writing the patches
+- `tools/arm64-bench/` - what i measure the arm64 build with
 - `patches/` - the edits dumped as patch files so you can read them without running the script
 - `docs/` - [PATCHES](docs/PATCHES.md), [BUILDING](docs/BUILDING.md), [ARM64](docs/ARM64.md), [RELEASES](docs/RELEASES.md)
 - `.github/workflows/wine.yml` - manual fallback build, normally not used

@@ -36,19 +36,30 @@ build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's
 
 **silver_volume_root** (sp12) - kernelbase. `GetVolumeInformationW` accepts `Z:\Volumes\<disk>\`. the installer showed "Storage available: -1B" on external disks. no switch. arm64: yes
 
-**silver_fullscreen_dock** (sp13) - winemac. while a fullscreen window is in front, dock and menu bar are hidden so screen edges don't pull them (and the mac cursor) up. `WINE_SILVER_FULLSCREEN_DOCK=1` turns it off. arm64: in the script, not built yet
+**silver_fullscreen_dock** (sp13) - winemac. while a fullscreen window is in front, dock and menu bar are hidden so screen edges don't pull them (and the mac cursor) up. `WINE_SILVER_FULLSCREEN_DOCK=1` turns it off. arm64: yes
+
+**silver_fullscreen_corners** (sp14) - winemac. in a fullscreen game the pointer stays 2 pt inside the screen edges, so hot corners don't fire. `WINE_SILVER_EDGE_INSET` sets the points, 0 = off. arm64: not ported
+
+**silver_audio_cushion** (sp14) - winecoreaudio. the shared audio buffer is at least 60 ms (wine gave the game 42.7) and fades out instead of clicking if it still runs dry. gaps show up as `silver-audio:` lines in the log. `WINE_SILVER_AUDIO_MIN_MS`, 0 = off, `WINE_SILVER_AUDIO_LOG=0` for no lines. arm64: not ported
+
+**silver_spawn** (sp14) - ntdll. new processes start with posix_spawn instead of a double fork. forking a game with several GB froze it for 0.1-0.25 s every time it started a web helper, which also made the sound pop. `WINE_SILVER_SPAWN=0` turns it off. arm64: not ported
+
+**silver_yield** (sp15) - ntdll. a thread that has been calling yield without a break for 500 us naps 50 us per call until it does something else. the render thread was yielding 2.1 million times a second on dxmt. `WINE_SILVER_YIELD_SPIN_US` / `WINE_SILVER_YIELD_SLEEP_US`, sleep 0 = off. no change on d3dmetal. arm64: yes
 
 ## my dxmt edits
 
 **silver_dxmt_timestamp** (sp6) - d3d11. a TIMESTAMP query is ready once an event issued after it is signalled. without this the game dies at start on dxmt. arm64: not ported, mach9's dxmt is different there
 
-**silver_dxmt_vram** (sp8) - dxgi. on unified memory one number (a share of ram, capped at what metal recommends) is used for both adapter vram and local budget, non-local budget 0. arm64: fits, but arm64 packages use mach9's dxmt build for now
+**silver_dxmt_getdata** (sp15) - d3d11. a thread that keeps asking for the same unfinished query waits on dxmt's metal event (1 ms at most per wait) instead of asking 5.6 million times a second. together with silver_yield the title screen went 325% -> 165% cpu, same 120 fps. `WINE_SILVER_DXMT_POLL_WAIT_MS=0` turns it off, `WINE_SILVER_DXMT_POLL_SPIN` is how many polls before it waits. arm64: yes
+
+**silver_dxmt_vram** (sp8) - dxgi. on unified memory one number (a share of ram, capped at what metal recommends) is used for both adapter vram and local budget, non-local budget 0. arm64: yes
 
 ## arm64 only
 
 - **arm64_thunk_guard** - clang defines `__x86_64__` for ARM64EC too, so x86 asm behind `#ifdef __x86_64__` ends up in the arm assembler. ace-core/0014's thunk gets `!defined(__arm64ec__)`
 - **arm64_tzpoll_peb** - unix-side `NtCurrentTeb()` is NULL while the very first process starts, silver_tzpoll read through it and wine segfaulted on wineboot. reads ntdll's `peb` instead
 - **arm64_tpshell** - the int3 stub has to be real x86_64 code because fex runs it. moved to `dlls/kernel32/tpshell_x64.c` with `#pragma makedep arm64ec_x64`
+- **kosmickrisp-disk-cache** (a4) - mesa, the vulkan driver under vkd3d-proton. keeps the shaders it converted to metal on disk, before that it redid all of them at every start. off unless `MESA_SHADER_CACHE_DIR` is set, see [ARM64.md](ARM64.md). this one is a real patch file (`patches/arm64/mesa`), not an edit function
 
 ## engine defaults
 
@@ -59,4 +70,4 @@ packages carry `wine/share/wine/azur-engine.env`, env vars every wine process pi
 1. write the `silver_*` function in build-wine.sh, add its line to `SILVER_EDITS` (or `SILVER_DXMT_EDITS`)
 2. `patch`, `build`, `bundle`, `package`, then try it with the launcher's `silverctl.sh install-runtime --from <tar.xz>`
 3. re-export `patches/` and add it to this file
-4. for arm64 add it to `ARM64_EDITS` once `check` says it fits
+4. for arm64 add it to `ARM64_EDITS` (or `ARM64_DXMT_EDITS`) once `check` says it fits
