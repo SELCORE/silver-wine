@@ -1,6 +1,6 @@
 # arm64 (no rosetta)
 
-experimental. builds, starts, opens the game window on my mac (m5 pro, macos 27). not released, the launcher doesn't use it.
+experimental. builds, starts, opens the game window on my mac (m5 pro, macos 27). out as prerelease `wine-arm64-a4`, the launcher has a switch for it (experimental tab).
 
 ## the idea
 
@@ -21,7 +21,7 @@ the game is an x86_64 windows exe so something always has to translate it. with 
 
 built on [mach9](https://github.com/athei/mach9) (zlib): wine 12.0-rc2 with macos arm64 patches, fex, dxmt, vkd3d-proton, msync, sdl. pinned to v0.8.0, wine fork tag `mach9-v0.8.0`, bundle by sha256.
 
-i can't ship my own loader. the wine loader needs the `com.apple.developer.cross-architecture-support` entitlement (4k pages, low reserved area, hardware TSO for fex) and macos only honours that through the signing team's provisioning profile. so the package is mach9's signed bundle with the modules my patches touch swapped in: `kernel32`, `kernelbase`, `ntdll`, `ntoskrnl.exe`, `winebus.sys`, `winemac.drv`, `wineserver`. built from the same wine commit with mach9's own build scripts. the loader takes them because library validation is off. `codesign --verify` on `wine.app` fails afterwards, that's expected, wine still runs.
+i can't ship my own loader. the wine loader needs the `com.apple.developer.cross-architecture-support` entitlement (4k pages, low reserved area, hardware TSO for fex) and macos only honours that through the signing team's provisioning profile. so the package is mach9's signed bundle with the modules my patches touch swapped in: `kernel32`, `kernelbase`, `ntdll`, `ntoskrnl.exe`, `winebus.sys`, `winemac.drv`, `wineserver`, since a3 also dxmt and since a4 the vulkan driver. built from the same wine commit with mach9's own build scripts. the loader takes them because library validation is off. `codesign --verify` on `wine.app` fails afterwards, that's expected, wine still runs.
 
 ## building
 
@@ -32,11 +32,14 @@ apple silicon mac, macos 27, xcode.
     runtime/build-wine-arm64.sh tools              # llvm-mingw (no sudo), brew formulae, checks
     runtime/build-wine-arm64.sh patch
     runtime/build-wine-arm64.sh build              # ~20 min on an m5 pro
+    runtime/build-wine-arm64.sh dxmt               # own dxmt with the getdata + vram edits
     runtime/build-wine-arm64.sh mesa               # vulkan driver with the shader store, ~1 min (DEVELOPER_DIR=xcode if the command line tools are selected)
     runtime/build-wine-arm64.sh install
     runtime/build-wine-arm64.sh package            # $WORK/arm64/out/silver-wine-arm64-mach9-<ver>-<rev>.tar.xz
 
-`build` runs mach9's `build-wine.sh`, which dies at the fex staging step if `/usr/local` belongs to root. that's fine and the script accepts it, fex/dxmt/vkd3d come from mach9's bundle anyway.
+if it complains about the sdk being too old, set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+
+`build` runs mach9's `build-wine.sh`, which dies at the fex staging step if `/usr/local` belongs to root. that's fine and the script accepts it, fex/vkd3d come from mach9's bundle anyway.
 
 `check` only needs git, curl and patch (works on linux too) and says which patches fit.
 
@@ -57,28 +60,29 @@ a3 (2026-12-20): `package` now makes the release archive by itself (home path sc
 - wineboot, cmd 64/32 bit, 7 dxmt smoke cases on x86_64 + i686, getdata and yield tests ok. vram and fullscreen_dock not tested
 - `nvext=true` for the game exe name loads nvngx/nvapi64, other exes don't get it. dlss in the game not tried
 
-a4 (2026-12-20): a3 + our own kosmickrisp (`patches/arm64/mesa`). local only, not published. the driver is the only binary that differs from a3.
+a4 (2026-12-20): a3 + our own kosmickrisp (`patches/arm64/mesa`). published. the driver is the only binary that differs from a3.
 
 - why: on dx12 the game bakes shaders all the time, and at every start the driver redid SPIR-V -> MSL for everything baked so far. now it keeps the result on disk
 - title screen, dx12, 3 min each, test build with the slow zlib level (and one mesa commit newer, gpu hang handling only): time above 600 % cpu at the start 65 s -> 5 s, game cpu time 1132 -> 561 s. fps the same (95 / 92), new shaders still bake. the very first start was heavier (95 s)
 - a4 itself uses the fastest zlib level. 850 shaders from the game: 24 cpu-s without the store, 24 while filling it (slow level: 32), 0.5 from it. files ~20 % bigger. not run in the game yet
 - same pixels with the store off, filling, on and with damaged files (vs/ps/gs/cs, no tessellation)
 
-it's off unless `MESA_SHADER_CACHE_DIR` is set. the launcher has to set:
+it's off unless `MESA_SHADER_CACHE_DIR` is set. the launcher (0.4.3+) sets:
 
     MESA_SHADER_CACHE_DIR=<data folder>/cache/kosmickrisp    # made if missing; the files go into mesa_shader_cache in it
-    MESA_SHADER_CACHE_MAX_SIZE=4G                            # mesa's default is 1G, the test clone was past that
+    MESA_SHADER_CACHE_MAX_SIZE=1024G                         # so no real limit. mesa's default is 1G, the test clone was past that
 
-clearing = delete that folder while the game is closed. worth doing when the wine version changes, the old driver's files are never read again.
+clearing = the launcher's clear button, or delete that folder while the game is closed. worth doing when the wine version changes, the old driver's files are never read again.
 
-don't know yet: if it gets to the title and logs in, in-game speed vs x86_64, dxmt/d3d11 with this game, what ACE thinks about running under fex. one short run, not a benchmark.
+the tools for these numbers are in `tools/arm64-bench`.
+
+don't know yet: longer real play, in-game speed vs x86_64, controllers, dlss, what ACE thinks about running under fex. everything above is the title screen.
 
 ## todo
 
-- port `silver_hidden_pacing`, `silver_launcher_dock`, stage1-macos/0004, misc/0011 and the rest of ace-core
+- port `silver_hidden_pacing`, `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_audio_cushion`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
 - port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata + vram edits)
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
-- launcher side: own prefix handling (arm64 wine updates the prefix it runs in), no d3dmetal engine, no rosetta check
 
 ## trying a package
 

@@ -15,9 +15,16 @@ x86_64 packages, published as prereleases `wine-spN` (+ `wine-spN-lite` since sp
 - **sp11** (12-14) stick/trigger dead zone
 - **sp12** (12-15) installer sees free space on external disks
 - **sp13** (12-18) dock and menu bar stay hidden under a fullscreen game
+- **sp14** (12-19) hot corners don't fire in fullscreen, new processes start without freezing the game, 60 ms audio buffer
+- **sp15** (12-20) dxmt stops burning two cores on waiting (title 325% -> 165% cpu)
 
 (all 2026.) exact sources of each package are in its `wine/SOURCES.txt`.
 
 ## arm64
 
-nothing released. local builds: a1 (first one that starts), a2 (tpshell as x86_64 code, first game run), a3 (adds the fullscreen dock edit, not built yet).
+prereleases `wine-arm64-aN`, same place. experimental, needs macos 27.
+
+- **a1** local only, first one that starts
+- **a2** (12-19) first public one. tpshell as x86_64 code, first game run
+- **a3** local only. own dxmt build (getdata + vram), yield, fullscreen dock
+- **a4** (12-20) a3 + shaders kept on disk for dx12
