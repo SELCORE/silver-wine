@@ -1,5 +1,6 @@
 #!/bin/bash
-# DRAFT: Silver Wine for arm64 (no Rosetta). Not used by the launcher yet; nothing here is released.
+# Silver Wine for arm64 (no Rosetta). Experimental: builds, starts and opens the game window on the
+# maintainer's Mac (2026-12-19, docs/ARM64.md); not used by the launcher yet and not released.
 #
 # Silver Wine (runtime/build-wine.sh) is x86_64 Wine (CrossOver 26.3) that runs under Rosetta 2. This
 # script makes the arm64 variant: Wine, DXMT and the Metal side run natively, and only the game's own
@@ -21,10 +22,10 @@
 # Silver Palace changes carried over (ARM64_PATCHES and ARM64_EDITS below; `check` reports which of
 # build-wine.sh's set fit this Wine):
 #   Endfield_FineWine stage1-macos/0005, 0006 (msync), 0012 (pipe2); ace-core 0003-0006, 0012, 0014,
-#   0015 (0014's x86_64 assembly thunk is kept for x86_64 only, see arm64_fixups); misc 0009-0010
-#   (tpshell, opt-in through WINE_SILVER_TPSHELL=1; its int3 stub becomes x86_64 code, see arm64_fixups)
-#   build-wine.sh's edits: tpshell retarget, Retina refresh, tzpoll, SDL pads (DualSense), pad dead
-#   zone, volume root
+#   0015 (0014's x86_64 assembly thunk is kept for x86_64 only, see ARM64_FIXUPS); misc 0009-0010
+#   (tpshell, opt-in through WINE_SILVER_TPSHELL=1; its int3 stub becomes x86_64 code, see ARM64_FIXUPS)
+#   build-wine.sh's edits: tpshell retarget, Retina refresh, full-screen Dock, tzpoll, SDL pads
+#   (DualSense), pad dead zone, volume root
 # Not yet (to port by hand; `check` shows them failing):
 #   - em-backports 0001-0017: upstream Wine 12 already has these ntoskrnl functions (backports)
 #   - ace-core 0001-0002, 0007-0011, 0013, 0016-0020 (lsass stub, kernel object types, MDL, notify
@@ -42,13 +43,15 @@
 #   fetch    Mach9's runtime bundle (sha256-pinned), Mach9's scripts and the Wine source at the pins
 #   tools    llvm-mingw (Mach9's pinned release, into $AWORK/llvm-mingw, no sudo) and a check of the rest:
 #            Homebrew with Mach9's pins/brew-formulae, Rust (cargo), Xcode's Metal toolchain
-#   patch    apply ARM64_PATCHES and ARM64_EDITS to the Wine source (once; fetch again to redo)
+#   patch    apply ARM64_PATCHES, ARM64_EDITS and ARM64_FIXUPS to the Wine source (once; fetch again to
+#            redo). With SILVER_EXPORT=<dir> each edit and fixup is also written as
+#            <dir>/arm64/wine/NNNN-name.patch (patches/ in the repository is that output)
 #   build    Mach9's bin/build-wine.sh (Mesa, GStreamer, Wine, FEX, DXMT, vkd3d-proton). Needs what
 #            Mach9's docs/internals.md "Requirements" lists: Xcode's Metal toolchain, Homebrew at
 #            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust (see tools)
 #   install  `make install-lib` of the built Wine into $AWORK/inst
 #   package  Mach9's bundle + the changed modules + wine/.silver-wine -> $AWORK/out/<name>.tar.xz
-# Env: WORK (default ./wine-work; this script uses $WORK/arm64), SILVER_ARM64_REV (default a1),
+# Env: WORK (default ./wine-work; this script uses $WORK/arm64), SILVER_ARM64_REV (see below),
 #      MINGW_DIR (default $AWORK/llvm-mingw, where tools puts it).
 # Try it: SILVER_HOME=<test folder> silverctl.sh install-runtime --from <tar.xz>, with engine dxmt and a
 # copy of the prefix (an arm64 Wine updates the prefix it runs in; keep the x86_64 one untouched).
@@ -57,7 +60,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a1}"
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock (not built yet)
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -93,6 +96,7 @@ stage2-dwproton/misc/0010-*.patch
 ARM64_EDITS="
 silver_tpshell_retarget dlls/kernel32/module.c
 silver_retina_refresh dlls/winemac.drv
+silver_fullscreen_dock dlls/winemac.drv
 silver_tzpoll dlls/ntdll/unix
 silver_pad_sdl dlls/winebus.sys
 silver_pad_deadzone dlls/winebus.sys
@@ -197,25 +201,52 @@ cmd_tools() {
 
 # Clang defines __x86_64__ for ARM64EC as well, so x86_64 assembly a patch puts under #ifdef __x86_64__
 # would go to the ARM assembler: such a guard also needs !defined(__arm64ec__) (as ace-core/0003 has).
-arm64_fixups() {
+# ace-core/0014: PsGetContextThread's x86_64 thunk; ARM64EC takes the plain C function after #else.
+arm64_thunk_guard() {
   local f="$SRC/dlls/ntoskrnl.exe/ntoskrnl.c" guard='#ifdef __x86_64__'
-  # ace-core/0014: PsGetContextThread's x86_64 thunk; ARM64EC takes the plain C function after #else
   [ "$(grep -A1 -xF "$guard" "$f" | grep -c '^__ASM_GLOBAL_FUNC( PsGetContextThread,$')" = 1 ] ||
-    die "ntoskrnl.c: ace-core/0014's PsGetContextThread thunk is not as arm64_fixups expects"
+    die "ntoskrnl.c: ace-core/0014's PsGetContextThread thunk is not as arm64_thunk_guard expects"
   perl -0pi -e 's/^#ifdef __x86_64__\n(__ASM_GLOBAL_FUNC\( PsGetContextThread,)/#if defined(__x86_64__) \&\& !defined(__arm64ec__)\n$1/m' "$f"
   grep -q '^#if defined(__x86_64__) && !defined(__arm64ec__)$' "$f" || die "ntoskrnl.c: arm64ec guard not written"
   echo "applied arm64 fixup: ace-core/0014 thunk x86_64 only"
-  # silver_tzpoll: the unix-side NtCurrentTeb() of this Wine is get_thread_data()->teb, still NULL when
-  # the first process starts wineboot (NtCreateUserProcess -> silver_tzpoll_child): Wine crashed at
-  # start. ntdll's global peb is what process.c uses there.
-  f="$SRC/dlls/ntdll/unix/system.c"
+}
+
+# silver_tzpoll: the unix-side NtCurrentTeb() of this Wine is get_thread_data()->teb, still NULL when
+# the first process starts wineboot (NtCreateUserProcess -> silver_tzpoll_child): Wine crashed at
+# start. ntdll's global peb is what process.c uses there.
+arm64_tzpoll_peb() {
+  local f="$SRC/dlls/ntdll/unix/system.c"
   [ "$(grep -cF 'RTL_USER_PROCESS_PARAMETERS *params = NtCurrentTeb()->Peb->ProcessParameters;' "$f")" = 1 ] ||
-    die "system.c: silver_tzpoll_wanted is not as arm64_fixups expects"
+    die "system.c: silver_tzpoll_wanted is not as arm64_tzpoll_peb expects"
   sed -i.bak 's|RTL_USER_PROCESS_PARAMETERS \*params = NtCurrentTeb()->Peb->ProcessParameters;|RTL_USER_PROCESS_PARAMETERS *params = peb ? peb->ProcessParameters : NULL;|' "$f"
   rm -f "$f.bak"
   grep -qF 'params = peb ? peb->ProcessParameters : NULL;' "$f" || die "system.c: tzpoll fixup not written"
   echo "applied arm64 fixup: silver_tzpoll reads ntdll's peb"
-  arm64_tpshell
+}
+
+# The arm64-only changes, "function|description" (the description goes into the exported patch).
+ARM64_FIXUPS="
+arm64_thunk_guard|ntoskrnl: ace-core/0014's x86_64 assembly thunk of PsGetContextThread is for x86_64 only; ARM64EC uses the C function (clang defines __x86_64__ for ARM64EC too)
+arm64_tzpoll_peb|ntdll: silver_tzpoll reads the process parameters from ntdll's peb, not NtCurrentTeb(), which is still NULL when the first process starts wineboot (Wine crashed at start)
+arm64_tpshell|kernel32: the tpshell int3 stub is x86_64 code in a source of its own (tpshell_x64.c, #pragma makedep arm64ec_x64), so x86_64 code that runs it under FEX gets int3
+"
+
+# With SILVER_EXPORT=<dir>, each step of the patch command is also written as a patch file: the tree
+# is snapshotted in an index of its own (HEAD and the work tree's own index stay as they are).
+export_snap() { GIT_INDEX_FILE="$AWORK/export.index" git -C "$SRC" add -A -- . && GIT_INDEX_FILE="$AWORK/export.index" git -C "$SRC" write-tree; }
+export_step() { # <name> <description>: what changed since the last snapshot
+  [ -n "${SILVER_EXPORT:-}" ] || return 0
+  local now out
+  now="$(export_snap)"; EXPORT_N=$((EXPORT_N + 1))
+  out="$SILVER_EXPORT/arm64/wine/$(printf '%04d' "$EXPORT_N")-$1.patch"
+  mkdir -p "${out%/*}"
+  { printf '%s\n\n%s\n\nApplies to: %s at %s\nwith the Endfield_FineWine patches of ARM64_PATCHES and the patches before this one.\n' "$1" "$2" "$WINE_REPO" "$WINE_REV"
+    printf 'Generated by runtime/build-wine-arm64.sh; the script is the source (see docs/PATCHES.md).\n---\n'
+    git -C "$SRC" diff --no-color "$EXPORT_TREE" "$now"
+  } > "$out"
+  grep -q '^diff --git ' "$out" || die "$1 changed nothing"
+  EXPORT_TREE="$now"
+  echo "exported ${out#"$SILVER_EXPORT"/}"
 }
 
 # misc/0009's int3 stub is a naked function in x86 assembly. kernel32 is ARM64EC here, and the stub's
@@ -276,11 +307,23 @@ cmd_patch() {
     (cd "$SRC" && patch -p1 -s -f --no-backup-if-mismatch < "$p") || die "patch failed: $n"
     echo "applied $n"
   done < <(patch_list "$ARM64_PATCHES")
+  if [ -n "${SILVER_EXPORT:-}" ]; then
+    rm -f "$AWORK/export.index"; EXPORT_N=0; EXPORT_TREE="$(export_snap)"
+  fi
+  local name
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     edit "${line% *}" "$SRC/${line#* }"
+    name="${line% *}"; name="${name#silver_}"
+    export_step "${name//_/-}" "$(WORK="$WORK" "$HERE/build-wine.sh" describe "${line% *}")"
   done <<< "$ARM64_EDITS"
-  arm64_fixups
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    "${line%%|*}"
+    name="${line%%|*}"
+    export_step "${name//_/-}" "${line#*|}"
+  done <<< "$ARM64_FIXUPS"
+  rm -f "$AWORK/export.index"
   echo "$ENDFIELD_REV $SILVER_ARM64_REV" > "$record"
 }
 
