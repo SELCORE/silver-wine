@@ -21,7 +21,8 @@
 # Silver Palace changes carried over (ARM64_PATCHES and ARM64_EDITS below; `check` reports which of
 # build-wine.sh's set fit this Wine):
 #   Endfield_FineWine stage1-macos/0005, 0006 (msync), 0012 (pipe2); ace-core 0003-0006, 0012, 0014,
-#   0015; misc 0009-0010 (tpshell, still opt-in through WINE_SILVER_TPSHELL=1)
+#   0015 (0014's x86_64 assembly thunk is kept for x86_64 only, see arm64_fixups); misc 0009-0010
+#   (tpshell, opt-in through WINE_SILVER_TPSHELL=1; its int3 stub becomes x86_64 code, see arm64_fixups)
 #   build-wine.sh's edits: tpshell retarget, Retina refresh, tzpoll, SDL pads (DualSense), pad dead
 #   zone, volume root
 # Not yet (to port by hand; `check` shows them failing):
@@ -35,18 +36,20 @@
 #   - silver_dxmt_vram: fits, but DXMT is Mach9's build for now (needs build-dxmt.sh with a local repo)
 #   - PE signatures: Mach9 signs its PE files with a build key (trust lists); the replaced ones are not
 #
-# Usage: runtime/build-wine-arm64.sh check|fetch|patch|build|install|package|all
+# Usage: runtime/build-wine-arm64.sh check|fetch|tools|patch|build|install|package|all
 #   check    any OS with git, curl and patch: fetch the arm64 Wine source and the Endfield patches and
 #            report which of the Silver patches and edits fit it (changes nothing else)
 #   fetch    Mach9's runtime bundle (sha256-pinned), Mach9's scripts and the Wine source at the pins
+#   tools    llvm-mingw (Mach9's pinned release, into $AWORK/llvm-mingw, no sudo) and a check of the rest:
+#            Homebrew with Mach9's pins/brew-formulae, Rust (cargo), Xcode's Metal toolchain
 #   patch    apply ARM64_PATCHES and ARM64_EDITS to the Wine source (once; fetch again to redo)
 #   build    Mach9's bin/build-wine.sh (Mesa, GStreamer, Wine, FEX, DXMT, vkd3d-proton). Needs what
 #            Mach9's docs/internals.md "Requirements" lists: Xcode's Metal toolchain, Homebrew at
-#            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust
+#            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust (see tools)
 #   install  `make install-lib` of the built Wine into $AWORK/inst
 #   package  Mach9's bundle + the changed modules + wine/.silver-wine -> $AWORK/out/<name>.tar.xz
 # Env: WORK (default ./wine-work; this script uses $WORK/arm64), SILVER_ARM64_REV (default a1),
-#      MINGW_DIR (default /opt/llvm-mingw).
+#      MINGW_DIR (default $AWORK/llvm-mingw, where tools puts it).
 # Try it: SILVER_HOME=<test folder> silverctl.sh install-runtime --from <tar.xz>, with engine dxmt and a
 # copy of the prefix (an arm64 Wine updates the prefix it runs in; keep the x86_64 one untouched).
 set -euo pipefail
@@ -173,6 +176,95 @@ cmd_fetch() {
   fetch_patches
 }
 
+cmd_tools() {
+  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "tools runs on an Apple silicon Mac"
+  [ -x "$ROOT/scripts/bin/ci/llvm-mingw.sh" ] || die "run fetch first"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" f missing=""
+  WINE_BUILD_ROOT="$ROOT" "$ROOT/scripts/bin/ci/llvm-mingw.sh" "$m"
+  [ -x /opt/homebrew/bin/brew ] || die "Homebrew is not at /opt/homebrew: install it from https://brew.sh first"
+  for f in $(grep -v '^#' "$ROOT/scripts/pins/brew-formulae" | grep -v '^$'); do
+    /opt/homebrew/bin/brew list --formula "$f" >/dev/null 2>&1 || missing="$missing $f"
+  done
+  if [ -n "$missing" ]; then
+    say "Homebrew formulae:$missing"
+    /opt/homebrew/bin/brew install $missing
+  fi
+  command -v cargo >/dev/null || [ -x "$HOME/.cargo/bin/cargo" ] ||
+    die "Rust is missing: curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal, then open a new shell"
+  xcrun -f metal >/dev/null 2>&1 || die "Xcode's Metal toolchain is missing: xcodebuild -downloadComponent MetalToolchain"
+  echo "tools ok: llvm-mingw at $m, Homebrew formulae, Rust, Metal"
+}
+
+# Clang defines __x86_64__ for ARM64EC as well, so x86_64 assembly a patch puts under #ifdef __x86_64__
+# would go to the ARM assembler: such a guard also needs !defined(__arm64ec__) (as ace-core/0003 has).
+arm64_fixups() {
+  local f="$SRC/dlls/ntoskrnl.exe/ntoskrnl.c" guard='#ifdef __x86_64__'
+  # ace-core/0014: PsGetContextThread's x86_64 thunk; ARM64EC takes the plain C function after #else
+  [ "$(grep -A1 -xF "$guard" "$f" | grep -c '^__ASM_GLOBAL_FUNC( PsGetContextThread,$')" = 1 ] ||
+    die "ntoskrnl.c: ace-core/0014's PsGetContextThread thunk is not as arm64_fixups expects"
+  perl -0pi -e 's/^#ifdef __x86_64__\n(__ASM_GLOBAL_FUNC\( PsGetContextThread,)/#if defined(__x86_64__) \&\& !defined(__arm64ec__)\n$1/m' "$f"
+  grep -q '^#if defined(__x86_64__) && !defined(__arm64ec__)$' "$f" || die "ntoskrnl.c: arm64ec guard not written"
+  echo "applied arm64 fixup: ace-core/0014 thunk x86_64 only"
+  # silver_tzpoll: the unix-side NtCurrentTeb() of this Wine is get_thread_data()->teb, still NULL when
+  # the first process starts wineboot (NtCreateUserProcess -> silver_tzpoll_child): Wine crashed at
+  # start. ntdll's global peb is what process.c uses there.
+  f="$SRC/dlls/ntdll/unix/system.c"
+  [ "$(grep -cF 'RTL_USER_PROCESS_PARAMETERS *params = NtCurrentTeb()->Peb->ProcessParameters;' "$f")" = 1 ] ||
+    die "system.c: silver_tzpoll_wanted is not as arm64_fixups expects"
+  sed -i.bak 's|RTL_USER_PROCESS_PARAMETERS \*params = NtCurrentTeb()->Peb->ProcessParameters;|RTL_USER_PROCESS_PARAMETERS *params = peb ? peb->ProcessParameters : NULL;|' "$f"
+  rm -f "$f.bak"
+  grep -qF 'params = peb ? peb->ProcessParameters : NULL;' "$f" || die "system.c: tzpoll fixup not written"
+  echo "applied arm64 fixup: silver_tzpoll reads ntdll's peb"
+  arm64_tpshell
+}
+
+# misc/0009's int3 stub is a naked function in x86 assembly. kernel32 is ARM64EC here, and the stub's
+# address goes to x86_64 code (Tencent's protection shell) that runs it under FEX: it has to be x86_64
+# code, so on ARM64EC it moves to a source of its own that Wine's makedep compiles for x86_64 and links
+# into the ARM64EC module (#pragma makedep arm64ec_x64, as ntdll's signal_x86_64.c). The linker puts it
+# in an X64 range of the code map, so FEX runs the four 0xCC bytes as on x86_64: int3.
+arm64_tpshell() {
+  local d="$SRC/dlls/kernel32"
+  python3 -I - "$d/module.c" <<'PY' || die "kernel32/module.c: the tpshell int3 stub is not as arm64_tpshell expects"
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = ('static void __attribute__((naked)) int3_stub( void )\n{\n    asm("int3\\t\\n"\n'
+       '        "int3\\t\\n"\n        "int3\\t\\n"\n        "int3\\t\\n");\n}\n')
+if s.count(old) != 1:
+    sys.exit(1)
+new = ('#ifdef __arm64ec__\n'
+       '/* Silver Palace arm64: x86_64 code in tpshell_x64.c, so x86_64 callers get int3 under FEX */\n'
+       'extern void silver_int3_stub(void);\n'
+       '#define int3_stub silver_int3_stub\n'
+       '#else\n' + old + '#endif\n')
+open(p, 'w').write(s.replace(old, new))
+PY
+  cat > "$d/tpshell_x64.c" <<'C'
+/* Silver Palace arm64 (runtime/build-wine-arm64.sh in silver-wine): misc/0009's int3 stub as x86_64
+ * code inside the ARM64EC kernel32, for the tpshell workaround (WINE_SILVER_TPSHELL=1). */
+#if 0
+#pragma makedep arm64ec_x64
+#endif
+
+#ifdef __arm64ec_x64__
+asm( ".section .text,\"xr\",discard,silver_int3_stub\n\t"
+     ".globl silver_int3_stub\n\t"
+     ".balign 16\n"
+     "silver_int3_stub:\n\t"
+     "int3\n\tint3\n\tint3\n\tint3\n" );
+#else
+typedef int silver_tpshell_x64_empty;
+#endif
+C
+  grep -q '^	tpshell_x64.c \\$' "$d/Makefile.in" ||
+    sed -i.bak 's|^	module.c \\$|	module.c \\\
+	tpshell_x64.c \\|' "$d/Makefile.in"
+  rm -f "$d/Makefile.in.bak"
+  grep -q '^	tpshell_x64.c \\$' "$d/Makefile.in" || die "kernel32/Makefile.in: tpshell_x64.c not added"
+  echo "applied arm64 fixup: tpshell int3 stub as x86_64 code (kernel32/tpshell_x64.c)"
+}
+
 cmd_patch() {
   local p n line record="$SRC/.silver-arm64"
   [ -f "$SRC/configure" ] || die "run fetch first"
@@ -188,27 +280,41 @@ cmd_patch() {
     [ -n "$line" ] || continue
     edit "${line% *}" "$SRC/${line#* }"
   done <<< "$ARM64_EDITS"
+  arm64_fixups
   echo "$ENDFIELD_REV $SILVER_ARM64_REV" > "$record"
 }
 
 cmd_build() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "build runs on an Apple silicon Mac"
   [ -f "$SRC/.silver-arm64" ] || die "run fetch and patch first"
-  local m="${MINGW_DIR:-/opt/llvm-mingw}"
-  [ -x "$m/bin/arm64ec-w64-mingw32-clang" ] || die "llvm-mingw with arm64ec is not at $m (MINGW_DIR; Mach9: bin/ci/llvm-mingw.sh)"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}"
+  [ -x "$m/bin/arm64ec-w64-mingw32-clang" ] || die "llvm-mingw with arm64ec is not at $m (MINGW_DIR; run tools)"
   [ -x /opt/homebrew/bin/brew ] || die "Homebrew is not at /opt/homebrew (Mach9: bin/ci/brew.sh installs pins/brew-formulae)"
-  command -v cargo >/dev/null || die "Rust (cargo) is missing"
+  [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
+  command -v cargo >/dev/null || die "Rust (cargo) is missing (run tools)"
   xcrun -f metal >/dev/null 2>&1 || die "Xcode's Metal toolchain is missing (xcodebuild -downloadComponent MetalToolchain)"
-  say "Mach9 build (Wine with the Silver patches, Mesa, GStreamer, FEX, DXMT, vkd3d-proton): long the first time"
-  WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" \
-    "$ROOT/scripts/bin/build-wine.sh"
+  # Always through Mach9's build-wine.sh: it skips configure and the parts that are current, and it
+  # patches the library sonames in config.h before and after make (a plain make that regenerates
+  # config.h loses them: SDL, FreeType, GnuTLS would not load from the bundle). The package takes FEX,
+  # DXMT and vkd3d-proton from Mach9's bundle, and Mach9's build-fex.sh stages into
+  # /usr/local/share/fex-emu (its absolute DATA_DIRECTORY), which needs root on most Macs: a build
+  # that stops there, after "Wine SDK staged", has all this package needs.
+  local log="$AWORK/build-mach9.log"
+  say "Mach9 build (Mesa, GStreamer, Wine with the Silver patches, then FEX, DXMT, vkd3d-proton); log: $log"
+  if ! WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" \
+      "$ROOT/scripts/bin/build-wine.sh" > "$log" 2>&1; then
+    tail -n 30 "$log"
+    grep -q '^==> Wine SDK staged for' "$log" || die "Mach9's build failed before Wine was built (see $log)"
+    echo "Mach9's build stopped after Wine was built (FEX, DXMT, vkd3d-proton come from Mach9's bundle)"
+  fi
 }
 
 cmd_install() {
   [ -f "$ROOT/build/wine/Makefile" ] || die "run build first"
   say "Staged install of the built Wine"
   rm -rf "$INST"
-  make -C "$ROOT/build/wine" install-lib DESTDIR="$INST" >/dev/null
+  # make install may remake stale PE modules, which needs llvm-mingw on PATH (appended, as Mach9 does)
+  PATH="$PATH:${MINGW_DIR:-$AWORK/llvm-mingw}/bin" make -C "$ROOT/build/wine" install-lib DESTDIR="$INST" >/dev/null
   [ -d "$INST/usr/local/lib/wine/aarch64-unix" ] || die "no lib/wine/aarch64-unix in $INST/usr/local"
 }
 
@@ -281,10 +387,11 @@ EOF
 case "${1:-}" in
   check) cmd_check ;;
   fetch) cmd_fetch ;;
+  tools) cmd_tools ;;
   patch) cmd_patch ;;
   build) cmd_build ;;
   install) cmd_install ;;
   package) cmd_package ;;
-  all) cmd_fetch; cmd_patch; cmd_build; cmd_install; cmd_package ;;
+  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_install; cmd_package ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
 esac
