@@ -21,17 +21,16 @@
 # Silver Palace changes carried over (ARM64_PATCHES and ARM64_EDITS below; `check` reports which of
 # build-wine.sh's set fit this Wine):
 #   Endfield_FineWine stage1-macos/0005, 0006 (msync), 0012 (pipe2); ace-core 0003-0006, 0012, 0014,
-#   0015 (0014's x86_64 assembly thunk is kept for x86_64 only, see arm64_fixups)
-#   build-wine.sh's edits: Retina refresh, tzpoll, SDL pads (DualSense), pad dead zone, volume root
+#   0015 (0014's x86_64 assembly thunk is kept for x86_64 only, see arm64_fixups); misc 0009-0010
+#   (tpshell, opt-in through WINE_SILVER_TPSHELL=1; its int3 stub becomes x86_64 code, see arm64_fixups)
+#   build-wine.sh's edits: tpshell retarget, Retina refresh, tzpoll, SDL pads (DualSense), pad dead
+#   zone, volume root
 # Not yet (to port by hand; `check` shows them failing):
 #   - em-backports 0001-0017: upstream Wine 12 already has these ntoskrnl functions (backports)
 #   - ace-core 0001-0002, 0007-0011, 0013, 0016-0020 (lsass stub, kernel object types, MDL, notify
 #     routines): the ACE kernel driver does not load at the title screen on x86_64 either
 #     (ace-status.md), so the first test goes without them
 #   - stage1-macos/0001 (Rosetta exception fixes): no Rosetta here, not needed
-#   - misc/0009-0010 and silver_tpshell_retarget (tpshell): its int3 stub is x86 assembly under
-#     #ifdef __x86_64__, which clang also defines for ARM64EC, so kernel32 does not build. Off by
-#     default on x86_64 too (WINE_SILVER_TPSHELL=1); left out here, the marker says tpshell=none
 #   - stage1-macos/0004 (msync alert index), misc/0011 (NtDelayExecution on QPC): code moved
 #   - silver_hidden_pacing, silver_launcher_dock (winemac.drv), silver_dxmt_timestamp (DXMT): code moved
 #   - silver_dxmt_vram: fits, but DXMT is Mach9's build for now (needs build-dxmt.sh with a local repo)
@@ -87,9 +86,12 @@ stage2-dwproton/ace-core/0006-*.patch
 stage2-dwproton/ace-core/0012-*.patch
 stage2-dwproton/ace-core/0014-*.patch
 stage2-dwproton/ace-core/0015-*.patch
+stage2-dwproton/misc/0009-*.patch
+stage2-dwproton/misc/0010-*.patch
 "
 # build-wine.sh's own edits ("function path"), run through its `edit` step.
 ARM64_EDITS="
+silver_tpshell_retarget dlls/kernel32/module.c
 silver_retina_refresh dlls/winemac.drv
 silver_tzpoll dlls/ntdll/unix
 silver_pad_sdl dlls/winebus.sys
@@ -213,6 +215,54 @@ arm64_fixups() {
   rm -f "$f.bak"
   grep -qF 'params = peb ? peb->ProcessParameters : NULL;' "$f" || die "system.c: tzpoll fixup not written"
   echo "applied arm64 fixup: silver_tzpoll reads ntdll's peb"
+  arm64_tpshell
+}
+
+# misc/0009's int3 stub is a naked function in x86 assembly. kernel32 is ARM64EC here, and the stub's
+# address goes to x86_64 code (Tencent's protection shell) that runs it under FEX: it has to be x86_64
+# code, so on ARM64EC it moves to a source of its own that Wine's makedep compiles for x86_64 and links
+# into the ARM64EC module (#pragma makedep arm64ec_x64, as ntdll's signal_x86_64.c). The linker puts it
+# in an X64 range of the code map, so FEX runs the four 0xCC bytes as on x86_64: int3.
+arm64_tpshell() {
+  local d="$SRC/dlls/kernel32"
+  python3 -I - "$d/module.c" <<'PY' || die "kernel32/module.c: the tpshell int3 stub is not as arm64_tpshell expects"
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = ('static void __attribute__((naked)) int3_stub( void )\n{\n    asm("int3\\t\\n"\n'
+       '        "int3\\t\\n"\n        "int3\\t\\n"\n        "int3\\t\\n");\n}\n')
+if s.count(old) != 1:
+    sys.exit(1)
+new = ('#ifdef __arm64ec__\n'
+       '/* Silver Palace arm64: x86_64 code in tpshell_x64.c, so x86_64 callers get int3 under FEX */\n'
+       'extern void silver_int3_stub(void);\n'
+       '#define int3_stub silver_int3_stub\n'
+       '#else\n' + old + '#endif\n')
+open(p, 'w').write(s.replace(old, new))
+PY
+  cat > "$d/tpshell_x64.c" <<'C'
+/* Silver Palace arm64 (runtime/build-wine-arm64.sh in silver-wine): misc/0009's int3 stub as x86_64
+ * code inside the ARM64EC kernel32, for the tpshell workaround (WINE_SILVER_TPSHELL=1). */
+#if 0
+#pragma makedep arm64ec_x64
+#endif
+
+#ifdef __arm64ec_x64__
+asm( ".section .text,\"xr\",discard,silver_int3_stub\n\t"
+     ".globl silver_int3_stub\n\t"
+     ".balign 16\n"
+     "silver_int3_stub:\n\t"
+     "int3\n\tint3\n\tint3\n\tint3\n" );
+#else
+typedef int silver_tpshell_x64_empty;
+#endif
+C
+  grep -q '^	tpshell_x64.c \\$' "$d/Makefile.in" ||
+    sed -i.bak 's|^	module.c \\$|	module.c \\\
+	tpshell_x64.c \\|' "$d/Makefile.in"
+  rm -f "$d/Makefile.in.bak"
+  grep -q '^	tpshell_x64.c \\$' "$d/Makefile.in" || die "kernel32/Makefile.in: tpshell_x64.c not added"
+  echo "applied arm64 fixup: tpshell int3 stub as x86_64 code (kernel32/tpshell_x64.c)"
 }
 
 cmd_patch() {
@@ -313,7 +363,7 @@ rev=$SILVER_ARM64_REV
 arch=arm64
 base=mach9 $MACH9_TAG
 ace=partial
-tpshell=none
+tpshell=optin
 engines=dxmt
 EOF
   { echo "Silver Wine arm64 ($SILVER_ARM64_REV, draft): built by runtime/build-wine-arm64.sh in"
