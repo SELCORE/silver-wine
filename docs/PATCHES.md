@@ -2,7 +2,7 @@
 
 what gets changed in wine and dxmt and how to switch each thing off. the build scripts are the source, `patches/` is just a dump for reading.
 
-build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's base patches (korean ime, game mode bundle, wineserver/audio fixes, dxmt gpu hang fixes; x86_64 only) -> Endfield_FineWine patches (GPL 3, the ue5 + ACE stuff) -> my `silver_*` edits. each edit checks the code it's replacing and kills the build if the source looks different.
+build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's base patches (korean ime, game mode bundle, wineserver/audio fixes, dxmt gpu hang fixes; x86_64 only, two of the keyboard ones are redone for arm64 below, typing korean in game chat isn't) -> Endfield_FineWine patches (GPL 3, the ue5 + ACE stuff) -> my `silver_*` edits. each edit checks the code it's replacing and kills the build if the source looks different.
 
 ## Endfield_FineWine patches used
 
@@ -59,6 +59,8 @@ build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's
 - **arm64_thunk_guard** - clang defines `__x86_64__` for ARM64EC too, so x86 asm behind `#ifdef __x86_64__` ends up in the arm assembler. ace-core/0014's thunk gets `!defined(__arm64ec__)`
 - **arm64_tzpoll_peb** - unix-side `NtCurrentTeb()` is NULL while the very first process starts, silver_tzpoll read through it and wine segfaulted on wineboot. reads ntdll's `peb` instead
 - **arm64_tpshell** - the int3 stub has to be real x86_64 code because fex runs it. moved to `dlls/kernel32/tpshell_x64.c` with `#pragma makedep arm64ec_x64`
+- **arm64_ascii_keymap** (a5) - winemac. with a layout that has no latin letters on (korean, kana, zhuyin, russian, thai, arabic...) `MapVirtualKey` said the W key is ㅈ or て or Ц. the key map comes from the mac's ascii layout then. went through all 140 of macos's layouts like that, WASD is WASD on every one, the 122 ascii ones (azerty, qwertz, dvorak too) don't change. same rule as the base patch x86_64 gets. `WINE_MAC_NATIVE_KEYMAP=1` turns it off
+- **arm64_layout_switch** (a5) - winemac. a windows program can't switch the mac's input source anymore, its request is refused. x86_64's base patch lets the program keep its layout, here imm32 looks at that layout to decide if the input method gets the keys, so they have to stay the same. `WINE_MAC_ALLOW_LAYOUT_SWITCH=1` turns it off
 - **kosmickrisp-disk-cache** (a4) - mesa, the vulkan driver under vkd3d-proton. keeps the shaders it converted to metal on disk, before that it redid all of them at every start. off unless `MESA_SHADER_CACHE_DIR` is set, see [ARM64.md](ARM64.md). this one is a real patch file (`patches/arm64/mesa`), not an edit function
 
 ## engine defaults

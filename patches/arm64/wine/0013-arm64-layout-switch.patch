@@ -1,0 +1,30 @@
+arm64-layout-switch
+winemac.drv: a Windows program cannot change the Mac's input source; its request for another keyboard layout is refused and its layout stays the Mac's (the x86_64 base patch grants the layout, but here imm32 gives the keys to the input method by that layout). WINE_MAC_ALLOW_LAYOUT_SWITCH=1 turns it off
+---
+diff --git a/dlls/winemac.drv/keyboard.c b/dlls/winemac.drv/keyboard.c
+index b317b1f..70ae7a3 100644
+--- a/dlls/winemac.drv/keyboard.c
++++ b/dlls/winemac.drv/keyboard.c
+@@ -29,6 +29,9 @@
+ #endif
+ 
+ #include "config.h"
++
++#include <stdlib.h>
++
+ #include "macdrv.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(keyboard);
+@@ -1124,7 +1127,11 @@ BOOL macdrv_ActivateKeyboardLayout(HKL hkl, UINT flags)
+     {
+         if (HIWORD(hkl) == (layout->layout_id ? layout->layout_id : layout->lang))
+         {
+-            if (macdrv_select_input_source(layout->input_source))
++            /* Silver Palace arm64 (runtime/build-wine-arm64.sh in silver-wine): the user picks the Mac's input
++             * source, a program does not; the thread's layout keeps following the Mac. */
++            if (!getenv("WINE_MAC_ALLOW_LAYOUT_SWITCH"))
++                TRACE("keeping the Mac's input source, %p refused\n", hkl);
++            else if (macdrv_select_input_source(layout->input_source))
+             {
+                 ret = TRUE;
+                 if (thread_data->keyboard_layout_uchr)

@@ -78,6 +78,13 @@ the tools for these numbers are in `tools/arm64-bench`.
 
 don't know yet: longer real play, in-game speed vs x86_64, controllers, dlss, what ACE thinks about running under fex. everything above is the title screen.
 
+a5 (2026-12-20): a4 + two keyboard fixes, `winemac.so` is the only binary that differs from a4.
+
+- why: WASD did nothing in the game on a4 while the mac's input source was korean. `MapVirtualKey` gave ㅈ ㅁ ㄴ ㅇ there, the x86_64 wine has a patch for that and arm64 didn't
+- small test exe (64 + 32 bit) with korean on: a4 ㅈ ㅁ ㄴ ㅇ, a5 W A S D. all 262 layouts macos ships went through the patched function outside wine, see PATCHES.md
+- programs can't switch the mac's input source anymore (read and built, not tried at runtime)
+- not played yet. if the game window has an input context, imm32 may still take the letters while an input method (korean, japanese, chinese) is on
+
 ## todo
 
 - port `silver_hidden_pacing`, `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_audio_cushion`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
