@@ -33,7 +33,8 @@
 #     (ace-status.md), so the first test goes without them
 #   - stage1-macos/0001 (Rosetta exception fixes): no Rosetta here, not needed
 #   - stage1-macos/0004 (msync alert index), misc/0011 (NtDelayExecution on QPC): code moved
-#   - silver_hidden_pacing, silver_launcher_dock (winemac.drv), silver_dxmt_timestamp (DXMT): code moved
+#   - silver_launcher_dock (winemac.drv), silver_dxmt_timestamp (DXMT): code moved (silver_hidden_pacing
+#     too, arm64_hidden_pacing does its job here)
 #   - PE signatures: Mach9 signs its PE files with a build key (trust lists); the replaced ones are not
 #
 # Usage: runtime/build-wine-arm64.sh check|fetch|tools|patch|build|dxmt|fex|mesa|install|package|all
@@ -270,6 +271,7 @@ arm64_tzpoll_peb|ntdll: silver_tzpoll reads the process parameters from ntdll's 
 arm64_tpshell|kernel32: the tpshell int3 stub is x86_64 code in a source of its own (tpshell_x64.c, #pragma makedep arm64ec_x64), so x86_64 code that runs it under FEX gets int3
 arm64_ascii_keymap|winemac.drv: while the Mac's keyboard layout has no Latin letters (Korean, Japanese kana, Zhuyin, Cangjie, Russian, Thai, Greek, Arabic, Hebrew, ...) the key map comes from the user's ASCII layout, so W is W for a game; AZERTY, QWERTZ and Dvorak stay as they are (WINE_MAC_NATIVE_KEYMAP=1 turns it off)
 arm64_layout_switch|winemac.drv: a Windows program cannot change the Mac's input source; its request for another keyboard layout is refused and its layout stays the Mac's (the x86_64 base patch grants the layout, but here imm32 gives the keys to the input method by that layout). WINE_MAC_ALLOW_LAYOUT_SWITCH=1 turns it off
+arm64_hidden_pacing|winemac.drv: a hidden, minimized, covered or off-Space window gets at most 60 Metal drawables a second instead of as many as the game can draw (WINE_SILVER_HIDDEN_FPS, 0 turns it off); silver_hidden_pacing of build-wine.sh for this Wine, which has no display link to ask, so macOS's occlusion state is used
 "
 
 # With SILVER_EXPORT=<dir>, each step of the patch command is also written as a patch file: the tree
@@ -406,6 +408,143 @@ s = s.replace(old, '''            /* Silver Palace arm64 (runtime/build-wine-arm
 open(p, 'w', encoding='utf-8').write(s)
 PY
   echo "applied arm64 fixup: programs do not switch the Mac's input source"
+}
+
+# build-wine.sh's silver_hidden_pacing for this Wine: the same wait, but Mach9's winemac has no display
+# link that says whether a window can be seen. macOS reports it as the window's occlusion state (covered,
+# minimized, ordered out, hidden app, another Space). A window macOS never reported on counts as shown,
+# so the worst case is no pacing. vkd3d-proton's layer (Mesa) is a WineMetalLayer too; Mesa waits four
+# frame periods for a drawable before it drops a frame, longer than the wait here.
+arm64_hidden_pacing() {
+  python3 -I - "$SRC/dlls/winemac.drv" <<'PY' || die "winemac.drv is not as arm64_hidden_pacing expects"
+import sys
+d = sys.argv[1]
+mark = 'silver-hidden-pacing v1 (arm64)'
+src = {n: open(d + '/' + n, encoding='utf-8').read() for n in ('cocoa_window.h', 'cocoa_window.m')}
+if any('silver-hidden-pacing' in s for s in src.values()) or 'windowDidChangeOcclusionState' in src['cocoa_window.m']:
+    sys.exit(1)
+def once(name, old, new):
+    if src[name].count(old) != 1:
+        sys.exit('%s: %d times: %s' % (name, src[name].count(old), old.strip()))
+    src[name] = src[name].replace(old, new)
+
+once('cocoa_window.m', '[WineMetalLayer layer]', '[WineMetalLayer layer]')  # else nothing would be paced
+once('cocoa_window.h', '    BOOL shapePending;\n}\n', '    BOOL shapePending;\n\n'
+     '    BOOL silverHidden;  /* ' + mark + ': macOS says no part of the window can be seen */\n}\n')
+once('cocoa_window.h', '    - (void) setRetinaMode:(BOOL)mode;\n', '    - (void) setRetinaMode:(BOOL)mode;\n\n'
+     '    - (BOOL) silverPresentHidden;  /* ' + mark + ' */\n')
+once('cocoa_window.m', '    - (void)windowDidDeminiaturize:(NSNotification *)notification\n', """\
+    /* %s: main thread; read by WineMetalLayer on the thread that presents. */
+    - (void)windowDidChangeOcclusionState:(NSNotification *)notification
+    {
+        BOOL hidden = !([self occlusionState] & NSWindowOcclusionStateVisible);
+
+        TRACE("win %%p/%%p hidden %%d\\n", self.hwnd, self, hidden);
+        __atomic_store_n(&silverHidden, hidden, __ATOMIC_RELAXED);
+    }
+
+    - (BOOL) silverPresentHidden
+    {
+        return __atomic_load_n(&silverHidden, __ATOMIC_RELAXED);
+    }
+
+    - (void)windowDidDeminiaturize:(NSNotification *)notification
+""" % mark)
+once('cocoa_window.m', '#include <dlfcn.h>\n', '#include <dlfcn.h>\n#include <errno.h>\n#include <stdint.h>\n'
+     '#include <stdlib.h>\n#include <sys/event.h>\n#include <time.h>\n#include <unistd.h>\n')
+once('cocoa_window.m', '@implementation WineMetalLayer\n', """\
+/* Silver Palace (runtime/build-wine-arm64.sh in silver-wine), %s:
+ * a shown window gets drawables at the display's refresh rate, a hidden, minimized, covered or
+ * off-Space one at once, and a game then draws as fast as it can for nobody. For such a window
+ * nextDrawable waits until 1/WINE_SILVER_HIDDEN_FPS s (default 60; 0, or anything but 1 to 1000,
+ * turns it off) have passed since its previous frame. */
+static uint64_t silver_hidden_interval(void)
+{
+    static uint64_t cached = UINT64_MAX;
+    uint64_t interval = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+
+    if (interval == UINT64_MAX)
+    {
+        const char *s = getenv("WINE_SILVER_HIDDEN_FPS");
+        long fps = s && *s ? strtol(s, NULL, 10) : 60;
+
+        interval = fps > 0 && fps <= 1000 ? 1000000000ull / fps : 0;
+        __atomic_store_n(&cached, interval, __ATOMIC_RELAXED);
+    }
+    return interval;
+}
+
+/* macOS delays the ordinary timed waits of an app none of whose windows can be seen by tens of
+ * milliseconds; a kevent timer marked critical is not delayed. A signal can end the wait early:
+ * the caller reads the clock again. */
+static void silver_wait(uint64_t ns)
+{
+    struct kevent64_s ev;
+    struct timespec ts;
+    int kq = kqueue(), n, err;
+
+    if (kq >= 0)
+    {
+        EV_SET64(&ev, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_CRITICAL | NOTE_NSECONDS, (int64_t)ns, 0, 0, 0);
+        n = kevent64(kq, &ev, 1, &ev, 1, 0, NULL);
+        err = errno;
+        close(kq);
+        if ((n == 1 && !(ev.flags & EV_ERROR)) || (n < 0 && err == EINTR)) return;
+    }
+    ts.tv_sec = ns / 1000000000;
+    ts.tv_nsec = ns %% 1000000000;
+    nanosleep(&ts, NULL);
+}
+
+static void silver_pace_hidden(CAMetalLayer *layer, uint64_t *last)
+{
+    uint64_t interval = silver_hidden_interval(), prev, now, due;
+    id delegate;
+    NSWindow *window;
+
+    if (!interval) return;
+    prev = __atomic_load_n(last, __ATOMIC_RELAXED);
+    now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    due = prev + interval;
+    if (prev && now < due)
+    {
+        delegate = layer.delegate;
+        window = [delegate isKindOfClass:[NSView class]] ? [(NSView *)delegate window] : nil;
+        if ([window isKindOfClass:[WineWindow class]] && [(WineWindow *)window silverPresentHidden])
+        {
+            while (now < due)
+            {
+                silver_wait(due - now);
+                now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            }
+            /* a frame that waited counts from when it was due, so overshoot does not lower the rate */
+            if (now - due < interval) now = due;
+        }
+    }
+    __atomic_store_n(last, now, __ATOMIC_RELAXED);
+}
+
+
+@implementation WineMetalLayer
+{
+    uint64_t silverLastNext;  /* when the previous frame went on, for silver_pace_hidden */
+}
+""" % mark)
+once('cocoa_window.m', """\
+    - (id<CAMetalDrawable>) nextDrawable
+    {
+        if ([self.delegate isKindOfClass:[WineMetalView class]])
+""", """\
+    - (id<CAMetalDrawable>) nextDrawable
+    {
+        silver_pace_hidden(self, &silverLastNext);
+
+        if ([self.delegate isKindOfClass:[WineMetalView class]])
+""")
+for n, s in src.items():
+    open(d + '/' + n, 'w', encoding='utf-8').write(s)
+PY
+  echo "applied arm64 fixup: hidden windows get at most 60 drawables a second"
 }
 
 cmd_patch() {
