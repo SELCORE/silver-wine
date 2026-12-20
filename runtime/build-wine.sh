@@ -50,6 +50,9 @@
 #   DXMT's Direct3D 11: a game thread that polls one not-ready query in a tight loop (Unreal's way to wait
 #   for the GPU) waits on DXMT's Metal shared event instead of burning a core (silver_dxmt_getdata;
 #   WINE_SILVER_DXMT_POLL_WAIT_MS=0 turns it off).
+#   DXMT's winemetal holds every Metal command encoder until endEncoding: a force quit ends DXMT's encode
+#   thread from outside, macOS then frees the thread's autoreleased objects, and an encoder still open
+#   made Metal stop the process with a crash report (silver_dxmt_encoder_hold, since sp16).
 # Controllers: Wine is built with SDL2 (the base builds it without), and libSDL2 is bundled in lib/ next to
 #   FreeType and GnuTLS (silver_sdl in prepare). Silver Palace reads controllers only through XInput, and
 #   without SDL winebus hands XInput only the pads it knows as Xbox pads by their USB ids: a DualSense
@@ -100,7 +103,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
-SILVER_REV="${SILVER_REV:-sp15}"   # bump when the patch set or base commit changes
+SILVER_REV="${SILVER_REV:-sp16}"   # bump when the patch set or base commit changes
 export WORK
 
 # Azur Promilia launcher runtime scripts at a fixed commit; each file is checked by sha256.
@@ -148,6 +151,7 @@ SILVER_DXMT_EDITS="
 silver_dxmt_timestamp|DXMT d3d11: a TIMESTAMP query's value is ready once an event issued after it is signalled (the game reads it once, right then)
 silver_dxmt_getdata|DXMT d3d11: a thread spinning on one not-ready query waits for the GPU's next signal on DXMT's shared event (at most 1 ms a time) instead of polling on (WINE_SILVER_DXMT_POLL_WAIT_MS=0 turns it off)
 silver_dxmt_vram|DXMT dxgi: on unified memory one value from the RAM size is the adapter's video memory and the local budget; the non-local budget is 0
+silver_dxmt_encoder_hold|DXMT winemetal: every Metal command encoder is held until endEncoding, so a thread Wine ends from outside (force quit) no longer takes the whole process down (Metal: command encoder released without endEncoding)
 "
 BASE="$WORK/base"
 BASE_SH="$BASE/runtime/build-runtime.sh"
@@ -1568,6 +1572,74 @@ for old, new, keep in edits:
         sys.exit('ERROR: %s is not as this edit expects it (%s)' % (path, old.splitlines()[0].strip()))
 for old, new, keep in edits:
     s = s.replace(old, new if keep is None else new + old)
+with open(path, 'w', encoding='utf-8') as f:
+    f.write(s)
+print('applied ' + mark)
+PY
+}
+
+# When Wine ends a thread from outside (the launcher's force quit runs wineserver -k, and
+# TerminateThread/TerminateProcess do the same), the thread leaves through pthread_exit, and macOS
+# then empties the thread's autorelease pools. DXMT's encode thread does its work inside such a
+# pool, and Metal's command encoders come out of the command buffer autoreleased: one that was still
+# open (between its creation and endEncoding) is freed right there, and Metal stops the whole
+# process with "Command encoder released without endEncoding" (SIGTRAP, a macOS crash report, seen
+# 3 times on the owner's Mac, x86_64 and arm64 alike, always at a force quit). This edit has
+# winemetal keep its own reference to every encoder it hands out and drop it right after
+# endEncoding, so in normal use nothing changes (the pool still frees the encoder), and an encoder
+# that was still open when its thread is ended is left alone instead of freed (the process is going
+# away anyway).
+silver_dxmt_encoder_hold() { # <DXMT source directory>
+  python3 -I - "$1" <<'PY'
+import sys
+path = sys.argv[1] + '/src/winemetal/unix/winemetal_unix.c'
+mark = 'silver-dxmt-encoder-hold v1'
+with open(path, encoding='utf-8') as f:
+    s = f.read()
+if mark in s:
+    print('already ' + mark)
+    sys.exit(0)
+if 'silver' in s.lower():
+    sys.exit('ERROR: winemetal_unix.c has parts of another silver edit: build DXMT from a new clone')
+hold = '  SilverHoldEncoder(params->ret); /* ' + mark + ' */\n'
+edits = [
+    # the helper, in front of the first function that makes an encoder
+    ('''static NTSTATUS
+_MTLCommandBuffer_blitCommandEncoder(void *obj) {
+''', '''/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), ''' + mark + '''.
+ * Every encoder handed out gets one more reference, dropped right after endEncoding. An encoder
+ * that is still open when Wine ends its thread from outside (pthread_exit empties the thread's
+ * autorelease pools) is then not freed, which Metal answers with "Command encoder released
+ * without endEncoding" and a stop of the whole process. */
+static inline void
+SilverHoldEncoder(obj_handle_t encoder) {
+  if (encoder)
+    [(id)encoder retain];
+}
+
+''', 'before'),
+    ('''  params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle blitCommandEncoder];
+''', hold, 'after'),
+    ('''      computeCommandEncoderWithDispatchType:params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+''', hold, 'after'),
+    ('''  params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
+''', hold, 'after'),
+    ('''  params->ret = (obj_handle_t)[cmdbuf blitCommandEncoderWithDescriptor:blit_desc];
+''', hold, 'after'),
+    ('''  [(id<MTLCommandEncoder>)params->handle endEncoding];
+''', '''  [(id<MTLCommandEncoder>)params->handle release]; /* ''' + mark + ''' */
+''', 'after'),
+]
+for old, new, how in edits:
+    if s.count(old) != 1:
+        sys.exit('ERROR: %s is not as this edit expects it (%s)' % (path, old.splitlines()[-1].strip()))
+for old, new, how in edits:
+    s = s.replace(old, old + new if how == 'after' else new + old)
+# every place that makes an encoder must hold it, or endEncoding would drop a reference it never had
+makers = s.count('CommandEncoder]') + s.count('EncoderWithDescriptor:') + s.count('EncoderWithDispatchType:')
+holds = s.count(hold)
+if makers != holds:
+    sys.exit('ERROR: %s makes %d encoders but this edit holds %d' % (path, makers, holds))
 with open(path, 'w', encoding='utf-8') as f:
     f.write(s)
 print('applied ' + mark)

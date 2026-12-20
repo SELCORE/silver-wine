@@ -1,0 +1,62 @@
+dxmt-encoder-hold (silver_dxmt_encoder_hold)
+DXMT winemetal: every Metal command encoder is held until endEncoding, so a thread Wine ends from outside (force quit) no longer takes the whole process down (Metal: command encoder released without endEncoding)
+---
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index c343c84..d98f20a 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -416,10 +416,22 @@ _MTLDevice_newComputePipelineState(void *obj) {
+   return STATUS_SUCCESS;
+ }
+ 
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-dxmt-encoder-hold v1.
++ * Every encoder handed out gets one more reference, dropped right after endEncoding. An encoder
++ * that is still open when Wine ends its thread from outside (pthread_exit empties the thread's
++ * autorelease pools) is then not freed, which Metal answers with "Command encoder released
++ * without endEncoding" and a stop of the whole process. */
++static inline void
++SilverHoldEncoder(obj_handle_t encoder) {
++  if (encoder)
++    [(id)encoder retain];
++}
++
+ static NTSTATUS
+ _MTLCommandBuffer_blitCommandEncoder(void *obj) {
+   struct unixcall_generic_obj_obj_ret *params = obj;
+   params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle blitCommandEncoder];
++  SilverHoldEncoder(params->ret); /* silver-dxmt-encoder-hold v1 */
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -428,6 +440,7 @@ _MTLCommandBuffer_computeCommandEncoder(void *obj) {
+   struct unixcall_generic_obj_uint64_obj_ret *params = obj;
+   params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle
+       computeCommandEncoderWithDispatchType:params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
++  SilverHoldEncoder(params->ret); /* silver-dxmt-encoder-hold v1 */
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -485,6 +498,7 @@ _MTLCommandBuffer_renderCommandEncoder(void *obj) {
+   }
+ 
+   params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
++  SilverHoldEncoder(params->ret); /* silver-dxmt-encoder-hold v1 */
+ 
+   [descriptor release];
+   return STATUS_SUCCESS;
+@@ -494,6 +508,7 @@ static NTSTATUS
+ _MTLCommandEncoder_endEncoding(void *obj) {
+   struct unixcall_generic_obj_noret *params = obj;
+   [(id<MTLCommandEncoder>)params->handle endEncoding];
++  [(id<MTLCommandEncoder>)params->handle release]; /* silver-dxmt-encoder-hold v1 */
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -3029,6 +3044,7 @@ _MTLCommandBuffer_blitCommandEncoderWithSampleBuffers(void *obj) {
+   }
+ 
+   params->ret = (obj_handle_t)[cmdbuf blitCommandEncoderWithDescriptor:blit_desc];
++  SilverHoldEncoder(params->ret); /* silver-dxmt-encoder-hold v1 */
+ 
+   [blit_desc release];
+   return STATUS_SUCCESS;
