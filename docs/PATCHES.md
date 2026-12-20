@@ -54,6 +54,8 @@ build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's
 
 **silver_dxmt_vram** (sp8) - dxgi. on unified memory one number (a share of ram, capped at what metal recommends) is used for both adapter vram and local budget, non-local budget 0. arm64: yes
 
+**silver_dxmt_encoder_hold** (sp16 / arm64 a6, not built yet) - winemetal. keeps an extra ref on every metal command encoder until endEncoding. force quit kills the dxmt encode thread, pthread_exit drains its autorelease pool and an encoder that was still open got freed, metal then aborts the whole process ("Command encoder released without endEncoding", crash report on every 5-10th force quit). no switch, nothing changes in normal use. arm64: yes
+
 ## arm64 only
 
 - **arm64_thunk_guard** - clang defines `__x86_64__` for ARM64EC too, so x86 asm behind `#ifdef __x86_64__` ends up in the arm assembler. ace-core/0014's thunk gets `!defined(__arm64ec__)`

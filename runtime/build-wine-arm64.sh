@@ -25,7 +25,7 @@
 #   0015 (0014's x86_64 assembly thunk is kept for x86_64 only, see ARM64_FIXUPS); misc 0009-0010
 #   (tpshell, opt-in through WINE_SILVER_TPSHELL=1; its int3 stub becomes x86_64 code, see ARM64_FIXUPS)
 #   build-wine.sh's edits: tpshell retarget, Retina refresh, full-screen Dock, tzpoll, yield, SDL pads
-#   (DualSense), pad dead zone, volume root; for DXMT (ARM64_DXMT_EDITS, the dxmt step): getdata, vram
+#   (DualSense), pad dead zone, volume root; for DXMT (ARM64_DXMT_EDITS, the dxmt step): getdata, vram, encoder_hold
 # Not yet (to port by hand; `check` shows them failing):
 #   - em-backports 0001-0017: upstream Wine 12 already has these ntoskrnl functions (backports)
 #   - ace-core 0001-0002, 0007-0011, 0013, 0016-0020 (lsass stub, kernel object types, MDL, notify
@@ -69,7 +69,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a5}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters)
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread)
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -120,6 +120,7 @@ silver_volume_root dlls/kernelbase/volume.c
 ARM64_DXMT_EDITS="
 silver_dxmt_getdata
 silver_dxmt_vram
+silver_dxmt_encoder_hold
 "
 
 ROOT="$AWORK/root"        # Mach9's layout: scripts/ (Mach9), src/ (Wine), build/, cache/
