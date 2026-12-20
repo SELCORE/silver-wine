@@ -111,7 +111,7 @@ checked without the game (m5 pro, macos 27, throwaway prefixes, a5 next to it):
 - 300 processes that exit while their threads are busy: all clean, but on a5 too, so this doesn't prove the exit fix does something. the dxmt and gpu timeout fixes had no test that shows the bug either
 - not tried: the force quit fix on arm64, any real play
 
-a6-beta3 (source only, not built yet): a6-beta2 +
+a6-beta3 (2026-12-21, on the beta server, not played yet): a6-beta2 +
 
 - `arm64_hidden_pacing` - same as `silver_hidden_pacing`, a window nobody can see draws at most 60 fps. written again for this winemac, it asks macos for the window's occlusion state. a window macos never said anything about isn't slowed down. `WINE_SILVER_HIDDEN_FPS`, 0 = off
 - `silver_audio_cushion` - the x86_64 edit, now also knows this wine's second output path (one buffer per channel)
@@ -119,6 +119,8 @@ a6-beta3 (source only, not built yet): a6-beta2 +
 - Endfield_FineWine patches/runtime 0075 at 1731f43 (GPL 3) - `InternetGetConnectedState` keeps its answer for a second. no idea if this game calls it
 
 0159 of the same set (msync, skip wakes nobody waits for) doesn't apply and would need a port.
+
+checked without the game or a window: everything a6-beta2 passed, plus a program that writes silence late (buffer 60 ms instead of 32, the gaps show up in the `silver-audio:` lines) and Endfield_FineWine's netstate.c (2000 calls in ~0 us each after the first). not checked: the hidden window pacing and the display re-read (need a window), whether the fade really stops the clicks, whether the game calls InternetGetConnectedState at all
 
 ## todo
 
