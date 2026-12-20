@@ -54,7 +54,7 @@ build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's
 
 **silver_dxmt_vram** (sp8) - dxgi. on unified memory one number (a share of ram, capped at what metal recommends) is used for both adapter vram and local budget, non-local budget 0. arm64: yes
 
-**silver_dxmt_encoder_hold** (sp16 / arm64 a6, not built yet) - winemetal. keeps an extra ref on every metal command encoder until endEncoding. force quit kills the dxmt encode thread, pthread_exit drains its autorelease pool and an encoder that was still open got freed, metal then aborts the whole process ("Command encoder released without endEncoding", crash report on every 5-10th force quit). no switch, nothing changes in normal use. arm64: yes
+**silver_dxmt_encoder_hold** (sp16 / arm64 a6) - winemetal. keeps an extra ref on every metal command encoder until endEncoding. force quit kills the dxmt encode thread, pthread_exit drains its autorelease pool and an encoder that was still open got freed, metal then aborts the whole process ("Command encoder released without endEncoding", crash report on every 5-10th force quit). no switch, nothing changes in normal use. arm64: yes
 
 ## arm64 only
 
@@ -64,6 +64,7 @@ build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's
 - **arm64_ascii_keymap** (a5) - winemac. with a layout that has no latin letters on (korean, kana, zhuyin, russian, thai, arabic...) `MapVirtualKey` said the W key is ㅈ or て or Ц. the key map comes from the mac's ascii layout then. went through all 140 of macos's layouts like that, WASD is WASD on every one, the 122 ascii ones (azerty, qwertz, dvorak too) don't change. same rule as the base patch x86_64 gets. `WINE_MAC_NATIVE_KEYMAP=1` turns it off
 - **arm64_layout_switch** (a5) - winemac. a windows program can't switch the mac's input source anymore, its request is refused. x86_64's base patch lets the program keep its layout, here imm32 looks at that layout to decide if the input method gets the keys, so they have to stay the same. `WINE_MAC_ALLOW_LAYOUT_SWITCH=1` turns it off
 - **kosmickrisp-disk-cache** (a4) - mesa, the vulkan driver under vkd3d-proton. keeps the shaders it converted to metal on disk, before that it redid all of them at every start. off unless `MESA_SHADER_CACHE_DIR` is set, see [ARM64.md](ARM64.md). this one is a real patch file (`patches/arm64/mesa`), not an edit function
+- **patches/arm64/upstream** (a6) - fixes from other projects, applied before the edits, each file says where it's from and its license. list in [ARM64.md](ARM64.md)
 
 ## engine defaults
 
