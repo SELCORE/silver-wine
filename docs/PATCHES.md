@@ -40,6 +40,8 @@ build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's
 
 **silver_fullscreen_corners** (sp14) - winemac. in a fullscreen game the pointer stays 2 pt inside the screen edges, so hot corners don't fire. `WINE_SILVER_EDGE_INSET` sets the points, 0 = off. arm64: not ported
 
+**silver_native_fullscreen** (beta) - winemac. the game's window can go into its own fullscreen space: green button, window > enter full screen or ctrl+cmd+f, windowed or fullscreen. wine only allowed it for resizable windows and the game's window never is. while it's in the space the cocoa window is titled + resizable (appkit needs that to get it in and back out, sdl does the same), windows still sees its own style. hot corners inset counts a space as fullscreen too. game process only, `WINE_SILVER_NATIVE_FULLSCREEN=0` off, `=1` every process. arm64: not ported (wine 12 tree differs)
+
 **silver_audio_cushion** (sp14) - winecoreaudio. the shared audio buffer is at least 60 ms (wine gave the game 42.7) and fades out instead of clicking if it still runs dry. gaps show up as `silver-audio:` lines in the log. `WINE_SILVER_AUDIO_MIN_MS`, 0 = off, `WINE_SILVER_AUDIO_LOG=0` for no lines. arm64: not ported
 
 **silver_spawn** (sp14) - ntdll. new processes start with posix_spawn instead of a double fork. forking a game with several GB froze it for 0.1-0.25 s every time it started a web helper, which also made the sound pop. `WINE_SILVER_SPAWN=0` turns it off. arm64: not ported

@@ -37,6 +37,9 @@
 #   In a full-screen game the pointer stays a couple of points inside the screen's edges, so hot
 #   corners and the Dock no longer react at the corners and edges (silver_fullscreen_corners;
 #   WINE_SILVER_EDGE_INSET sets the points, 0 turns it off).
+#   The game's window can go into a full-screen Space of its own: green button, Window > Enter Full
+#   Screen or Ctrl+Cmd+F, windowed or full screen (silver_native_fullscreen, beta;
+#   WINE_SILVER_NATIVE_FULLSCREEN=0 turns it off).
 #   ntdll makes the official launcher's thread that spins in a busy loop around the clock sleep
 #   between its reads once the launcher has started the game, so it no longer keeps a CPU core busy
 #   while the game loads (silver_tzpoll; WINE_SILVER_TZPOLL=0 turns it off).
@@ -144,6 +147,7 @@ silver_pad_deadzone dlls/winebus.sys|winebus: SDL game controllers get a small s
 silver_volume_root dlls/kernelbase/volume.c|kernelbase: GetVolumeInformationW accepts a Mac disk's mount folder (Z:\\Volumes\\<disk>\\) that GetVolumePathNameW gives as a volume root, and GetVolumePathNameW ends that root with a backslash
 silver_audio_cushion dlls/winecoreaudio.drv|winecoreaudio: shared-mode playback gets a buffer of at least WINE_SILVER_AUDIO_MIN_MS (default 60, 0 = off), float sound fades out and in around a gap instead of clicking, gaps are logged (silver-audio:, WINE_SILVER_AUDIO_LOG=0 off)
 silver_spawn dlls/ntdll/unix|ntdll: a new process's loader starts with posix_spawn instead of a double fork(), which held up the whole parent (a game's picture and sound) for tens of ms per GB of its memory (WINE_SILVER_SPAWN=0 turns it off)
+silver_native_fullscreen dlls/winemac.drv|winemac.drv: the game's window can go into a full-screen Space of its own (green button, Window > Enter Full Screen, Ctrl+Cmd+F), windowed or full screen (WINE_SILVER_NATIVE_FULLSCREEN=0 turns it off)
 "
 # This script's edits of the DXMT source, run by the base's dxmt step after its own patches:
 # "function|line for SOURCES.txt".
@@ -921,6 +925,232 @@ text = text.replace(loop_end, loop_end + hook)
 text = text.replace(func, helper + func)
 with open(path, 'w', encoding='utf-8') as f:
     f.write(text)
+print('applied ' + mark)
+PY
+}
+
+# Native macOS full screen for the game (beta, 12/20 ask "macOS 네이티브 전체화면 지원 (초록 버튼, 스페이스)").
+# winemac.drv gives a window the green full-screen button and Window > Enter Full Screen only when
+# it is resizable (WS_THICKFRAME or a maximize box). The game's window is neither: windowed it has a
+# title bar with a greyed green button, full screen it is a borderless window over the screen, so
+# it could never go into a Space of its own. With this edit, in the game's process
+# (SilverPalaceClient*, WINE_SILVER_NATIVE_FULLSCREEN=1 for every process, 0 off), a top-level
+# window with a title bar, or a borderless one that covers a screen, can go full screen: green
+# button, Window > Enter Full Screen and Ctrl+Cmd+F (Wine's own shortcut is Ctrl+Opt+Cmd+F, kept in
+# other processes). While it is in the Space the Cocoa window is titled and resizable, which is
+# what AppKit needs to take it in and bring it back (SDL does the same); Windows still gets its own
+# style, and the sizes sent to Windows are worked out with that style. Leaving the Space puts the
+# window's own style back. The hot corners edge inset (silver_fullscreen_corners) also counts a
+# window in a Space as full screen. What the game makes of the new size is its business: windowed,
+# it gets the Space's size like a resized window; on a Mac with a notch the Space is the part below it.
+silver_native_fullscreen() { # <dlls/winemac.drv>
+  python3 -I - "$1" <<'PY'
+import sys
+mark = 'silver-native-fullscreen v1'
+win_path = sys.argv[1] + '/cocoa_window.m'
+app_path = sys.argv[1] + '/cocoa_app.m'
+with open(win_path, encoding='utf-8') as f:
+    win = f.read()
+with open(app_path, encoding='utf-8') as f:
+    app = f.read()
+if mark in win and mark in app:
+    print('already ' + mark)
+    sys.exit(0)
+if 'silver-native-fullscreen' in win or 'silver-native-fullscreen' in app or 'silverSpace' in win:
+    sys.exit('ERROR: dlls/winemac.drv has another silver-native-fullscreen: run fetch for a new tree')
+
+def once(text, old, new, what):
+    if text.count(old) != 1:
+        sys.exit('ERROR: dlls/winemac.drv: ' + what + ' is not as this edit expects it')
+    return text.replace(old, new)
+
+tag = '  /* ' + mark + ' */'
+
+# --- cocoa_window.m ---
+impl = '@implementation WineWindow\n'
+head = '''/* Silver Palace (runtime/build-wine.sh), ''' + mark + '''.
+ * Lets the game's window go into a full-screen Space even though Windows calls it fixed-size:
+ * a titled window or a borderless one over a screen gets NSWindowCollectionBehaviorFullScreenPrimary,
+ * and while it is in the Space the Cocoa window is titled and resizable (silverSpace), with the
+ * style Wine wants kept in silverWineStyle until it comes back out.
+ * WINE_SILVER_NATIVE_FULLSCREEN=0 off, =1 every process; else the game's process only. */
+BOOL silver_native_fullscreen_process(void)
+{
+    static int wanted = -1;
+
+    if (wanted < 0)
+    {
+        const char* env = getenv("WINE_SILVER_NATIVE_FULLSCREEN");
+
+        if (env && !strcmp(env, "0"))
+            wanted = 0;
+        else if (env && !strcmp(env, "1"))
+            wanted = 1;
+        else
+        {
+            NSString* bundle = [[[NSBundle mainBundle] bundlePath] lastPathComponent];
+            NSString* name = [[NSProcessInfo processInfo] processName];
+            NSString* exe = @"SilverPalaceClient";
+
+            wanted = (bundle && [bundle rangeOfString:exe options:NSCaseInsensitiveSearch].location != NSNotFound) ||
+                     (name && [name rangeOfString:exe options:NSCaseInsensitiveSearch].location != NSNotFound);
+        }
+    }
+    return wanted;
+}
+
+@interface WineWindow ()
+{
+    BOOL silverSpace;               /* ''' + mark + ''': in a Space with the style below put aside */
+    NSUInteger silverWineStyle;
+}
+@end
+
+
+'''
+win = once(win, impl, head + impl, '@implementation WineWindow')
+
+old = '''    - (BOOL) preventResizing
+    {
+'''
+new = '''    /* ''' + mark + ''': may this window go full screen though Windows does not let it resize? */
+    - (BOOL) silverFullscreenWanted:(NSUInteger)style
+    {
+        if (silverSpace) return YES;
+        if (!silver_native_fullscreen_process() || (style & NSWindowStyleMaskUtilityWindow)) return NO;
+        return (style & NSWindowStyleMaskTitled) || fullscreen;
+    }
+
+    /* ''' + mark + ''': AppKit takes a window into a Space and back only if it is titled and
+     * resizable. Called as the window starts to go in; silverSpaceEnd puts Wine's style back. */
+    - (void) silverSpaceBegin
+    {
+        const NSUInteger need = NSWindowStyleMaskTitled | NSWindowStyleMaskResizable;
+        NSUInteger style = [self styleMask];
+
+        if (silverSpace || (style & need) == need || !silver_native_fullscreen_process()) return;
+        silverWineStyle = style & ~NSWindowStyleMaskFullScreen;
+        silverSpace = YES;
+        [self setStyleMask:style | need];
+        if ([[self contentView] acceptsFirstResponder])
+            [self makeFirstResponder:[self contentView]];
+        [self adjustFeaturesForState];
+    }
+
+    - (void) silverSpaceEnd
+    {
+        NSString* title;
+
+        if (!silverSpace) return;
+        silverSpace = NO;
+        title = [[[self title] copy] autorelease];
+        [self setStyleMask:silverWineStyle & ~NSWindowStyleMaskFullScreen];
+        if ([[self contentView] acceptsFirstResponder])
+            [self makeFirstResponder:[self contentView]];
+        if ([[self title] length] == 0 && [title length] > 0)
+            [self setTitle:title];
+        [self adjustFullScreenBehavior:[self collectionBehavior]];
+        [self adjustFeaturesForState];
+    }
+
+    - (BOOL) preventResizing
+    {
+'''
+win = once(win, old, new, 'preventResizing')
+
+old = '''        return ([self styleMask] & NSWindowStyleMaskResizable) && (disabled || !resizable || preventForClipping);
+'''
+new = '''        if (silverSpace) return NO;''' + tag + '''
+''' + old
+win = once(win, old, new, 'preventResizing')
+
+old = '''        if (style & NSWindowStyleMaskResizable)
+            [[self standardWindowButton:NSWindowZoomButton] setEnabled:!self.disabled];
+'''
+new = old + '''        else if (([self collectionBehavior] & NSWindowCollectionBehaviorFullScreenPrimary) &&
+                 silver_native_fullscreen_process())''' + tag + '''
+            [[self standardWindowButton:NSWindowZoomButton] setEnabled:!self.disabled];
+'''
+win = once(win, old, new, 'adjustFeaturesForState')
+
+old = '''            style & NSWindowStyleMaskResizable && !(style & NSWindowStyleMaskUtilityWindow) && !maximized &&'''
+new = '''            (style & NSWindowStyleMaskResizable || [self silverFullscreenWanted:style]) &&''' + tag + '''
+            !(style & NSWindowStyleMaskUtilityWindow) && !maximized &&'''
+win = once(win, old, new, 'adjustFullScreenBehavior')
+
+old = '''        NSUInteger newStyle = style_mask_for_features(wf) | (currentStyle & ~usedStyles);
+'''
+new = old + '''
+        if (silverSpace)''' + tag + '''
+        {
+            silverWineStyle = newStyle & ~NSWindowStyleMaskFullScreen;
+            newStyle |= NSWindowStyleMaskTitled | NSWindowStyleMaskResizable;
+        }
+'''
+win = once(win, old, new, 'setWindowFeatures')
+
+old = '''            fullscreen = nowFullscreen;
+'''
+new = old + '''            if (silver_native_fullscreen_process())''' + tag + '''
+                [self adjustFullScreenBehavior:[self collectionBehavior]];
+'''
+win = once(win, old, new, 'updateFullscreen')
+
+old = '''        macdrv_event* event;
+        NSUInteger style = self.styleMask;
+'''
+new = '''        macdrv_event* event;
+        NSUInteger style = silverSpace ? silverWineStyle : self.styleMask;''' + tag + '''
+'''
+win = once(win, old, new, 'postWindowFrameChanged')
+
+old = '''        enteringFullScreen = TRUE;
+        nonFullscreenFrame = self.wine_fractionalFrame;
+'''
+win = once(win, old, old + '        [self silverSpaceBegin];' + tag + '\n', 'windowWillEnterFullScreen')
+
+old = '''    - (void) windowDidExitFullScreen:(NSNotification*)notification
+    {
+        exitingFullScreen = FALSE;
+'''
+win = once(win, old, old + '        [self silverSpaceEnd];' + tag + '\n', 'windowDidExitFullScreen')
+
+old = '''        enteringFullScreen = FALSE;
+        enteredFullScreenTime = 0;
+'''
+win = once(win, old, old + '        [self silverSpaceEnd];' + tag + '\n', 'windowDidFailToEnterFullScreen')
+
+# --- cocoa_app.m ---
+impl = '@implementation WineApplicationController\n'
+app = once(app, impl, 'BOOL silver_native_fullscreen_process(void);' + tag + '\n\n' + impl,
+           '@implementation WineApplicationController')
+
+old = '''            [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand |
+                                               NSEventModifierFlagOption |
+                                               NSEventModifierFlagControl];
+'''
+new = '''            [item setKeyEquivalentModifierMask:silver_native_fullscreen_process() ?''' + tag + '''
+                                               NSEventModifierFlagCommand | NSEventModifierFlagControl :
+                                               NSEventModifierFlagCommand |
+                                               NSEventModifierFlagOption |
+                                               NSEventModifierFlagControl];
+'''
+app = once(app, old, new, 'the Window menu')
+
+# silver_fullscreen_corners (if this tree has it): a window in a Space is full screen too.
+old = '''    if (!front || !front.fullscreen) return FALSE;
+'''
+new = '''    if (!front || !(front.fullscreen || ([front styleMask] & NSWindowStyleMaskFullScreen))) return FALSE;''' + tag + '''
+'''
+if app.count(old) == 1:
+    app = app.replace(old, new)
+else:
+    print('note: no silver-fullscreen-corners in this tree, edge inset part skipped')
+
+with open(win_path, 'w', encoding='utf-8') as f:
+    f.write(win)
+with open(app_path, 'w', encoding='utf-8') as f:
+    f.write(app)
 print('applied ' + mark)
 PY
 }
