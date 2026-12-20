@@ -69,7 +69,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a4}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a5}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters)
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -248,6 +248,8 @@ ARM64_FIXUPS="
 arm64_thunk_guard|ntoskrnl: ace-core/0014's x86_64 assembly thunk of PsGetContextThread is for x86_64 only; ARM64EC uses the C function (clang defines __x86_64__ for ARM64EC too)
 arm64_tzpoll_peb|ntdll: silver_tzpoll reads the process parameters from ntdll's peb, not NtCurrentTeb(), which is still NULL when the first process starts wineboot (Wine crashed at start)
 arm64_tpshell|kernel32: the tpshell int3 stub is x86_64 code in a source of its own (tpshell_x64.c, #pragma makedep arm64ec_x64), so x86_64 code that runs it under FEX gets int3
+arm64_ascii_keymap|winemac.drv: while the Mac's keyboard layout has no Latin letters (Korean, Japanese kana, Zhuyin, Cangjie, Russian, Thai, Greek, Arabic, Hebrew, ...) the key map comes from the user's ASCII layout, so W is W for a game; AZERTY, QWERTZ and Dvorak stay as they are (WINE_MAC_NATIVE_KEYMAP=1 turns it off)
+arm64_layout_switch|winemac.drv: a Windows program cannot change the Mac's input source; its request for another keyboard layout is refused and its layout stays the Mac's (the x86_64 base patch grants the layout, but here imm32 gives the keys to the input method by that layout). WINE_MAC_ALLOW_LAYOUT_SWITCH=1 turns it off
 "
 
 # With SILVER_EXPORT=<dir>, each step of the patch command is also written as a patch file: the tree
@@ -312,6 +314,78 @@ C
   rm -f "$d/Makefile.in.bak"
   grep -q '^	tpshell_x64.c \\$' "$d/Makefile.in" || die "kernel32/Makefile.in: tpshell_x64.c not added"
   echo "applied arm64 fixup: tpshell int3 stub as x86_64 code (kernel32/tpshell_x64.c)"
+}
+
+# The next two are ascii-keymap and no-layout-switch of the base patches build-wine.sh takes from
+# azur-promilia-launcher (runtime/patches/apply.py), which go into the x86_64 Wine only.
+#
+# winemac answers MapVirtualKey(vk, MAPVK_VK_TO_CHAR) from the Mac's current layout. 2-Set Hangul has
+# U+3148 on the W key, so a game that names its letter keys by that character would have no W: the
+# likely reason WASD did nothing on a4 (2026-12-20).
+arm64_ascii_keymap() {
+  python3 -I - "$SRC/dlls/winemac.drv/cocoa_app.m" <<'PY' || die "cocoa_app.m is not as arm64_ascii_keymap expects"
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+anchor = '@implementation WineApplicationController\n'
+old = 'inputSourceLayout = TISCopyCurrentKeyboardLayoutInputSource();'
+if s.count(anchor) != 1 or s.count(old) != 2 or 'silver_copy_keymap_layout' in s:
+    sys.exit(1)
+s = s.replace(old, 'inputSourceLayout = silver_copy_keymap_layout();')
+s = s.replace(anchor, '''/* Silver Palace arm64 (runtime/build-wine-arm64.sh in silver-wine): the layout for the key map. A layout
+ * that cannot type ASCII (2-Set Hangul) gives way to the user's ASCII one, or games that look their keys
+ * up by character find none. Text typed through an input method does not come from here. */
+static TISInputSourceRef silver_copy_keymap_layout(void)
+{
+    TISInputSourceRef layout = TISCopyCurrentKeyboardLayoutInputSource();
+    if (layout && !getenv("WINE_MAC_NATIVE_KEYMAP"))
+    {
+        CFBooleanRef ascii = TISGetInputSourceProperty(layout, kTISPropertyInputSourceIsASCIICapable);
+        CFStringRef name = TISGetInputSourceProperty(layout, kTISPropertyInputSourceID);
+        BOOL hangul = name && (CFStringFind(name, CFSTR("Hangul"), kCFCompareCaseInsensitive).location != kCFNotFound ||
+                               CFStringFind(name, CFSTR("Korean"), kCFCompareCaseInsensitive).location != kCFNotFound);
+        if (!ascii || !CFBooleanGetValue(ascii) || hangul)
+        {
+            TISInputSourceRef fallback = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+            if (fallback)
+            {
+                CFRelease(layout);
+                layout = fallback;
+            }
+        }
+    }
+    return layout;
+}
+
+
+''' + anchor)
+open(p, 'w', encoding='utf-8').write(s)
+PY
+  echo "applied arm64 fixup: key map from the ASCII layout"
+}
+
+# Unlike the base patch, which lets the program have its layout and leaves only the Mac's input source
+# alone, this refuses: this Wine's imm32 decides from the thread's layout whether the input method gets
+# the keys (ImeProcessKey), so a thread on a Korean layout while the Mac is on ABC would lose its letters.
+arm64_layout_switch() {
+  python3 -I - "$SRC/dlls/winemac.drv/keyboard.c" <<'PY' || die "keyboard.c is not as arm64_layout_switch expects"
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+inc = '#include "config.h"\n#include "macdrv.h"\n'
+old = '            if (macdrv_select_input_source(layout->input_source))\n'
+if s.count(inc) != 1 or s.count(old) != 1:
+    sys.exit(1)
+s = s.replace(inc, '#include "config.h"\n\n#include <stdlib.h>\n\n#include "macdrv.h"\n')
+s = s.replace(old, '''            /* Silver Palace arm64 (runtime/build-wine-arm64.sh in silver-wine): the user picks the Mac's input
+             * source, a program does not; the thread's layout keeps following the Mac. */
+            if (!getenv("WINE_MAC_ALLOW_LAYOUT_SWITCH"))
+                TRACE("keeping the Mac's input source, %p refused\\n", hkl);
+            else if (macdrv_select_input_source(layout->input_source))
+''')
+open(p, 'w', encoding='utf-8').write(s)
+PY
+  echo "applied arm64 fixup: programs do not switch the Mac's input source"
 }
 
 cmd_patch() {

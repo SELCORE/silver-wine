@@ -1,0 +1,58 @@
+arm64-ascii-keymap
+winemac.drv: while the Mac's keyboard layout has no Latin letters (Korean, Japanese kana, Zhuyin, Cangjie, Russian, Thai, Greek, Arabic, Hebrew, ...) the key map comes from the user's ASCII layout, so W is W for a game; AZERTY, QWERTZ and Dvorak stay as they are (WINE_MAC_NATIVE_KEYMAP=1 turns it off)
+---
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 8c89452..b7ae983 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -125,6 +125,32 @@ - (void) applicationDidBecomeActive:(NSNotification *)notification;
+ @end
+ 
+ 
++/* Silver Palace arm64 (runtime/build-wine-arm64.sh in silver-wine): the layout for the key map. A layout
++ * that cannot type ASCII (2-Set Hangul) gives way to the user's ASCII one, or games that look their keys
++ * up by character find none. Text typed through an input method does not come from here. */
++static TISInputSourceRef silver_copy_keymap_layout(void)
++{
++    TISInputSourceRef layout = TISCopyCurrentKeyboardLayoutInputSource();
++    if (layout && !getenv("WINE_MAC_NATIVE_KEYMAP"))
++    {
++        CFBooleanRef ascii = TISGetInputSourceProperty(layout, kTISPropertyInputSourceIsASCIICapable);
++        CFStringRef name = TISGetInputSourceProperty(layout, kTISPropertyInputSourceID);
++        BOOL hangul = name && (CFStringFind(name, CFSTR("Hangul"), kCFCompareCaseInsensitive).location != kCFNotFound ||
++                               CFStringFind(name, CFSTR("Korean"), kCFCompareCaseInsensitive).location != kCFNotFound);
++        if (!ascii || !CFBooleanGetValue(ascii) || hangul)
++        {
++            TISInputSourceRef fallback = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
++            if (fallback)
++            {
++                CFRelease(layout);
++                layout = fallback;
++            }
++        }
++    }
++    return layout;
++}
++
++
+ @implementation WineApplicationController
+ 
+     @synthesize keyboardType, lastFlagsChanged;
+@@ -444,7 +470,7 @@ - (void) keyboardSelectionDidChange:(BOOL)force
+         }
+ 
+         inputSource = TISCopyCurrentKeyboardInputSource();
+-        inputSourceLayout = TISCopyCurrentKeyboardLayoutInputSource();
++        inputSourceLayout = silver_copy_keymap_layout();
+         if (!force && EqualInputSource(inputSource, lastKeyboardInputSource) &&
+             EqualInputSource(inputSourceLayout, lastKeyboardLayoutInputSource))
+         {
+@@ -2868,7 +2894,7 @@ void macdrv_get_input_source_info(CFDataRef* uchr, CGEventSourceKeyboardType* ke
+     OnMainThread(^{
+         TISInputSourceRef inputSourceLayout;
+ 
+-        inputSourceLayout = TISCopyCurrentKeyboardLayoutInputSource();
++        inputSourceLayout = silver_copy_keymap_layout();
+         if (inputSourceLayout)
+         {
+             CFDataRef data = TISGetInputSourceProperty(inputSourceLayout,
