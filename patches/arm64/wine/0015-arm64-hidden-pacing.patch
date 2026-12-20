@@ -1,0 +1,155 @@
+arm64-hidden-pacing
+winemac.drv: a hidden, minimized, covered or off-Space window gets at most 60 Metal drawables a second instead of as many as the game can draw (WINE_SILVER_HIDDEN_FPS, 0 turns it off); silver_hidden_pacing of build-wine.sh for this Wine, which has no display link to ask, so macOS's occlusion state is used
+---
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index 75f6e5a..f46a36f 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -94,6 +94,8 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+     CAShapeLayer* contentViewMaskLayer;
+     CGRect contentViewMaskRect;
+     BOOL shapePending;
++
++    BOOL silverHidden;  /* silver-hidden-pacing v1 (arm64): macOS says no part of the window can be seen */
+ }
+ 
+ @property (retain, readonly, nonatomic) WineEventQueue* queue;
+@@ -132,6 +134,8 @@ - (void) updateForCursorClipping;
+ 
+     - (void) setRetinaMode:(BOOL)mode;
+ 
++    - (BOOL) silverPresentHidden;  /* silver-hidden-pacing v1 (arm64) */
++
+     - (void) setImeCompositionRect:(CGRect)rect fallback:(BOOL)fallback;
+     - (BOOL) getImeCompositionRect:(CGRect*)rect;
+ 
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 38bbb99..a67da18 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -26,6 +26,12 @@
+ #import <Metal/Metal.h>
+ #import <QuartzCore/QuartzCore.h>
+ #include <dlfcn.h>
++#include <errno.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <sys/event.h>
++#include <time.h>
++#include <unistd.h>
+ 
+ #import "cocoa_window.h"
+ 
+@@ -1052,7 +1058,82 @@ @interface WineMetalLayer : CAMetalLayer
+ @end
+ 
+ 
++/* Silver Palace (runtime/build-wine-arm64.sh in silver-wine), silver-hidden-pacing v1 (arm64):
++ * a shown window gets drawables at the display's refresh rate, a hidden, minimized, covered or
++ * off-Space one at once, and a game then draws as fast as it can for nobody. For such a window
++ * nextDrawable waits until 1/WINE_SILVER_HIDDEN_FPS s (default 60; 0, or anything but 1 to 1000,
++ * turns it off) have passed since its previous frame. */
++static uint64_t silver_hidden_interval(void)
++{
++    static uint64_t cached = UINT64_MAX;
++    uint64_t interval = __atomic_load_n(&cached, __ATOMIC_RELAXED);
++
++    if (interval == UINT64_MAX)
++    {
++        const char *s = getenv("WINE_SILVER_HIDDEN_FPS");
++        long fps = s && *s ? strtol(s, NULL, 10) : 60;
++
++        interval = fps > 0 && fps <= 1000 ? 1000000000ull / fps : 0;
++        __atomic_store_n(&cached, interval, __ATOMIC_RELAXED);
++    }
++    return interval;
++}
++
++/* macOS delays the ordinary timed waits of an app none of whose windows can be seen by tens of
++ * milliseconds; a kevent timer marked critical is not delayed. A signal can end the wait early:
++ * the caller reads the clock again. */
++static void silver_wait(uint64_t ns)
++{
++    struct kevent64_s ev;
++    struct timespec ts;
++    int kq = kqueue(), n, err;
++
++    if (kq >= 0)
++    {
++        EV_SET64(&ev, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_CRITICAL | NOTE_NSECONDS, (int64_t)ns, 0, 0, 0);
++        n = kevent64(kq, &ev, 1, &ev, 1, 0, NULL);
++        err = errno;
++        close(kq);
++        if ((n == 1 && !(ev.flags & EV_ERROR)) || (n < 0 && err == EINTR)) return;
++    }
++    ts.tv_sec = ns / 1000000000;
++    ts.tv_nsec = ns % 1000000000;
++    nanosleep(&ts, NULL);
++}
++
++static void silver_pace_hidden(CAMetalLayer *layer, uint64_t *last)
++{
++    uint64_t interval = silver_hidden_interval(), prev, now, due;
++    id delegate;
++    NSWindow *window;
++
++    if (!interval) return;
++    prev = __atomic_load_n(last, __ATOMIC_RELAXED);
++    now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    due = prev + interval;
++    if (prev && now < due)
++    {
++        delegate = layer.delegate;
++        window = [delegate isKindOfClass:[NSView class]] ? [(NSView *)delegate window] : nil;
++        if ([window isKindOfClass:[WineWindow class]] && [(WineWindow *)window silverPresentHidden])
++        {
++            while (now < due)
++            {
++                silver_wait(due - now);
++                now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++            }
++            /* a frame that waited counts from when it was due, so overshoot does not lower the rate */
++            if (now - due < interval) now = due;
++        }
++    }
++    __atomic_store_n(last, now, __ATOMIC_RELAXED);
++}
++
++
+ @implementation WineMetalLayer
++{
++    uint64_t silverLastNext;  /* when the previous frame went on, for silver_pace_hidden */
++}
+ 
+     /* Extend [CAMetalLayer nextDrawable] so that a Metal layer outside Wine
+      * (DXMT) that draws into a client surface created through
+@@ -1063,6 +1144,8 @@ @implementation WineMetalLayer
+      */
+     - (id<CAMetalDrawable>) nextDrawable
+     {
++        silver_pace_hidden(self, &silverLastNext);
++
+         if ([self.delegate isKindOfClass:[WineMetalView class]])
+         {
+             NSView* view = (NSView*)self.delegate;
+@@ -3198,6 +3281,20 @@ the key status from (see windowDidResignKey:). */
+         [controller windowGotFocus:self];
+     }
+ 
++    /* silver-hidden-pacing v1 (arm64): main thread; read by WineMetalLayer on the thread that presents. */
++    - (void)windowDidChangeOcclusionState:(NSNotification *)notification
++    {
++        BOOL hidden = !([self occlusionState] & NSWindowOcclusionStateVisible);
++
++        TRACE("win %p/%p hidden %d\n", self.hwnd, self, hidden);
++        __atomic_store_n(&silverHidden, hidden, __ATOMIC_RELAXED);
++    }
++
++    - (BOOL) silverPresentHidden
++    {
++        return __atomic_load_n(&silverHidden, __ATOMIC_RELAXED);
++    }
++
+     - (void)windowDidDeminiaturize:(NSNotification *)notification
+     {
+         WineApplicationController* controller = [WineApplicationController sharedController];

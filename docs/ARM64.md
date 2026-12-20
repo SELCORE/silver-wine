@@ -101,7 +101,7 @@ a6-beta2 (2026-12-21): a5 + `silver_dxmt_encoder_hold` + fixes from other projec
 | athei/wine | beaabdf | LGPL 2.1+ | Sorting\Ids key is opened once at startup |
 | Endfield_FineWine | patches/dxmt 0010 at 1731f43 | GPL 3 | tessellation workload counter is cleared once per group. changes dxmt's shader cache key, so dx11 shaders are made again once |
 
-wine and Endfield ones are files in `patches/arm64/upstream`, the rest is `DXMT_REF`, `MESA_REV`, `FEX_REF`. looked at and left out: athei/wine 2167532 (changes the server protocol, every module would have to be swapped), 1c1b9bd (needs a newer compatdb), Endfield dxmt 0011, 0012, 0020 (don't apply), 0013 (workaround for another game).
+wine and Endfield ones are files in `patches/arm64/upstream`, the rest is `DXMT_REF`, `MESA_REV`, `FEX_REF`. looked at and left out: athei/wine 2167532 (changes the server protocol, every module would have to be swapped), 1c1b9bd (needs a newer compatdb), Endfield dxmt 0011, 0012 (don't apply), 0013 (workaround for another game), 0020 (white screen when a swap chain is made again on the same window. not possible here: mach9 gives every dxmt swap chain a view of its own).
 
 checked without the game (m5 pro, macos 27, throwaway prefixes, a5 next to it):
 
@@ -111,9 +111,18 @@ checked without the game (m5 pro, macos 27, throwaway prefixes, a5 next to it):
 - 300 processes that exit while their threads are busy: all clean, but on a5 too, so this doesn't prove the exit fix does something. the dxmt and gpu timeout fixes had no test that shows the bug either
 - not tried: the force quit fix on arm64, any real play
 
+a6-beta3 (source only, not built yet): a6-beta2 +
+
+- `arm64_hidden_pacing` - same as `silver_hidden_pacing`, a window nobody can see draws at most 60 fps. written again for this winemac, it asks macos for the window's occlusion state. a window macos never said anything about isn't slowed down. `WINE_SILVER_HIDDEN_FPS`, 0 = off
+- `silver_audio_cushion` - the x86_64 edit, now also knows this wine's second output path (one buffer per channel)
+- Endfield_FineWine patches/runtime 0033 at 1731f43 (GPL 3) - switching back to the game re-reads the displays only when they changed. `FINEWINE_DISPLAY_RESYNC=always` = old way
+- Endfield_FineWine patches/runtime 0075 at 1731f43 (GPL 3) - `InternetGetConnectedState` keeps its answer for a second. no idea if this game calls it
+
+0159 of the same set (msync, skip wakes nobody waits for) doesn't apply and would need a port.
+
 ## todo
 
-- port `silver_hidden_pacing`, `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_audio_cushion`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
+- port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
 - port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata, vram, encoder_hold edits)
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
 

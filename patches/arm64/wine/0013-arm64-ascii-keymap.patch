@@ -2,7 +2,7 @@ arm64-ascii-keymap
 winemac.drv: while the Mac's keyboard layout has no Latin letters (Korean, Japanese kana, Zhuyin, Cangjie, Russian, Thai, Greek, Arabic, Hebrew, ...) the key map comes from the user's ASCII layout, so W is W for a game; AZERTY, QWERTZ and Dvorak stay as they are (WINE_MAC_NATIVE_KEYMAP=1 turns it off)
 ---
 diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
-index 8c89452..b7ae983 100644
+index 67ef863..13b147c 100644
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
 @@ -125,6 +125,32 @@ - (void) applicationDidBecomeActive:(NSNotification *)notification;
@@ -47,7 +47,7 @@ index 8c89452..b7ae983 100644
          if (!force && EqualInputSource(inputSource, lastKeyboardInputSource) &&
              EqualInputSource(inputSourceLayout, lastKeyboardLayoutInputSource))
          {
-@@ -2868,7 +2894,7 @@ void macdrv_get_input_source_info(CFDataRef* uchr, CGEventSourceKeyboardType* ke
+@@ -2913,7 +2939,7 @@ void macdrv_get_input_source_info(CFDataRef* uchr, CGEventSourceKeyboardType* ke
      OnMainThread(^{
          TISInputSourceRef inputSourceLayout;
  
