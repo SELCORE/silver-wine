@@ -120,6 +120,7 @@ silver_yield dlls/ntdll/unix
 silver_pad_sdl dlls/winebus.sys
 silver_pad_deadzone dlls/winebus.sys
 silver_volume_root dlls/kernelbase/volume.c
+silver_audio_cushion dlls/winecoreaudio.drv
 "
 # build-wine.sh's DXMT edits that fit DXMT_REF (silver_dxmt_timestamp does not).
 ARM64_DXMT_EDITS="

@@ -1940,12 +1940,38 @@ once('zero_bits',
      '            drops, drop_max * 1000.0 / rate, jumps);\n'
      '}\n')
 
+# Mach9's Wine (arm64) plays some streams through a mixer unit, which takes one float buffer per channel
+# instead of one interleaved buffer: there the fade finds its samples through silver_out.
+mach9 = 'static void ca_silence_buffer(' in s
+if mach9:
+    once('declick per channel',
+         '/* In the render callback, after "got" of "n" frames came from the buffer and the rest is zeros:\n'
+         ' * fade in what follows a gap, ramp from the last sample down to 0 where a gap starts. */\n'
+         'static void silver_declick(struct coreaudio_stream *stream, float *buf, UINT32 got, UINT32 n)\n',
+         'static float *silver_out(const struct coreaudio_stream *stream, AudioBufferList *data, UINT32 i, UINT32 c)\n'
+         '{\n'
+         '    if (stream->mixer_unit) return (float *)data->mBuffers[c].mData + i;\n'
+         '    return (float *)data->mBuffers[0].mData + i * stream->fmt->nChannels + c;\n'
+         '}\n'
+         '\n'
+         '/* In the render callback, after "got" of "n" frames came from the buffer and the rest is zeros:\n'
+         ' * fade in what follows a gap, ramp from the last sample down to 0 where a gap starts. */\n'
+         'static void silver_declick(struct coreaudio_stream *stream, AudioBufferList *data, UINT32 got, UINT32 n)\n')
+    once('declick fade in', 'buf[i * ch + c] *= ', '*silver_out(stream, data, i, c) *= ')
+    once('declick last sample',
+         '    if (got) memcpy(stream->silver_last, buf + (got - 1) * ch, ch * sizeof(float));\n',
+         '    if (got) for (c = 0; c < ch; c++) stream->silver_last[c] = *silver_out(stream, data, got - 1, c);\n')
+    once('declick fade out', 'buf[(got + i) * ch + c] = ', '*silver_out(stream, data, got + i, c) = ')
+cb_vars = 'chunk_bytes, ' + ('chunk_frames, ' if mach9 else '') + 'lcl_offs_bytes;'
+cb_fill = ('        ca_silence_buffer(data, stream, to_copy_frames, nframes - to_copy_frames);\n\n' if mach9 else
+           '        silence_buffer(stream, ((BYTE *)data->mBuffers[0].mData) + to_copy_bytes, nframes - to_copy_frames);\n\n')
+
 once('render callback lock',
      '    struct coreaudio_stream *stream = user;\n'
-     '    UINT32 to_copy_bytes, to_copy_frames, chunk_bytes, lcl_offs_bytes;\n\n'
+     '    UINT32 to_copy_bytes, to_copy_frames, ' + cb_vars + '\n\n'
      '    os_unfair_lock_lock(&stream->lock);\n',
      '    struct coreaudio_stream *stream = user;\n'
-     '    UINT32 to_copy_bytes, to_copy_frames, chunk_bytes, lcl_offs_bytes;\n'
+     '    UINT32 to_copy_bytes, to_copy_frames, ' + cb_vars + '\n'
      '    UINT64 silver_t0 = mach_absolute_time();  /* ' + mark + ': how long the lock takes */\n\n'
      '    os_unfair_lock_lock(&stream->lock);\n'
      '    silver_t0 = mach_absolute_time() - silver_t0;\n'
@@ -1960,11 +1986,11 @@ once('render callback lock',
      '    }\n')
 
 once('render callback end',
-     '        silence_buffer(stream, ((BYTE *)data->mBuffers[0].mData) + to_copy_bytes, nframes - to_copy_frames);\n\n'
+     cb_fill +
      '    os_unfair_lock_unlock(&stream->lock);\n',
-     '        silence_buffer(stream, ((BYTE *)data->mBuffers[0].mData) + to_copy_bytes, nframes - to_copy_frames);\n\n'
+     cb_fill +
      '    if(stream->playing && stream->silver_float)  /* ' + mark + ' */\n'
-     '        silver_declick(stream, data->mBuffers[0].mData, to_copy_frames, nframes);\n\n'
+     '        silver_declick(stream, ' + ('data' if mach9 else 'data->mBuffers[0].mData') + ', to_copy_frames, nframes);\n\n'
      '    os_unfair_lock_unlock(&stream->lock);\n')
 
 once('render callback fill',
