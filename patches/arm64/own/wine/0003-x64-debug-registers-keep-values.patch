@@ -4,7 +4,7 @@ only the values. hardware breakpoints still don't fire in x86_64 code (fex has t
 diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
-@@ -784,9 +784,63 @@ NTSTATUS SYSCALL_API NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_
+@@ -784,9 +784,71 @@ NTSTATUS SYSCALL_API NtFreeVirtualMemory( HANDLE proce
      return status;
  }
  
@@ -31,6 +31,14 @@ diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
 +
 +    if (handle == GetCurrentThread()) return debug_regs_of_area( get_arm64ec_cpu_area() );
 +    if (NtQueryInformationThread( handle, ThreadBasicInformation, &info, sizeof(info), NULL )) return NULL;
++    if (!info.TebBaseAddress)
++    {
++        /* a new thread that has not started yet, this waits for it */
++        ARM64_NT_CONTEXT ctx = { .ContextFlags = CONTEXT_ARM64_CONTROL };
++
++        syscall_NtGetContextThread( handle, &ctx );
++        if (NtQueryInformationThread( handle, ThreadBasicInformation, &info, sizeof(info), NULL )) return NULL;
++    }
 +    if (info.ClientId.UniqueProcess != NtCurrentTeb()->ClientId.UniqueProcess || !info.TebBaseAddress) return NULL;
 +    if (NtReadVirtualMemory( GetCurrentProcess(), &((TEB *)info.TebBaseAddress)->ChpeV2CpuAreaInfo,
 +                             &area, sizeof(area), NULL ) || !area) return NULL;
@@ -68,7 +76,7 @@ diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
      NTSTATUS status;
  
      if ((context->ContextFlags & CONTEXT_AMD64_XSTATE) == CONTEXT_AMD64_XSTATE)
-@@ -806,6 +860,7 @@ NTSTATUS SYSCALL_API NtGetContextThread( HANDLE handle, CONTEXT *context )
+@@ -806,6 +868,7 @@ NTSTATUS SYSCALL_API NtGetContextThread( HANDLE handle
      status = syscall_NtGetContextThread( handle, &arm_ctx );
      if (!status) context_arm_to_x64( (ARM64EC_NT_CONTEXT *)context, &arm_ctx,
                                       ctx_flags_arm_to_x64( arm_ctx.ContextFlags ) | (context->ContextFlags & CONTEXT_AMD64_XSTATE));
@@ -76,7 +84,7 @@ diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
      return status;
  }
  
-@@ -994,6 +1049,8 @@ NTSTATUS SYSCALL_API NtSetContextThread( HANDLE handle, const CONTEXT *context )
+@@ -994,6 +1057,8 @@ NTSTATUS SYSCALL_API NtSetContextThread( HANDLE handle
      NTSTATUS status;
  
      if ((status = context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context ))) return status;
@@ -85,7 +93,7 @@ diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
      return syscall_NtSetContextThread( handle, &arm_ctx );
  }
  
-@@ -1494,8 +1551,17 @@ static void dispatch_syscall( ARM64_NT_CONTEXT *context )
+@@ -1494,8 +1559,17 @@ static void * __attribute__((used)) prepare_exception_
  
  static void * __attribute__((used)) prepare_exception_arm64ec( EXCEPTION_RECORD *rec, struct xcontext *context, ARM64_NT_CONTEXT *arm_ctx )
  {
