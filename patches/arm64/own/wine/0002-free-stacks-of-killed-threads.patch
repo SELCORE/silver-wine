@@ -1,0 +1,153 @@
+ntdll: the stack of a thread ended with TerminateThread is freed when the program makes its next thread, as windows frees it
+only the program's own stack. the teb stays (the loader still has it in a list), so does everything of a thread that uses fibers
+---
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1292,6 +1292,25 @@ NTSTATUS init_thread_stack( TEB *teb, ULONG_PTR limit, SIZE_T reserve_size, SIZE
+ }
+ 
+ 
++static struct thread_data *dead_threads;  /* killed threads whose stack is still allocated */
++
++/***********************************************************************
++ *           free_dead_thread_stacks
++ *
++ * A killed thread can't free its stack itself, it may have been stopped inside malloc.
++ */
++static void free_dead_thread_stacks(void)
++{
++    struct thread_data *next, *data = InterlockedExchangePointer( (void **)&dead_threads, NULL );
++
++    for ( ; data; data = next)
++    {
++        next = data->next_dead;
++        virtual_free_dead_thread_stack( data );
++    }
++}
++
++
+ /***********************************************************************
+  *           create_server_thread
+  */
+@@ -1493,6 +1512,7 @@ NTSTATUS WINAPI NtCreateThreadEx( HANDLE *handle, ACCESS_MASK access, OBJECT_ATT
+     }
+ 
+     if (!access) access = THREAD_ALL_ACCESS;
++    if (dead_threads) free_dead_thread_stacks();
+ 
+     if ((status = create_server_thread( handle, &data, access, attr, start, param, flags, FALSE )))
+         return status;
+@@ -1502,6 +1522,7 @@ NTSTATUS WINAPI NtCreateThreadEx( HANDLE *handle, ACCESS_MASK access, OBJECT_ATT
+ 
+     if ((status = init_thread_stack( teb, get_zero_bits_limit( zero_bits ), stack_reserve, stack_commit )))
+         goto done;
++    data->stack = get_wow_teb( teb ) ? ULongToPtr( get_wow_teb( teb )->DeallocationStack ) : teb->DeallocationStack;
+ 
+     teb->SkipThreadAttach = !!(flags & THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH);
+     teb->SkipLoaderInit = !!(flags & THREAD_CREATE_FLAGS_SKIP_LOADER_INIT);
+@@ -1551,6 +1572,27 @@ NTSTATUS WINAPI PsCreateSystemThread( HANDLE *handle, ACCESS_MASK access, OBJECT
+ }
+ 
+ 
++/***********************************************************************
++ *           exit_dead_thread
++ *
++ * The end of a killed thread. It runs on the signal or kernel stack and does not touch the
++ * program's stack any more. The thread data is never freed, so it can stay in the list.
++ */
++static DECLSPEC_NORETURN void exit_dead_thread( struct thread_data *data, int status )
++{
++    if (data->stack)
++    {
++        struct thread_data *next;
++        do
++        {
++            next = dead_threads;
++            data->next_dead = next;
++        } while (InterlockedCompareExchangePointer( (void **)&dead_threads, data, next ) != next);
++    }
++    pthread_exit_wrapper( status );
++}
++
++
+ /***********************************************************************
+  *           abort_thread
+  */
+@@ -1560,7 +1602,7 @@ void abort_thread( int status )
+ 
+     pthread_sigmask( SIG_BLOCK, &server_block_set, NULL );
+     /* counted when it was killed inside a unix call */
+-    if (data->aborted) pthread_exit_wrapper( status );
++    if (data->aborted) exit_dead_thread( data, status );
+     /* also for the last thread: other processes may share the objects */
+     msync_abort_thread( data );
+     if (!is_macos_main_thread() && InterlockedDecrement( &nb_threads ) <= 0) abort_process( status );
+@@ -1581,7 +1623,7 @@ void abort_thread( int status )
+         data->aborted = TRUE;
+         longjmp( data->abort_jmp, 1 );
+     }
+-    pthread_exit_wrapper( status );
++    exit_dead_thread( data, status );
+ }
+ 
+ 
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -132,6 +132,8 @@ struct thread_data
+     const struct msync_wait *msync_wait; /* wait the thread has registered with the msync server */
+     void        *abort_jmp;         /* setjmp buffer abort_thread() returns to instead of ending the thread */
+     BOOL         aborted;           /* the thread was killed and ends when its unix call returns */
++    void        *stack;             /* the stack the program's code got when the thread was created */
++    struct thread_data *next_dead;  /* next one in the list of killed threads */
+     char         debug_info[0x800]; /* debug_info structure */
+     char         signal_stack[];    /* signal stack */
+     /* char kernel_stack[] */
+@@ -351,6 +353,7 @@ extern void virtual_recheck_data_execution_prevention(void);
+ extern NTSTATUS virtual_alloc_teb( struct thread_data *data );
+ struct thread_data *virtual_alloc_thread_data(void);
+ extern void virtual_free_thread_data( struct thread_data *data );
++extern void virtual_free_dead_thread_stack( struct thread_data *data );
+ extern void virtual_abort_thread(void);
+ extern NTSTATUS virtual_clear_tls_index( ULONG index );
+ extern NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, ULONG_PTR limit_high,
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -4528,6 +4534,35 @@ void virtual_free_thread_data( struct thread_data *data )
+ }
+ 
+ 
++/***********************************************************************
++ *           virtual_free_dead_thread_stack
++ *
++ * Free the stack of a thread that was killed, as Windows does. The TEB stays, it is still in the
++ * loader's list of threads. With fibers the program may own the stack, so it is left alone then.
++ */
++void virtual_free_dead_thread_stack( struct thread_data *data )
++{
++    TEB *teb = data->teb;
++    WOW_TEB *wow_teb = get_wow_teb( teb );
++    void *ptr = data->stack;
++    SIZE_T size = 0;
++
++    data->stack = NULL;
++    if (process_exiting || !ptr) return;
++    if (wow_teb)
++    {
++        if (wow_teb->HasFiberData || ULongToPtr( wow_teb->DeallocationStack ) != ptr) return;
++        wow_teb->DeallocationStack = 0;
++    }
++    else
++    {
++        if (teb->HasFiberData || teb->DeallocationStack != ptr) return;
++        teb->DeallocationStack = NULL;
++    }
++    NtFreeVirtualMemory( GetCurrentProcess(), &ptr, &size, MEM_RELEASE );
++}
++
++
+ /* LDT support */
+ 
+ #if defined(__i386__) || defined(__x86_64__)
