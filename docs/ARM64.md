@@ -21,7 +21,7 @@ the game is an x86_64 windows exe so something always has to translate it. with 
 
 built on [mach9](https://github.com/athei/mach9) (zlib): wine 12.0-rc2 with macos arm64 patches, fex, dxmt, vkd3d-proton, msync, sdl. pinned to v0.8.0, wine fork tag `mach9-v0.8.0`, bundle by sha256.
 
-i can't ship my own loader. the wine loader needs the `com.apple.developer.cross-architecture-support` entitlement (4k pages, low reserved area, hardware TSO for fex) and macos only honours that through the signing team's provisioning profile. so the package is mach9's signed bundle with the modules my patches touch swapped in: `kernel32`, `kernelbase`, `ntdll`, `ntoskrnl.exe`, `winebus.sys`, `winemac.drv`, `wineserver`, since a3 also dxmt and since a4 the vulkan driver. built from the same wine commit with mach9's own build scripts. the loader takes them because library validation is off. `codesign --verify` on `wine.app` fails afterwards, that's expected, wine still runs.
+i can't ship my own loader. the wine loader needs the `com.apple.developer.cross-architecture-support` entitlement (4k pages, low reserved area, hardware TSO for fex) and macos only honours that through the signing team's provisioning profile. so the package is mach9's signed bundle with the modules my patches touch swapped in: `kernel32`, `kernelbase`, `ntdll`, `ntoskrnl.exe`, `winebus.sys`, `winemac.drv`, `wineserver`, since a3 also dxmt, since a4 the vulkan driver and since a6 fex. built from the same wine commit with mach9's own build scripts. the loader takes them because library validation is off. `codesign --verify` on `wine.app` fails afterwards, that's expected, wine still runs.
 
 ## building
 
@@ -33,13 +33,14 @@ apple silicon mac, macos 27, xcode.
     runtime/build-wine-arm64.sh patch
     runtime/build-wine-arm64.sh build              # ~20 min on an m5 pro
     runtime/build-wine-arm64.sh dxmt               # own dxmt with the getdata + vram edits
+    runtime/build-wine-arm64.sh fex                # newer fex than mach9's bundle (since a6)
     runtime/build-wine-arm64.sh mesa               # vulkan driver with the shader store, ~1 min (DEVELOPER_DIR=xcode if the command line tools are selected)
     runtime/build-wine-arm64.sh install
     runtime/build-wine-arm64.sh package            # $WORK/arm64/out/silver-wine-arm64-mach9-<ver>-<rev>.tar.xz
 
 if it complains about the sdk being too old, set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
 
-`build` runs mach9's `build-wine.sh`, which dies at the fex staging step if `/usr/local` belongs to root. that's fine and the script accepts it, fex/vkd3d come from mach9's bundle anyway.
+`build` runs mach9's `build-wine.sh`, which dies at the fex staging step if `/usr/local` belongs to root. that's fine and the script accepts it. vkd3d comes from mach9's bundle, fex from the `fex` step, which stops at the same point and takes its two dlls from the build folders. the same steps on mach9's own fex commit gave the bundle's dlls except 6 bytes in the header, so it's the same build.
 
 `check` only needs git, curl and patch (works on linux too) and says which patches fit.
 
@@ -85,10 +86,46 @@ a5 (2026-12-20): a4 + two keyboard fixes, `winemac.so` is the only binary that d
 - programs can't switch the mac's input source anymore (read and built, not tried at runtime)
 - not played yet. if the game window has an input context, imm32 may still take the letters while an input method (korean, japanese, chinese) is on
 
+a6-beta2 (2026-12-21): a5 + `silver_dxmt_encoder_hold` + fixes from other projects. stability only, don't expect more fps. not played yet.
+
+| from | commit | license | what |
+|---|---|---|---|
+| athei/dxmt | 6bf11f6 | LGPL 2.1 | with nvext on, the display adapter also reports an nvidia driver version |
+| athei/dxmt | adfe801 | LGPL 2.1 | keyed mutex event could be used after it was freed |
+| athei/dxmt | bbf9ddf | LGPL 2.1 | a released resource lives until the next commit, not freed under a late call |
+| athei/dxmt | 34473a5 | LGPL 2.1 | textures opened from a shared handle were never freed |
+| athei/mesa | a5f6a8e | MIT | a gpu command buffer that never ends loses the device after 10 s instead of waiting forever |
+| athei/FEX | 9d3a469 | MIT | code on a page that was patched in place could keep running the old version |
+| athei/FEX | a51beb1 | MIT | only raises the version of its (unused) disk cache |
+| athei/wine | b0de031, the missing part | LGPL 2.1+ | a thread killed inside a unix call at exit could trap (mach9 issue 380) |
+| athei/wine | beaabdf | LGPL 2.1+ | Sorting\Ids key is opened once at startup |
+| Endfield_FineWine | patches/dxmt 0010 at 1731f43 | GPL 3 | tessellation workload counter is cleared once per group. changes dxmt's shader cache key, so dx11 shaders are made again once |
+
+wine and Endfield ones are files in `patches/arm64/upstream`, the rest is `DXMT_REF`, `MESA_REV`, `FEX_REF`. looked at and left out: athei/wine 2167532 (changes the server protocol, every module would have to be swapped), 1c1b9bd (needs a newer compatdb), Endfield dxmt 0011, 0012 (don't apply), 0013 (workaround for another game), 0020 (white screen when a swap chain is made again on the same window. not possible here: mach9 gives every dxmt swap chain a view of its own).
+
+checked without the game (m5 pro, macos 27, throwaway prefixes, a5 next to it):
+
+- wineboot, cmd 64/32 bit, 14 dxmt smoke cases, getdata, yield and WASD tests ok
+- mach9's newest fex test (64 + 32 bit, disk cache off and on): a6-beta2 passes, a5 fails `validated_page_below`, so that stale code bug was real on a5
+- dx12 test pictures are the same as on a5 with the shader store off, filling and on. compile time for new shaders is the same too
+- 300 processes that exit while their threads are busy: all clean, but on a5 too, so this doesn't prove the exit fix does something. the dxmt and gpu timeout fixes had no test that shows the bug either
+- not tried: the force quit fix on arm64, any real play
+
+a6-beta3 (2026-12-21, on the beta server, not played yet): a6-beta2 +
+
+- `arm64_hidden_pacing` - same as `silver_hidden_pacing`, a window nobody can see draws at most 60 fps. written again for this winemac, it asks macos for the window's occlusion state. a window macos never said anything about isn't slowed down. `WINE_SILVER_HIDDEN_FPS`, 0 = off
+- `silver_audio_cushion` - the x86_64 edit, now also knows this wine's second output path (one buffer per channel)
+- Endfield_FineWine patches/runtime 0033 at 1731f43 (GPL 3) - switching back to the game re-reads the displays only when they changed. `FINEWINE_DISPLAY_RESYNC=always` = old way
+- Endfield_FineWine patches/runtime 0075 at 1731f43 (GPL 3) - `InternetGetConnectedState` keeps its answer for a second. no idea if this game calls it
+
+0159 of the same set (msync, skip wakes nobody waits for) doesn't apply and would need a port.
+
+checked without the game or a window: everything a6-beta2 passed, plus a program that writes silence late (buffer 60 ms instead of 32, the gaps show up in the `silver-audio:` lines) and Endfield_FineWine's netstate.c (2000 calls in ~0 us each after the first). not checked: the hidden window pacing and the display re-read (need a window), whether the fade really stops the clicks, whether the game calls InternetGetConnectedState at all
+
 ## todo
 
-- port `silver_hidden_pacing`, `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_audio_cushion`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
-- port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata + vram edits)
+- port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
+- port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata, vram, encoder_hold edits)
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
 
 ## trying a package

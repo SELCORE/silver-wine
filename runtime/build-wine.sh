@@ -50,6 +50,9 @@
 #   DXMT's Direct3D 11: a game thread that polls one not-ready query in a tight loop (Unreal's way to wait
 #   for the GPU) waits on DXMT's Metal shared event instead of burning a core (silver_dxmt_getdata;
 #   WINE_SILVER_DXMT_POLL_WAIT_MS=0 turns it off).
+#   DXMT's winemetal holds every Metal command encoder until endEncoding: a force quit ends DXMT's encode
+#   thread from outside, macOS then frees the thread's autoreleased objects, and an encoder still open
+#   made Metal stop the process with a crash report (silver_dxmt_encoder_hold, since sp16).
 # Controllers: Wine is built with SDL2 (the base builds it without), and libSDL2 is bundled in lib/ next to
 #   FreeType and GnuTLS (silver_sdl in prepare). Silver Palace reads controllers only through XInput, and
 #   without SDL winebus hands XInput only the pads it knows as Xbox pads by their USB ids: a DualSense
@@ -100,7 +103,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
-SILVER_REV="${SILVER_REV:-sp15}"   # bump when the patch set or base commit changes
+SILVER_REV="${SILVER_REV:-sp16}"   # bump when the patch set or base commit changes
 export WORK
 
 # Azur Promilia launcher runtime scripts at a fixed commit; each file is checked by sha256.
@@ -148,6 +151,7 @@ SILVER_DXMT_EDITS="
 silver_dxmt_timestamp|DXMT d3d11: a TIMESTAMP query's value is ready once an event issued after it is signalled (the game reads it once, right then)
 silver_dxmt_getdata|DXMT d3d11: a thread spinning on one not-ready query waits for the GPU's next signal on DXMT's shared event (at most 1 ms a time) instead of polling on (WINE_SILVER_DXMT_POLL_WAIT_MS=0 turns it off)
 silver_dxmt_vram|DXMT dxgi: on unified memory one value from the RAM size is the adapter's video memory and the local budget; the non-local budget is 0
+silver_dxmt_encoder_hold|DXMT winemetal: every Metal command encoder is held until endEncoding, so a thread Wine ends from outside (force quit) no longer takes the whole process down (Metal: command encoder released without endEncoding)
 "
 BASE="$WORK/base"
 BASE_SH="$BASE/runtime/build-runtime.sh"
@@ -1574,6 +1578,74 @@ print('applied ' + mark)
 PY
 }
 
+# When Wine ends a thread from outside (the launcher's force quit runs wineserver -k, and
+# TerminateThread/TerminateProcess do the same), the thread leaves through pthread_exit, and macOS
+# then empties the thread's autorelease pools. DXMT's encode thread does its work inside such a
+# pool, and Metal's command encoders come out of the command buffer autoreleased: one that was still
+# open (between its creation and endEncoding) is freed right there, and Metal stops the whole
+# process with "Command encoder released without endEncoding" (SIGTRAP, a macOS crash report, seen
+# 3 times on the owner's Mac, x86_64 and arm64 alike, always at a force quit). This edit has
+# winemetal keep its own reference to every encoder it hands out and drop it right after
+# endEncoding, so in normal use nothing changes (the pool still frees the encoder), and an encoder
+# that was still open when its thread is ended is left alone instead of freed (the process is going
+# away anyway).
+silver_dxmt_encoder_hold() { # <DXMT source directory>
+  python3 -I - "$1" <<'PY'
+import sys
+path = sys.argv[1] + '/src/winemetal/unix/winemetal_unix.c'
+mark = 'silver-dxmt-encoder-hold v1'
+with open(path, encoding='utf-8') as f:
+    s = f.read()
+if mark in s:
+    print('already ' + mark)
+    sys.exit(0)
+if 'silver' in s.lower():
+    sys.exit('ERROR: winemetal_unix.c has parts of another silver edit: build DXMT from a new clone')
+hold = '  SilverHoldEncoder(params->ret); /* ' + mark + ' */\n'
+edits = [
+    # the helper, in front of the first function that makes an encoder
+    ('''static NTSTATUS
+_MTLCommandBuffer_blitCommandEncoder(void *obj) {
+''', '''/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), ''' + mark + '''.
+ * Every encoder handed out gets one more reference, dropped right after endEncoding. An encoder
+ * that is still open when Wine ends its thread from outside (pthread_exit empties the thread's
+ * autorelease pools) is then not freed, which Metal answers with "Command encoder released
+ * without endEncoding" and a stop of the whole process. */
+static inline void
+SilverHoldEncoder(obj_handle_t encoder) {
+  if (encoder)
+    [(id)encoder retain];
+}
+
+''', 'before'),
+    ('''  params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle blitCommandEncoder];
+''', hold, 'after'),
+    ('''      computeCommandEncoderWithDispatchType:params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
+''', hold, 'after'),
+    ('''  params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
+''', hold, 'after'),
+    ('''  params->ret = (obj_handle_t)[cmdbuf blitCommandEncoderWithDescriptor:blit_desc];
+''', hold, 'after'),
+    ('''  [(id<MTLCommandEncoder>)params->handle endEncoding];
+''', '''  [(id<MTLCommandEncoder>)params->handle release]; /* ''' + mark + ''' */
+''', 'after'),
+]
+for old, new, how in edits:
+    if s.count(old) != 1:
+        sys.exit('ERROR: %s is not as this edit expects it (%s)' % (path, old.splitlines()[-1].strip()))
+for old, new, how in edits:
+    s = s.replace(old, old + new if how == 'after' else new + old)
+# every place that makes an encoder must hold it, or endEncoding would drop a reference it never had
+makers = s.count('CommandEncoder]') + s.count('EncoderWithDescriptor:') + s.count('EncoderWithDispatchType:')
+holds = s.count(hold)
+if makers != holds:
+    sys.exit('ERROR: %s makes %d encoders but this edit holds %d' % (path, makers, holds))
+with open(path, 'w', encoding='utf-8') as f:
+    f.write(s)
+print('applied ' + mark)
+PY
+}
+
 # misc/0010 turns the tpshell workaround on for Endfield.exe only. Here it is for Silver Palace's
 # client executables instead, and only when the environment has WINE_SILVER_TPSHELL=1.
 # A tree retargeted by sp1 (on unless WINE_SILVER_TPSHELL=0) is upgraded in place.
@@ -1868,12 +1940,38 @@ once('zero_bits',
      '            drops, drop_max * 1000.0 / rate, jumps);\n'
      '}\n')
 
+# Mach9's Wine (arm64) plays some streams through a mixer unit, which takes one float buffer per channel
+# instead of one interleaved buffer: there the fade finds its samples through silver_out.
+mach9 = 'static void ca_silence_buffer(' in s
+if mach9:
+    once('declick per channel',
+         '/* In the render callback, after "got" of "n" frames came from the buffer and the rest is zeros:\n'
+         ' * fade in what follows a gap, ramp from the last sample down to 0 where a gap starts. */\n'
+         'static void silver_declick(struct coreaudio_stream *stream, float *buf, UINT32 got, UINT32 n)\n',
+         'static float *silver_out(const struct coreaudio_stream *stream, AudioBufferList *data, UINT32 i, UINT32 c)\n'
+         '{\n'
+         '    if (stream->mixer_unit) return (float *)data->mBuffers[c].mData + i;\n'
+         '    return (float *)data->mBuffers[0].mData + i * stream->fmt->nChannels + c;\n'
+         '}\n'
+         '\n'
+         '/* In the render callback, after "got" of "n" frames came from the buffer and the rest is zeros:\n'
+         ' * fade in what follows a gap, ramp from the last sample down to 0 where a gap starts. */\n'
+         'static void silver_declick(struct coreaudio_stream *stream, AudioBufferList *data, UINT32 got, UINT32 n)\n')
+    once('declick fade in', 'buf[i * ch + c] *= ', '*silver_out(stream, data, i, c) *= ')
+    once('declick last sample',
+         '    if (got) memcpy(stream->silver_last, buf + (got - 1) * ch, ch * sizeof(float));\n',
+         '    if (got) for (c = 0; c < ch; c++) stream->silver_last[c] = *silver_out(stream, data, got - 1, c);\n')
+    once('declick fade out', 'buf[(got + i) * ch + c] = ', '*silver_out(stream, data, got + i, c) = ')
+cb_vars = 'chunk_bytes, ' + ('chunk_frames, ' if mach9 else '') + 'lcl_offs_bytes;'
+cb_fill = ('        ca_silence_buffer(data, stream, to_copy_frames, nframes - to_copy_frames);\n\n' if mach9 else
+           '        silence_buffer(stream, ((BYTE *)data->mBuffers[0].mData) + to_copy_bytes, nframes - to_copy_frames);\n\n')
+
 once('render callback lock',
      '    struct coreaudio_stream *stream = user;\n'
-     '    UINT32 to_copy_bytes, to_copy_frames, chunk_bytes, lcl_offs_bytes;\n\n'
+     '    UINT32 to_copy_bytes, to_copy_frames, ' + cb_vars + '\n\n'
      '    os_unfair_lock_lock(&stream->lock);\n',
      '    struct coreaudio_stream *stream = user;\n'
-     '    UINT32 to_copy_bytes, to_copy_frames, chunk_bytes, lcl_offs_bytes;\n'
+     '    UINT32 to_copy_bytes, to_copy_frames, ' + cb_vars + '\n'
      '    UINT64 silver_t0 = mach_absolute_time();  /* ' + mark + ': how long the lock takes */\n\n'
      '    os_unfair_lock_lock(&stream->lock);\n'
      '    silver_t0 = mach_absolute_time() - silver_t0;\n'
@@ -1888,11 +1986,11 @@ once('render callback lock',
      '    }\n')
 
 once('render callback end',
-     '        silence_buffer(stream, ((BYTE *)data->mBuffers[0].mData) + to_copy_bytes, nframes - to_copy_frames);\n\n'
+     cb_fill +
      '    os_unfair_lock_unlock(&stream->lock);\n',
-     '        silence_buffer(stream, ((BYTE *)data->mBuffers[0].mData) + to_copy_bytes, nframes - to_copy_frames);\n\n'
+     cb_fill +
      '    if(stream->playing && stream->silver_float)  /* ' + mark + ' */\n'
-     '        silver_declick(stream, data->mBuffers[0].mData, to_copy_frames, nframes);\n\n'
+     '        silver_declick(stream, ' + ('data' if mach9 else 'data->mBuffers[0].mData') + ', to_copy_frames, nframes);\n\n'
      '    os_unfair_lock_unlock(&stream->lock);\n')
 
 once('render callback fill',

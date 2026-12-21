@@ -1,0 +1,132 @@
+airconv: clear the tessellation workload counter once per threadgroup, with barriers
+from https://github.com/stoicswe/Endfield_FineWine patches/dxmt at 1731f43, gpl-3 (by way of silver-palace-launcher runtime/patches/dxmt-v0.81/0010)
+---
+airconv: tessellation quad workloads fit what the pipeline declares
+
+DXMT emulates Direct3D 11 tessellation with Metal object and mesh shaders. The object stage
+(the hull shader) writes "workloads" into its payload, and each one becomes a mesh threadgroup.
+Three things in the code that sets this up were wrong:
+
+- For the quad domain the maximum number of workloads a patch can make was computed with
+  ceil((f-1)/4)*4 + (f&1). The workload generator (shaders/air_tessellation.metal,
+  gen_workload_quad_impl) makes one more than that when the two inner factors differ and have
+  mixed parity, for every maximum factor that is a multiple of 4 (8 and 7 give 9 where 8 was
+  allowed for). The extra workload was written past the payload. The count is now taken by
+  running the generator's own loop over every pair of integer inner factors up to the maximum
+  (at most 64 x 64 small loops, once per shader). The triangle formula was checked the same
+  way and is right.
+- The pipeline declared the workloads of one patch as its largest mesh grid, while an object
+  threadgroup carries patch_per_group patches and dispatches the workloads of all of them. The
+  payload already had room for all of them; the declaration now says the same. The payload
+  limit (16 KB) keeps the total far under Metal's 1024 mesh threadgroups.
+- The shared workload counter was cleared by each patch's first thread right before it added
+  its own workloads, with no barrier between the patches of a group, and the first patch read
+  the count while others could still be adding. Now every thread clears it once, then a
+  barrier; after the workloads are written there is a second barrier, and only the first
+  thread of the first patch reads the count and dispatches.
+
+The symptom was a GPU page fault (kIOGPUCommandBufferCallbackErrorPageFault) some seconds
+into play in Call of Duty: Advanced Warfare, whose hull shaders are quad/integer.
+
+DXMT keeps the shaders it made in a cache on disk, keyed by airconv's version. That key is now
+AIRCONV_VERSION * 100 + 1 (2601), so shaders made before this patch are made again; FineWine's
+later airconv patches raise the last two digits.
+
+Since DXMT 0060b56 (2026-12-03) the first two are upstream: 5be53a7 counts quad workloads as
+f + 1 for an even maximum factor and f for an odd one, which is never fewer than the loop above
+gave (checked for every maximum up to 64), and 583210c declares patch_per_group times the
+workloads. This patch now keeps upstream's code for those and adds only the counter's clear and
+barriers, which upstream still does per patch.
+
+Ported from Siliconium's dxmt-airconv-ts-workloads-v0.80.patch (it says the three bugs are
+still in upstream main at 0df8610, the commit FineWine builds). The clear is placed after the
+hull phases here rather than at the function entry, so a barrier that every thread passes
+always sits between it and the first add. Compiled; not run with a game that tessellates.
+
+diff --git a/src/airconv/dxbc_converter_ts.cpp b/src/airconv/dxbc_converter_ts.cpp
+index 0975af3..29d9216 100644
+--- a/src/airconv/dxbc_converter_ts.cpp
++++ b/src/airconv/dxbc_converter_ts.cpp
+@@ -715,15 +715,29 @@ convert_dxbc_vertex_hull_shader(
+       ctx.air.CreateBarrier(llvm::air::MemFlags::Threadgroup);
+     }
+ 
++    llvm::GlobalVariable *workload_count = new llvm::GlobalVariable(
++        module, types._int, false, llvm::GlobalValue::InternalLinkage, llvm::UndefValue::get(types._int),
++        "workload_count", nullptr, llvm::GlobalValue::NotThreadLocal, (uint32_t)air::AddressSpace::threadgroup
++    );
++    workload_count->setAlignment(llvm::Align(4));
++
++    // FineWine: clear the counter once for the whole threadgroup, before any patch adds to it.
++    // Each patch's first thread used to clear it right before adding its own workloads, so with
++    // two patches in a group one could clear what the other had already added and both wrote the
++    // same workload slots.
++    builder.CreateStore(builder.getInt32(0), workload_count);
++    air.CreateBarrier(llvm::air::MemFlags::Threadgroup);
++
+     /* populate patch constant output */
+ 
+     auto write_patch_constant = llvm::BasicBlock::Create(context, "write_patch_constant", function);
++    auto workloads_written = llvm::BasicBlock::Create(context, "workloads_written", function);
+     auto dispatch_mesh = llvm::BasicBlock::Create(context, "dispatch_mesh", function);
+     auto real_return = llvm::BasicBlock::Create(context, "real_return", function);
+ 
+     builder.CreateCondBr(
+         builder.CreateICmp(llvm::CmpInst::ICMP_EQ, resource_map.thread_id_in_patch, builder.getInt32(0)),
+-        write_patch_constant, real_return
++        write_patch_constant, workloads_written
+     );
+ 
+     builder.SetInsertPoint(write_patch_constant);
+@@ -760,15 +774,6 @@ convert_dxbc_vertex_hull_shader(
+       }
+     };
+ 
+-    llvm::GlobalVariable *workload_count = new llvm::GlobalVariable(
+-        module, types._int, false, llvm::GlobalValue::InternalLinkage, llvm::UndefValue::get(types._int),
+-        "workload_count", nullptr, llvm::GlobalValue::NotThreadLocal, (uint32_t)air::AddressSpace::threadgroup
+-    );
+-    workload_count->setAlignment(llvm::Align(4));
+-
+-    // clear value
+-    air.CreateAtomicRMW(llvm::AtomicRMWInst::And, workload_count, builder.getInt32(0));
+-
+     switch (pHullStage->tessellation_domain) {
+     case microsoft::D3D11_SB_TESSELLATOR_DOMAIN_ISOLINE:
+       // TESS TODO
+@@ -794,9 +799,18 @@ convert_dxbc_vertex_hull_shader(
+     }
+     }
+ 
++    builder.CreateBr(workloads_written);
++
++    // FineWine: every patch of the group has added its workloads before the first one reads the
++    // count (it used to read it while another patch could still be adding)
++    builder.SetInsertPoint(workloads_written);
++    air.CreateBarrier(llvm::air::MemFlags::Threadgroup);
+     builder.CreateCondBr(
+-        builder.CreateICmp(llvm::CmpInst::ICMP_EQ, patch_offset_in_group, builder.getInt32(0)), dispatch_mesh,
+-        real_return
++        builder.CreateAnd(
++            builder.CreateICmp(llvm::CmpInst::ICMP_EQ, patch_offset_in_group, builder.getInt32(0)),
++            builder.CreateICmp(llvm::CmpInst::ICMP_EQ, resource_map.thread_id_in_patch, builder.getInt32(0))
++        ),
++        dispatch_mesh, real_return
+     );
+ 
+     builder.SetInsertPoint(dispatch_mesh);
+diff --git a/src/dxmt/dxmt_shader_cache.hpp b/src/dxmt/dxmt_shader_cache.hpp
+index c65fbd3..45dc2e0 100644
+--- a/src/dxmt/dxmt_shader_cache.hpp
++++ b/src/dxmt/dxmt_shader_cache.hpp
+@@ -5,7 +5,9 @@
+ 
+ namespace dxmt {
+ 
+-constexpr int kDXMTShaderCacheVersion = AIRCONV_VERSION;
++// FineWine: its patches change what airconv makes, so shaders cached by a build without them
++// (or with fewer of them) must not be used: the last two digits count those patches
++constexpr int kDXMTShaderCacheVersion = AIRCONV_VERSION * 100 + 1;
+ 
+ class ShaderCache {
+ public:

@@ -25,7 +25,7 @@
 #   0015 (0014's x86_64 assembly thunk is kept for x86_64 only, see ARM64_FIXUPS); misc 0009-0010
 #   (tpshell, opt-in through WINE_SILVER_TPSHELL=1; its int3 stub becomes x86_64 code, see ARM64_FIXUPS)
 #   build-wine.sh's edits: tpshell retarget, Retina refresh, full-screen Dock, tzpoll, yield, SDL pads
-#   (DualSense), pad dead zone, volume root; for DXMT (ARM64_DXMT_EDITS, the dxmt step): getdata, vram
+#   (DualSense), pad dead zone, volume root; for DXMT (ARM64_DXMT_EDITS, the dxmt step): getdata, vram, encoder_hold
 # Not yet (to port by hand; `check` shows them failing):
 #   - em-backports 0001-0017: upstream Wine 12 already has these ntoskrnl functions (backports)
 #   - ace-core 0001-0002, 0007-0011, 0013, 0016-0020 (lsass stub, kernel object types, MDL, notify
@@ -33,16 +33,17 @@
 #     (ace-status.md), so the first test goes without them
 #   - stage1-macos/0001 (Rosetta exception fixes): no Rosetta here, not needed
 #   - stage1-macos/0004 (msync alert index), misc/0011 (NtDelayExecution on QPC): code moved
-#   - silver_hidden_pacing, silver_launcher_dock (winemac.drv), silver_dxmt_timestamp (DXMT): code moved
+#   - silver_launcher_dock (winemac.drv), silver_dxmt_timestamp (DXMT): code moved (silver_hidden_pacing
+#     too, arm64_hidden_pacing does its job here)
 #   - PE signatures: Mach9 signs its PE files with a build key (trust lists); the replaced ones are not
 #
-# Usage: runtime/build-wine-arm64.sh check|fetch|tools|patch|build|dxmt|mesa|install|package|all
+# Usage: runtime/build-wine-arm64.sh check|fetch|tools|patch|build|dxmt|fex|mesa|install|package|all
 #   check    any OS with git, curl and patch: fetch the arm64 Wine source and the Endfield patches and
 #            report which of the Silver patches and edits fit it (changes nothing else)
 #   fetch    Mach9's runtime bundle (sha256-pinned), Mach9's scripts and the Wine source at the pins
 #   tools    llvm-mingw (Mach9's pinned release, into $AWORK/llvm-mingw, no sudo) and a check of the rest:
 #            Homebrew with Mach9's pins/brew-formulae, Rust (cargo), Xcode's Metal toolchain
-#   patch    apply ARM64_PATCHES, ARM64_EDITS and ARM64_FIXUPS to the Wine source (once; fetch again to
+#   patch    apply ARM64_PATCHES, patches/arm64/upstream/wine, ARM64_EDITS and ARM64_FIXUPS to the Wine source (once; fetch again to
 #            redo). With SILVER_EXPORT=<dir> each edit and fixup is also written as
 #            <dir>/arm64/wine/NNNN-name.patch (patches/ in the repository is that output)
 #   build    Mach9's bin/build-wine.sh (Mesa, GStreamer, Wine, FEX, DXMT, vkd3d-proton). Needs what
@@ -52,8 +53,9 @@
 #            that build made (the first run also builds LLVM 15's static libraries). Optional: without it
 #            the package keeps Mach9's DXMT. export-dxmt <dir> writes those edits as
 #            <dir>/arm64/dxmt/NNNN-name.patch (source only, no build)
-#   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at the commit of Mach9's bundle +
-#            patches/arm64/mesa, built with Mach9's bin/build-mesa.sh in folders of its own. Optional:
+#   fex      FEX at FEX_REF, built with Mach9's bin/build-fex.sh. Optional: without it the package keeps
+#            Mach9's FEX
+#   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at MESA_REV + patches/arm64/mesa, built with Mach9's bin/build-mesa.sh in folders of its own. Optional:
 #            without it the package keeps Mach9's driver
 #   install  `make install-lib` of the built Wine into $AWORK/inst
 #   package  Mach9's bundle + the changed modules (+ DXMT and the driver when their steps ran) + wine/.silver-wine and
@@ -69,7 +71,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a5}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters)
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -82,12 +84,15 @@ BASE_URL="$MACH9_REPO/releases/download/$MACH9_TAG/wine-$MACH9_TAG-macos-arm64.t
 BASE_SHA256=59ad449a083849a3e08cd6211b73f41812b4a6764be35bd067bdaab1c39b440c
 # Mach9's other forks are pinned by branch in its pins/*.ref; these are the commits those branches
 # were at for v0.8.0's scripts, passed to its build as *_REF so a rebuild gets the same sources.
-FEX_REF="${FEX_REF:-babdaa53b4dc2ae7e4344c97b179d09bc7f0bce7}"
-DXMT_REF="${DXMT_REF:-1308b66e9304f9f12aa9b36cd196522b50308b0c}"
+# v0.8.0 itself had FEX babdaa53 and DXMT 1308b66e; since a6 both are a few fixes newer (docs/ARM64.md).
+FEX_REF="${FEX_REF:-a51beb137fe357bd724a40a4fb5077601fed89fa}"
+DXMT_REF="${DXMT_REF:-34473a5e3e3b1bec8b478b5a5fbb22f041e14adb}"
 
 # The commit Mach9's bundle has its Vulkan driver from ("Mesa 27.0.0-devel (git-ec4684d478)" in it).
 MESA_REPO=https://github.com/athei/mesa
-MESA_REV=ec4684d47860553b33891d8fe37675d36ad808d1
+MESA_BUNDLE_REV=ec4684d47860553b33891d8fe37675d36ad808d1
+# Ours since a6: one commit newer (a GPU command buffer that never ends loses the device after 10 s).
+MESA_REV=a5f6a8eab1ac740b303ff929df535ad7f4143cb6
 
 # Endfield_FineWine at build-wine.sh's pin; ARM64_PATCHES is the part that fits this Wine.
 ENDFIELD_REV="$(sed -n 's/^ENDFIELD_REV="\${ENDFIELD_REV:-\([0-9a-f]*\)}"$/\1/p' "$HERE/build-wine.sh")"
@@ -115,12 +120,29 @@ silver_yield dlls/ntdll/unix
 silver_pad_sdl dlls/winebus.sys
 silver_pad_deadzone dlls/winebus.sys
 silver_volume_root dlls/kernelbase/volume.c
+silver_audio_cushion dlls/winecoreaudio.drv
 "
 # build-wine.sh's DXMT edits that fit DXMT_REF (silver_dxmt_timestamp does not).
 ARM64_DXMT_EDITS="
 silver_dxmt_getdata
 silver_dxmt_vram
+silver_dxmt_encoder_hold
 "
+
+# Fixes taken from other projects as they are, before our own edits. Each file names its source and license.
+UPSTREAM="$HERE/../patches/arm64/upstream"
+apply_upstream() { # wine|dxmt <source tree>
+  local p
+  for p in "$UPSTREAM/$1"/*.patch; do
+    (cd "$2" && patch -p1 --dry-run -s -f < "$p" >/dev/null 2>&1) || die "upstream/$1/${p##*/} does not fit (nothing of it applied)"
+    (cd "$2" && patch -p1 -s -f --no-backup-if-mismatch < "$p") || die "patch failed: ${p##*/}"
+    echo "applied upstream/$1/${p##*/}"
+  done
+}
+list_upstream() { # wine|dxmt: for the source notes
+  local p
+  for p in "$UPSTREAM/$1"/*.patch; do echo "  ${p##*/}: $(sed -n 2p "$p")"; done
+}
 
 ROOT="$AWORK/root"        # Mach9's layout: scripts/ (Mach9), src/ (Wine), build/, cache/
 SRC="$ROOT/src"
@@ -250,6 +272,7 @@ arm64_tzpoll_peb|ntdll: silver_tzpoll reads the process parameters from ntdll's 
 arm64_tpshell|kernel32: the tpshell int3 stub is x86_64 code in a source of its own (tpshell_x64.c, #pragma makedep arm64ec_x64), so x86_64 code that runs it under FEX gets int3
 arm64_ascii_keymap|winemac.drv: while the Mac's keyboard layout has no Latin letters (Korean, Japanese kana, Zhuyin, Cangjie, Russian, Thai, Greek, Arabic, Hebrew, ...) the key map comes from the user's ASCII layout, so W is W for a game; AZERTY, QWERTZ and Dvorak stay as they are (WINE_MAC_NATIVE_KEYMAP=1 turns it off)
 arm64_layout_switch|winemac.drv: a Windows program cannot change the Mac's input source; its request for another keyboard layout is refused and its layout stays the Mac's (the x86_64 base patch grants the layout, but here imm32 gives the keys to the input method by that layout). WINE_MAC_ALLOW_LAYOUT_SWITCH=1 turns it off
+arm64_hidden_pacing|winemac.drv: a hidden, minimized, covered or off-Space window gets at most 60 Metal drawables a second instead of as many as the game can draw (WINE_SILVER_HIDDEN_FPS, 0 turns it off); silver_hidden_pacing of build-wine.sh for this Wine, which has no display link to ask, so macOS's occlusion state is used
 "
 
 # With SILVER_EXPORT=<dir>, each step of the patch command is also written as a patch file: the tree
@@ -388,6 +411,143 @@ PY
   echo "applied arm64 fixup: programs do not switch the Mac's input source"
 }
 
+# build-wine.sh's silver_hidden_pacing for this Wine: the same wait, but Mach9's winemac has no display
+# link that says whether a window can be seen. macOS reports it as the window's occlusion state (covered,
+# minimized, ordered out, hidden app, another Space). A window macOS never reported on counts as shown,
+# so the worst case is no pacing. vkd3d-proton's layer (Mesa) is a WineMetalLayer too; Mesa waits four
+# frame periods for a drawable before it drops a frame, longer than the wait here.
+arm64_hidden_pacing() {
+  python3 -I - "$SRC/dlls/winemac.drv" <<'PY' || die "winemac.drv is not as arm64_hidden_pacing expects"
+import sys
+d = sys.argv[1]
+mark = 'silver-hidden-pacing v1 (arm64)'
+src = {n: open(d + '/' + n, encoding='utf-8').read() for n in ('cocoa_window.h', 'cocoa_window.m')}
+if any('silver-hidden-pacing' in s for s in src.values()) or 'windowDidChangeOcclusionState' in src['cocoa_window.m']:
+    sys.exit(1)
+def once(name, old, new):
+    if src[name].count(old) != 1:
+        sys.exit('%s: %d times: %s' % (name, src[name].count(old), old.strip()))
+    src[name] = src[name].replace(old, new)
+
+once('cocoa_window.m', '[WineMetalLayer layer]', '[WineMetalLayer layer]')  # else nothing would be paced
+once('cocoa_window.h', '    BOOL shapePending;\n}\n', '    BOOL shapePending;\n\n'
+     '    BOOL silverHidden;  /* ' + mark + ': macOS says no part of the window can be seen */\n}\n')
+once('cocoa_window.h', '    - (void) setRetinaMode:(BOOL)mode;\n', '    - (void) setRetinaMode:(BOOL)mode;\n\n'
+     '    - (BOOL) silverPresentHidden;  /* ' + mark + ' */\n')
+once('cocoa_window.m', '    - (void)windowDidDeminiaturize:(NSNotification *)notification\n', """\
+    /* %s: main thread; read by WineMetalLayer on the thread that presents. */
+    - (void)windowDidChangeOcclusionState:(NSNotification *)notification
+    {
+        BOOL hidden = !([self occlusionState] & NSWindowOcclusionStateVisible);
+
+        TRACE("win %%p/%%p hidden %%d\\n", self.hwnd, self, hidden);
+        __atomic_store_n(&silverHidden, hidden, __ATOMIC_RELAXED);
+    }
+
+    - (BOOL) silverPresentHidden
+    {
+        return __atomic_load_n(&silverHidden, __ATOMIC_RELAXED);
+    }
+
+    - (void)windowDidDeminiaturize:(NSNotification *)notification
+""" % mark)
+once('cocoa_window.m', '#include <dlfcn.h>\n', '#include <dlfcn.h>\n#include <errno.h>\n#include <stdint.h>\n'
+     '#include <stdlib.h>\n#include <sys/event.h>\n#include <time.h>\n#include <unistd.h>\n')
+once('cocoa_window.m', '@implementation WineMetalLayer\n', """\
+/* Silver Palace (runtime/build-wine-arm64.sh in silver-wine), %s:
+ * a shown window gets drawables at the display's refresh rate, a hidden, minimized, covered or
+ * off-Space one at once, and a game then draws as fast as it can for nobody. For such a window
+ * nextDrawable waits until 1/WINE_SILVER_HIDDEN_FPS s (default 60; 0, or anything but 1 to 1000,
+ * turns it off) have passed since its previous frame. */
+static uint64_t silver_hidden_interval(void)
+{
+    static uint64_t cached = UINT64_MAX;
+    uint64_t interval = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+
+    if (interval == UINT64_MAX)
+    {
+        const char *s = getenv("WINE_SILVER_HIDDEN_FPS");
+        long fps = s && *s ? strtol(s, NULL, 10) : 60;
+
+        interval = fps > 0 && fps <= 1000 ? 1000000000ull / fps : 0;
+        __atomic_store_n(&cached, interval, __ATOMIC_RELAXED);
+    }
+    return interval;
+}
+
+/* macOS delays the ordinary timed waits of an app none of whose windows can be seen by tens of
+ * milliseconds; a kevent timer marked critical is not delayed. A signal can end the wait early:
+ * the caller reads the clock again. */
+static void silver_wait(uint64_t ns)
+{
+    struct kevent64_s ev;
+    struct timespec ts;
+    int kq = kqueue(), n, err;
+
+    if (kq >= 0)
+    {
+        EV_SET64(&ev, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_CRITICAL | NOTE_NSECONDS, (int64_t)ns, 0, 0, 0);
+        n = kevent64(kq, &ev, 1, &ev, 1, 0, NULL);
+        err = errno;
+        close(kq);
+        if ((n == 1 && !(ev.flags & EV_ERROR)) || (n < 0 && err == EINTR)) return;
+    }
+    ts.tv_sec = ns / 1000000000;
+    ts.tv_nsec = ns %% 1000000000;
+    nanosleep(&ts, NULL);
+}
+
+static void silver_pace_hidden(CAMetalLayer *layer, uint64_t *last)
+{
+    uint64_t interval = silver_hidden_interval(), prev, now, due;
+    id delegate;
+    NSWindow *window;
+
+    if (!interval) return;
+    prev = __atomic_load_n(last, __ATOMIC_RELAXED);
+    now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    due = prev + interval;
+    if (prev && now < due)
+    {
+        delegate = layer.delegate;
+        window = [delegate isKindOfClass:[NSView class]] ? [(NSView *)delegate window] : nil;
+        if ([window isKindOfClass:[WineWindow class]] && [(WineWindow *)window silverPresentHidden])
+        {
+            while (now < due)
+            {
+                silver_wait(due - now);
+                now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            }
+            /* a frame that waited counts from when it was due, so overshoot does not lower the rate */
+            if (now - due < interval) now = due;
+        }
+    }
+    __atomic_store_n(last, now, __ATOMIC_RELAXED);
+}
+
+
+@implementation WineMetalLayer
+{
+    uint64_t silverLastNext;  /* when the previous frame went on, for silver_pace_hidden */
+}
+""" % mark)
+once('cocoa_window.m', """\
+    - (id<CAMetalDrawable>) nextDrawable
+    {
+        if ([self.delegate isKindOfClass:[WineMetalView class]])
+""", """\
+    - (id<CAMetalDrawable>) nextDrawable
+    {
+        silver_pace_hidden(self, &silverLastNext);
+
+        if ([self.delegate isKindOfClass:[WineMetalView class]])
+""")
+for n, s in src.items():
+    open(d + '/' + n, 'w', encoding='utf-8').write(s)
+PY
+  echo "applied arm64 fixup: hidden windows get at most 60 drawables a second"
+}
+
 cmd_patch() {
   local p n line record="$SRC/.silver-arm64"
   [ -f "$SRC/configure" ] || die "run fetch first"
@@ -399,6 +559,7 @@ cmd_patch() {
     (cd "$SRC" && patch -p1 -s -f --no-backup-if-mismatch < "$p") || die "patch failed: $n"
     echo "applied $n"
   done < <(patch_list "$ARM64_PATCHES")
+  apply_upstream wine "$SRC"
   if [ -n "${SILVER_EXPORT:-}" ]; then
     rm -f "$AWORK/export.index"; EXPORT_N=0; EXPORT_TREE="$(export_snap)"
   fi
@@ -464,6 +625,7 @@ cmd_dxmt() {
   [ -d "$DXMT_SILVER/.git" ] || git clone -q --no-checkout https://github.com/athei/dxmt "$DXMT_SILVER"
   git -C "$DXMT_SILVER" cat-file -e "$DXMT_REF^{commit}" 2>/dev/null || git -C "$DXMT_SILVER" fetch -q --tags origin
   git -C "$DXMT_SILVER" checkout -q -f -B silver "$DXMT_REF"
+  apply_upstream dxmt "$DXMT_SILVER"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     edit "$f" "$DXMT_SILVER"
@@ -486,6 +648,7 @@ cmd_export_dxmt() { # <out dir>
   mkdir -p "$1"; SILVER_EXPORT="$(cd "$1" && pwd)"
   say "DXMT source ($DXMT_REF) for export"
   fetch_at "$SRC" https://github.com/athei/dxmt "$DXMT_REF"
+  apply_upstream dxmt "$SRC"
   rm -f "$AWORK/export.index"; EXPORT_TREE="$(export_snap)"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -510,6 +673,42 @@ package_dxmt() { # <lib/wine of the package>
   [ -f "$lib/aarch64-unix/winemetal.so" ] || die "the bundle has no aarch64-unix/winemetal.so"
   cp "$DXMT_OUT/aarch64-unix/winemetal.so" "$lib/aarch64-unix/winemetal.so"
   echo "replaced DXMT (9 files)"
+}
+
+# FEX with Mach9's build-fex.sh. Its staging step installs data files into /usr/local/share/fex-emu, which
+# needs root on most Macs. Nothing in the package comes from there, so a build that stops at that point is
+# done: the two DLLs are taken from the build folders. The same steps on Mach9's own commit give the
+# bundle's two DLLs but for the time stamp (checked 2026-12-21). The unix halves stay Mach9's.
+FEX_BUILD="$ROOT/build/fex"
+FEX_SILVER="$AWORK/fex-silver"
+cmd_fex() {
+  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "fex runs on an Apple silicon Mac"
+  [ -x "$ROOT/scripts/bin/build-fex.sh" ] || die "run fetch first"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" log="$AWORK/build-fex.log" t
+  say "Mach9's FEX build ($FEX_REF); log: $log"
+  rm -rf "$FEX_SILVER"; mkdir -p "$FEX_SILVER"
+  if ! PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" MINGW_DIR="$m" FEX_REF="$FEX_REF" \
+      "$ROOT/scripts/bin/build-fex.sh" > "$log" 2>&1; then
+    grep -q '^==> Staging FEX into' "$log" || { tail -n 30 "$log"; die "the FEX build failed (see $log)"; }
+  fi
+  [ "$(git -C "$ROOT/src-fex" rev-parse HEAD)" = "$FEX_REF" ] || die "$ROOT/src-fex is not at $FEX_REF"
+  for t in arm64ec:libarm64ecfex wow64:libwow64fex; do
+    "$m/bin/llvm-strip" --strip-all -o "$FEX_SILVER/${t#*:}.dll" "$FEX_BUILD/${t%:*}/Bin/${t#*:}.dll"
+  done
+  echo "$FEX_REF" > "$FEX_SILVER/COMMIT"
+  echo "FEX in $FEX_SILVER"
+}
+
+# Wine loads FEX as xtajit64.dll (x86_64 programs) and xtajit.dll (32-bit ones): the same files twice.
+package_fex() { # <lib/wine of the package>
+  local t n x f
+  for t in libarm64ecfex:xtajit64 libwow64fex:xtajit; do
+    n="${t%:*}"; x="${t#*:}"
+    cmp -s "$1/aarch64-windows/$n.dll" "$1/aarch64-windows/$x.dll" || die "$x.dll of the bundle is not its $n.dll"
+    head -c 128 "$FEX_SILVER/$n.dll" | grep -qa "Wine builtin DLL" || die "$n.dll has no builtin marker"
+    for f in "$n" "$x"; do cp "$FEX_SILVER/$n.dll" "$1/aarch64-windows/$f.dll"; done
+  done
+  echo "replaced FEX (4 files)"
 }
 
 # KosmicKrisp with patches/arm64/mesa, the same way as DXMT: one commit with fixed dates in a local
@@ -546,8 +745,8 @@ cmd_mesa() {
 # Only the driver: Zink and the Vulkan loader of the bundle stay Mach9's.
 package_mesa() { # <lib/external of the package>
   [ -f "$1/$MESA_DRIVER" ] || die "the bundle has no lib/external/$MESA_DRIVER"
-  # same base as the bundle's own driver, or the package would differ in more than our patch
-  grep -qa "git-${MESA_REV:0:10}" "$1/$MESA_DRIVER" || die "the bundle's driver is not from Mesa $MESA_REV"
+  # the bundle must be the one MESA_REV was chosen for, or the package would differ in more than we know
+  grep -qa "git-${MESA_BUNDLE_REV:0:10}" "$1/$MESA_DRIVER" || die "the bundle's driver is not from Mesa $MESA_BUNDLE_REV"
   cp "$MESA_OUT/lib/$MESA_DRIVER" "$1/$MESA_DRIVER"
   codesign --force --options runtime --sign - "$1/$MESA_DRIVER" 2>/dev/null || die "could not sign $MESA_DRIVER"
   echo "replaced the Vulkan driver ($MESA_DRIVER)"
@@ -646,7 +845,7 @@ wine_patch() { # <file>
 }
 
 cmd_package() {
-  local pkg="$AWORK/pkg" tree lib from m f n copied list="" dxmt=0 mesa=0
+  local pkg="$AWORK/pkg" tree lib from m f n copied list="" dxmt=0 mesa=0 fex=0
   [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
   # A changed server protocol would need every module replaced (checked here: a die inside
   # $(changed_modules) would only end that subshell).
@@ -673,6 +872,7 @@ cmd_package() {
     echo "replaced $m ($copied files)"; list="$list $m"
   done
   if [ -f "$DXMT_OUT/COMMIT" ]; then package_dxmt "$lib"; dxmt=1; fi
+  if [ -f "$FEX_SILVER/COMMIT" ]; then package_fex "$lib"; fex=1; fi
   if [ -f "$MESA_OUT/COMMIT" ]; then package_mesa "$tree/lib/external"; mesa=1; fi
   cat > "$pkg/wine/.silver-wine" <<EOF
 name=$NAME
@@ -690,6 +890,8 @@ EOF
     echo "Replaced modules:$list, built from $WINE_REPO at $WINE_REV with these patches of"
     echo "https://github.com/stoicswe/Endfield_FineWine (commit $ENDFIELD_REV):"
     patch_list "$ARM64_PATCHES" | sed "s|^$PATCHES/patches/x64/|  |"
+    echo "these fixes from other projects (patches/arm64/upstream/wine of https://github.com/SELCORE/silver-wine):"
+    list_upstream wine
     echo "and these edits (functions of runtime/build-wine.sh in silver-palace-launcher), adapted to arm64:"
     sed -e '/^$/d' -e 's/ .*//' -e 's/^/  /' <<< "$ARM64_EDITS"
     echo "All of these changes as one patch against that Wine commit: SOURCES-SILVER.patch next to this file."
@@ -700,9 +902,15 @@ EOF
       echo "Replaced DXMT files: dxgi, d3d10core, d3d11, winemetal (.dll) and winemetal.so, built from"
       echo "https://github.com/athei/dxmt at $DXMT_REF with these edits (from the same place):"
       sed -e '/^$/d' -e 's/^/  /' <<< "$ARM64_DXMT_EDITS"
+      echo "and these fixes from other projects (patches/arm64/upstream/dxmt there):"
+      list_upstream dxmt
       echo "as one patch: SOURCES-SILVER-DXMT.patch. To build them: commit it on top of that commit in a clone"
       echo "and run Mach9's bin/build-dxmt.sh with DXMT_REPO=<the clone> DXMT_REF=<the commit>."
-      echo "nvngx.dll and nvapi64.dll are Mach9's own."
+      echo "nvngx.dll and nvapi64.dll are Mach9's own. License of DXMT: LGPL 2.1."
+    fi
+    if [ "$fex" = 1 ]; then
+      echo "Replaced FEX files: libarm64ecfex, xtajit64, libwow64fex, xtajit (.dll), built unchanged from"
+      echo "https://github.com/athei/FEX at $(cat "$FEX_SILVER/COMMIT") with Mach9's bin/build-fex.sh. License: MIT (share/licenses/fex)."
     fi
     if [ "$mesa" = 1 ]; then
       git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"
@@ -730,10 +938,11 @@ case "${1:-}" in
   patch) cmd_patch ;;
   build) cmd_build ;;
   dxmt) cmd_dxmt ;;
+  fex) cmd_fex ;;
   export-dxmt) [ -n "${2:-}" ] || die "usage: export-dxmt <out dir>"; cmd_export_dxmt "$2" ;;
   mesa) cmd_mesa ;;
   install) cmd_install ;;
   package) cmd_package ;;
-  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_dxmt; cmd_mesa; cmd_install; cmd_package ;;
+  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_dxmt; cmd_fex; cmd_mesa; cmd_install; cmd_package ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
 esac

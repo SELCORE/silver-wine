@@ -1,0 +1,31 @@
+ntdll: end a thread killed inside a unix call without needing a signal (x18 exit trap)
+from https://github.com/athei/wine b0de031860a14ed2c67db812e9c39a8a17213537, lgpl-2.1-or-later. only the part mach9-v0.8.0 does not have yet, tests left out. mach9 issue 380
+---
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -1614,8 +1614,8 @@
+  * Leave the end of a thread that abort_thread() counted as killed to the
+  * return of the unix call it was killed in, where it has left the host code
+  * and holds none of its locks. RESTORE_FLAGS_EMULATION takes that return
+- * through syscall_dispatcher_return_slowpath() to usr2_handler(), which ends
+- * the thread, so the fast paths of the dispatchers stay as they are.
++ * to syscall_dispatcher_return_slowpath(), which ends the thread, so the
++ * fast paths of the dispatchers stay as they are.
+  */
+ static void end_at_unix_call_return( struct thread_data *data, int saved_errno )
+ {
+@@ -1941,7 +1941,13 @@
+ #ifdef __APPLE__
+     os_set_custom_x18_abi_enabled( false );
+ #endif
++    /* the return of the unix call the thread was killed in */
++    if (get_thread_data()->aborted) abort_thread( 0 );
+     raise( SIGUSR2 );
++    /* usr2_handler() does not return here. The signal is lost when the
++     * process is exiting, and the dispatcher would then return to the
++     * frame with the x18 ABI off. */
++    abort_thread( 0 );
+ }
+ 
+ /***********************************************************************
