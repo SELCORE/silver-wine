@@ -681,21 +681,40 @@ package_dxmt() { # <lib/wine of the package>
 # bundle's two DLLs but for the time stamp (checked 2026-12-21). The unix halves stay Mach9's.
 FEX_BUILD="$ROOT/build/fex"
 FEX_SILVER="$AWORK/fex-silver"
+FEX_PATCHES="$HERE/../patches/arm64/fex"
+FEX_SRC_SILVER="$AWORK/fex-src"
+# FEX_REF with patches/arm64/fex as one commit in a local clone, with fixed dates like DXMT's, for build-fex.sh.
+fex_source() {
+  local p
+  [ -d "$FEX_SRC_SILVER/.git" ] || git clone -q --no-checkout https://github.com/athei/FEX "$FEX_SRC_SILVER"
+  git -C "$FEX_SRC_SILVER" cat-file -e "$FEX_REF^{commit}" 2>/dev/null || git -C "$FEX_SRC_SILVER" fetch -q origin "$FEX_REF"
+  git -C "$FEX_SRC_SILVER" checkout -q -f -B silver "$FEX_REF"
+  for p in "$FEX_PATCHES"/*.patch; do
+    git -C "$FEX_SRC_SILVER" apply --index "$p" || die "${p##*/} does not fit"
+    echo "applied fex/${p##*/}"
+  done
+  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
+  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+    git -C "$FEX_SRC_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
+}
 cmd_fex() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "fex runs on an Apple silicon Mac"
   [ -x "$ROOT/scripts/bin/build-fex.sh" ] || die "run fetch first"
-  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" log="$AWORK/build-fex.log" t
-  say "Mach9's FEX build ($FEX_REF); log: $log"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" log="$AWORK/build-fex.log" t want
+  say "FEX source ($FEX_REF) + Silver patches"
+  fex_source
+  want="$(git -C "$FEX_SRC_SILVER" rev-parse silver)"
+  say "Mach9's FEX build; log: $log"
   rm -rf "$FEX_SILVER"; mkdir -p "$FEX_SILVER"
-  if ! PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" MINGW_DIR="$m" FEX_REF="$FEX_REF" \
+  if ! PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" MINGW_DIR="$m" FEX_REPO="$FEX_SRC_SILVER" FEX_REF=silver \
       "$ROOT/scripts/bin/build-fex.sh" > "$log" 2>&1; then
     grep -q '^==> Staging FEX into' "$log" || { tail -n 30 "$log"; die "the FEX build failed (see $log)"; }
   fi
-  [ "$(git -C "$ROOT/src-fex" rev-parse HEAD)" = "$FEX_REF" ] || die "$ROOT/src-fex is not at $FEX_REF"
+  [ "$(git -C "$ROOT/src-fex" rev-parse HEAD)" = "$want" ] || die "$ROOT/src-fex is not this FEX"
   for t in arm64ec:libarm64ecfex wow64:libwow64fex; do
     "$m/bin/llvm-strip" --strip-all -o "$FEX_SILVER/${t#*:}.dll" "$FEX_BUILD/${t%:*}/Bin/${t#*:}.dll"
   done
-  echo "$FEX_REF" > "$FEX_SILVER/COMMIT"
+  echo "$want" > "$FEX_SILVER/COMMIT"
   echo "FEX in $FEX_SILVER"
 }
 
@@ -909,8 +928,11 @@ EOF
       echo "nvngx.dll and nvapi64.dll are Mach9's own. License of DXMT: LGPL 2.1."
     fi
     if [ "$fex" = 1 ]; then
-      echo "Replaced FEX files: libarm64ecfex, xtajit64, libwow64fex, xtajit (.dll), built unchanged from"
-      echo "https://github.com/athei/FEX at $(cat "$FEX_SILVER/COMMIT") with Mach9's bin/build-fex.sh. License: MIT (share/licenses/fex)."
+      git -C "$FEX_SRC_SILVER" -c core.abbrev=12 diff --no-color "$FEX_REF" "$(cat "$FEX_SILVER/COMMIT")" > "$pkg/wine/SOURCES-SILVER-FEX.patch"
+      echo "Replaced FEX files: libarm64ecfex, xtajit64, libwow64fex, xtajit (.dll), built from"
+      echo "https://github.com/athei/FEX at $FEX_REF with SOURCES-SILVER-FEX.patch."
+      echo "To build them: commit that patch on top of that commit in a clone and run Mach9's bin/build-fex.sh"
+      echo "with FEX_REPO=<the clone> FEX_REF=<the commit>. License: MIT (share/licenses/fex)."
     fi
     if [ "$mesa" = 1 ]; then
       git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"
