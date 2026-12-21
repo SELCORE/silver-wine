@@ -122,7 +122,7 @@ a6-beta3 (2026-12-21, on the beta server, not played yet): a6-beta2 +
 
 checked without the game or a window: everything a6-beta2 passed, plus a program that writes silence late (buffer 60 ms instead of 32, the gaps show up in the `silver-audio:` lines) and Endfield_FineWine's netstate.c (2000 calls in ~0 us each after the first). not checked: the hidden window pacing and the display re-read (need a window), whether the fade really stops the clicks, whether the game calls InternetGetConnectedState at all
 
-a6-beta4 (sources only, not built yet): a6-beta3 + a newer FEX, nothing else. stability, not fps.
+a6-beta4 (built and tested on one mac, not released, not played): a6-beta3 + a newer FEX, nothing else. stability, not fps.
 
 | from | commit | license | what |
 |---|---|---|---|
@@ -131,6 +131,9 @@ a6-beta4 (sources only, not built yet): a6-beta3 + a newer FEX, nothing else. st
 | athei/FEX | 0d4222b | MIT | disk cache version again (the same number as a51beb1 had) |
 
 - the hang is real on a6-beta3: a small program with one such thread never exits, 64 and 32 bit. no idea if the game has a loop like that
+- a6-beta4 fixes it: the same program exits, `GetThreadContext` answers, and FEX's own suspend_loops test passes (it hangs or fails on a6-beta3), 64 and 32 bit
+- speed against a6-beta3, 5 rounds taking turns, medians: most tests within 2%. slower: tiny nested loops 7%, `repe scasb` 30% (64 bit), many small calls 12-16% (noisy), 32 bit sse 8%. some load/store tests came out much faster, but those jump between two speeds on their own, so that's not a win
+- known problem, not fixed here: when many processes start at the same moment the wineserver can throw away another process's port message and wait forever, then everything stops. a6-beta3 does it too, the code is the same since mach9 v0.8.0. wine fixed it (ccb929c, 079aa87)
 - only the two FEX dlls change. mach9's unix halves still fit, that code is the same
 - same disk cache version, other code: whoever set `FEX_DISKCACHE=1` on a6-beta2/3 should empty `AppData/Local/fex-emu/DiskCache` once. it's off by default
 - left out: FEX-Emu 74270a7 (32 bit, suspended while holding a lock). doesn't apply, and athei's fork already handles that case its own way (a3d06b6)
