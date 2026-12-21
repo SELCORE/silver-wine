@@ -145,7 +145,7 @@ a6-beta5 (built and tested on one mac, not released, not played): a6-beta4 + two
 | wine | ccb929c | LGPL 2.1+ | the port lookup doesn't leave an old error behind when it worked |
 | wine | 079aa87 | LGPL 2.1+ | when several processes start at the same moment, the server keeps the port messages of the others instead of throwing them away. that was the hang from the a6-beta4 notes |
 
-a6-beta6 (not released, not played): a6-beta5 + what came out of breaking it on purpose with small test programs, 64 and 32 bit, no window. stability, not fps.
+a6-beta6 (2026-12-22, on the beta server, not played yet): a6-beta5 + what came out of breaking it on purpose with small test programs, 64 and 32 bit, no window. stability, not fps.
 
 | where | what was wrong |
 |---|---|
@@ -160,6 +160,8 @@ a6-beta6 (not released, not played): a6-beta5 + what came out of breaking it on 
 | `upstream/wine/0007` | athei/wine, LGPL 2.1+: code changed through a second mapping of the same memory kept running the old version |
 
 - no idea if the game runs into any of these
+- checked without the game: 39 small tests + 12 dx11/dx12 ones + files, sockets, registry, timers and silent audio, 64 and 32 bit, 3 runs each. 200 exits, 16 rounds of many processes starting at once. dx12 test pictures are the same as on a6-beta5
+- speed: the same as a6-beta5 within the noise, only the first use of new code is 1.6% slower
 - 28 KB less of each stack is usable, wine keeps it for the overflow handler
 - still open: hardware breakpoints don't fire in 64 bit code. a killed 64 bit thread gives its stack back but not fex's own memory for it. `SetThreadStackGuarantee` above 32 KB still gives about 32 KB
 
