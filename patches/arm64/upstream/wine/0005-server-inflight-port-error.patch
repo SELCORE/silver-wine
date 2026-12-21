@@ -1,0 +1,15 @@
+server: Don't return an error when thread_get_inflight_mach_port() succeeds
+from https://github.com/wine-mirror/wine ccb929c4f7a2aa35a5f1633698c65bbb67142b39, lgpl-2.1-or-later. as it is. the next patch builds on it
+---
+diff --git a/server/mach.c b/server/mach.c
+index 32de450f4d33..46041861008b 100644
+--- a/server/mach.c
++++ b/server/mach.c
+@@ -234,6 +234,7 @@ mach_port_t thread_get_inflight_mach_port( struct thread *thread, mach_port_t cl
+         {
+             mach_port_t ret = port->server;
+             clear_inflight_port( port );
++            clear_error();
+             return ret;
+         }
+     } while (!receive_mach_port( thread->process ));  /* in case it is still in the socket buffer */

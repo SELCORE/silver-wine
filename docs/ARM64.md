@@ -138,6 +138,13 @@ a6-beta4 (built and tested on one mac, not released, not played): a6-beta3 + a n
 - same disk cache version, other code: whoever set `FEX_DISKCACHE=1` on a6-beta2/3 should empty `AppData/Local/fex-emu/DiskCache` once. it's off by default
 - left out: FEX-Emu 74270a7 (32 bit, suspended while holding a lock). doesn't apply, and athei's fork already handles that case its own way (a3d06b6)
 
+a6-beta5 (sources only, not built yet): a6-beta4 + two wine commits. stability, not fps.
+
+| from | commit | license | what |
+|---|---|---|---|
+| wine | ccb929c | LGPL 2.1+ | the port lookup doesn't leave an old error behind when it worked |
+| wine | 079aa87 | LGPL 2.1+ | when several processes start at the same moment, the server keeps the port messages of the others instead of throwing them away. that was the hang from the a6-beta4 notes |
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
