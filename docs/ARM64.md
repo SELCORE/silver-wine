@@ -165,6 +165,23 @@ a6-beta6 (2026-12-22, on the beta server, not played yet): a6-beta5 + what came 
 - 28 KB less of each stack is usable, wine keeps it for the overflow handler
 - still open: hardware breakpoints don't fire in 64 bit code. a killed 64 bit thread gives its stack back but not fex's own memory for it. `SetThreadStackGuarantee` above 32 KB still gives about 32 KB
 
+
+a6-beta7 (2026-12-22, built and tested on one mac, not uploaded, not played): a6-beta6 + the next round of breaking it on purpose, and a newer kosmickrisp. stability and dx12 memory, not fps.
+
+| where | what was wrong |
+|---|---|
+| `own/dxmt/0002` | 32 bit dx11: a copy from the gpu sometimes never arrived, the program read old memory. metal now and then refuses a no-copy buffer on a heap block. old bug, plain mach9 v0.8.0 has it too (4 in 80 runs) |
+| `patches/arm64/fex` 0004 | a 64 bit thread suspended right before it entered native code crashed when its registers were written back |
+| `patches/arm64/fex` 0005 | a 64 bit thread killed with `TerminateThread` left fex's malloc heap behind: 300 kills, 151 GB of address space and 3.3 GB committed. now 0.5 GB and 0.7 GB, like threads that end themselves |
+| `own/wine/0003` | debug registers set on a thread that hadn't started yet were lost |
+| `MESA_REV` | athei/mesa 6ecb972: about half the memory per dx12 pipeline (400 pipelines: +246 to +325 MB instead of +493 to +556 MB) |
+
+- no idea if the game runs into any of these
+- the 32 bit dx11 fix: 200 of 200 runs clean, a6-beta6 at the same time 92 of 100. all 12 dx11/dx12 tests pass, 64 and 32 bit
+- checked without the game: 39 small tests (6 runs each, both archs), 12 dx11/dx12, files/sockets/registry/timers/audio, the hardware tso set. 1041 of 1044 passed. the 3 misses were `timeouts` (a 14 ms wait took 0.5 to 1 s) while everything ran at once; not seen again in 40 runs alone and 40 under the same graphics load, a6-beta6 neither
+- killing a thread while it is still in `DLL_THREAD_ATTACH` leaves the loader lock held and the process can't exit. windows does the same, it's not a bug here, but tests must only kill running threads
+- still open: a killed 64 bit thread still leaves about 2 MB committed in wine itself. hardware breakpoints in 64 bit code. hardware tso kept on during short syscalls is not in this package (the speed gain didn't show up clearly when measured again)
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
