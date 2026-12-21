@@ -1,0 +1,206 @@
+OpcodeDispatcher: raise #DE on DIV and IDIV
+a zero divisor or a quotient that doesn't fit gave a wrong result and no exception. same goal as https://github.com/FEX-Emu/FEX/pull/6182 (open), written differently: checked before the divide, and windows gets overflow and zero as different codes
+---
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
+index 941c63637a70..0ad193ba4f8e 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.h
++++ b/FEXCore/Source/Interface/Core/DiskCache.h
+@@ -269,7 +269,7 @@ namespace DiskCache {
+   // The current version of the diskcache.
+   // This must be changed any time codegen changes occur!
+   // Be aware of the impact of changing this frequently!
+-  static constexpr uint16_t FormatVersion = 59;
++  static constexpr uint16_t FormatVersion = 60;
+ 
+   static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
+ 
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index d786670e4b20..ae00412f368f 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -3910,10 +3910,118 @@ void OpDispatchBuilder::NEGOp(OpcodeArgs) {
+   }
+ }
+ 
++void OpDispatchBuilder::RaiseDivideErrors(OpcodeArgs, bool Signed) {
++  const auto Size = OpSizeFromSrc(Op);
++  const uint8_t Bits = IR::OpSizeAsBits(Size);
++  const auto CompareSize = Size == OpSize::i64Bit ? OpSize::i64Bit : OpSize::i32Bit;
++
++  const auto LoadDivisor = [&]() -> Ref {
++    Ref Divisor = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.AllowUpperGarbage = true});
++    if (Size == OpSize::i64Bit) {
++      return Divisor;
++    }
++    return Signed ? _Sbfe(OpSize::i64Bit, Bits, 0, Divisor) : _Bfe(OpSize::i64Bit, Bits, 0, Divisor);
++  };
++
++  Ref Divisor = LoadDivisor();
++  Ref RAX = LoadGPRRegister(X86State::REG_RAX);
++  Ref Fault {};
++
++  if (!Signed) {
++    // The quotient fits exactly when the upper half of the dividend is below the divisor, which is never so for zero.
++    Ref Upper {};
++    if (Size == OpSize::i8Bit) {
++      Upper = _Bfe(OpSize::i32Bit, 8, 8, RAX);
++    } else {
++      Upper = LoadGPRRegister(X86State::REG_RDX);
++      if (Size == OpSize::i16Bit) {
++        Upper = _Bfe(OpSize::i32Bit, 16, 0, Upper);
++      }
++    }
++    Fault = _Select(OpSize::i32Bit, CompareSize, CondClass::UGE, Upper, Divisor, Constant(1), Constant(0));
++  } else if (Size != OpSize::i64Bit) {
++    // The whole dividend fits in 64 bits, so divide and see if the quotient does in Size. A division by zero gives zero.
++    Ref Dividend {};
++    if (Size == OpSize::i8Bit) {
++      Dividend = _Sbfe(OpSize::i64Bit, 16, 0, RAX);
++    } else {
++      Dividend = _Bfi(OpSize::i64Bit, Bits, Bits, RAX, LoadGPRRegister(X86State::REG_RDX));
++      if (Size == OpSize::i16Bit) {
++        Dividend = _Sbfe(OpSize::i64Bit, 32, 0, Dividend);
++      }
++    }
++    Ref Quotient = _AllocateGPR(true);
++    Ref Remainder = _AllocateGPR(true);
++    _Div(OpSize::i64Bit, Dividend, Invalid(), Divisor, Quotient, Remainder);
++    Ref Overflow =
++      _Select(OpSize::i32Bit, OpSize::i64Bit, CondClass::NEQ, Quotient, _Sbfe(OpSize::i64Bit, Bits, 0, Quotient), Constant(1), Constant(0));
++    Fault = _Select(OpSize::i32Bit, OpSize::i64Bit, CondClass::EQ, Divisor, Constant(0), Constant(1), Overflow);
++  } else {
++    // The quotient doesn't fit when |dividend| >= |divisor| * 2^63, plus |divisor| when it is negative, for which -2^63
++    // fits. That is always so for zero.
++    Ref RDX = LoadGPRRegister(X86State::REG_RDX);
++    Ref Sign = _Sbfe(OpSize::i64Bit, 1, 63, RDX);
++    Ref DivisorSign = _Sbfe(OpSize::i64Bit, 1, 63, Divisor);
++    Ref AbsDivisor = _Sub(OpSize::i64Bit, _Xor(OpSize::i64Bit, Divisor, DivisorSign), DivisorSign);
++
++    // Two's complement of the 128-bit dividend: the carry into the upper half is set when the lower half is zero.
++    Ref AbsLower = _Sub(OpSize::i64Bit, _Xor(OpSize::i64Bit, RAX, Sign), Sign);
++    Ref Carry = _Select(OpSize::i64Bit, OpSize::i64Bit, CondClass::EQ, RAX, Constant(0), Sign, Constant(0));
++    Ref AbsUpper = _Sub(OpSize::i64Bit, _Xor(OpSize::i64Bit, RDX, Sign), Carry);
++
++    Ref LimitUpper = _Lshr(OpSize::i64Bit, AbsDivisor, Constant(1));
++    Ref LimitLower = _Add(OpSize::i64Bit, _Lshl(OpSize::i64Bit, AbsDivisor, Constant(63)),
++                          _And(OpSize::i64Bit, AbsDivisor, _Xor(OpSize::i64Bit, Sign, DivisorSign)));
++
++    Ref LowerFault = _Select(OpSize::i32Bit, OpSize::i64Bit, CondClass::UGE, AbsLower, LimitLower, Constant(1), Constant(0));
++    Ref UpperFault = _Select(OpSize::i32Bit, OpSize::i64Bit, CondClass::UGT, AbsUpper, LimitUpper, Constant(1), Constant(0));
++    Fault = _Select(OpSize::i32Bit, OpSize::i64Bit, CondClass::EQ, AbsUpper, LimitUpper, LowerFault, UpperFault);
++  }
++
++  const auto Raise = [&](int32_t Code) {
++    _StoreContextGPR(GetGPROpSize(), GetRelocatedPC(Op, -Op->InstSize), offsetof(FEXCore::Core::CPUState, rip));
++    Break(FEXCore::IR::BreakDefinition {
++      .ErrorRegister = 0,
++      .Signal = Core::FAULT_SIGFPE,
++      .TrapNumber = X86State::X86_TRAPNO_DE,
++      .si_code = static_cast<uint8_t>(Code),
++    });
++  };
++
++  auto CondJump_ = CondJump(Fault, CondClass::EQ);
++  auto FaultBlock = CreateNewCodeBlockAfter(GetCurrentBlock());
++  SetFalseJumpTarget(CondJump_, FaultBlock);
++  SetCurrentCodeBlock(FaultBlock);
++  StartNewBlock();
++
++  // Windows tells a zero divisor from a quotient that doesn't fit.
++  auto ZeroJump = CondJump(LoadDivisor(), CondClass::NEQ);
++  auto ZeroBlock = CreateNewCodeBlockAfter(FaultBlock);
++  SetFalseJumpTarget(ZeroJump, ZeroBlock);
++  SetCurrentCodeBlock(ZeroBlock);
++  StartNewBlock();
++  Raise(1); // FPE_INTDIV
++
++  auto OverflowBlock = CreateNewCodeBlockAfter(ZeroBlock);
++  SetTrueJumpTarget(ZeroJump, OverflowBlock);
++  SetCurrentCodeBlock(OverflowBlock);
++  StartNewBlock();
++  Raise(2); // FPE_INTOVF
++
++  auto NextBlock = CreateNewCodeBlockAfter(OverflowBlock);
++  SetTrueJumpTarget(CondJump_, NextBlock);
++  SetCurrentCodeBlock(NextBlock);
++  StartNewBlock();
++}
++
+ void OpDispatchBuilder::DIVOp(OpcodeArgs) {
+   const auto GPRSize = GetGPROpSize();
+   auto Size = OpSizeFromSrc(Op);
+ 
++  if (Size != OpSize::i64Bit || Is64BitMode) {
++    RaiseDivideErrors(Op, false);
++  }
++
+   // This loads the divisor. 32-bit/64-bit paths mask inside the JIT, 8/16 do not.
+   Ref Divisor = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.AllowUpperGarbage = Size >= OpSize::i32Bit});
+ 
+@@ -3956,6 +4064,10 @@ void OpDispatchBuilder::DIVOp(OpcodeArgs) {
+ }
+ 
+ void OpDispatchBuilder::IDIVOp(OpcodeArgs) {
++  if (OpSizeFromSrc(Op) != OpSize::i64Bit || Is64BitMode) {
++    RaiseDivideErrors(Op, true);
++  }
++
+   // This loads the divisor
+   Ref Divisor = LoadSourceGPR(Op, Op->Dest, Op->Flags);
+ 
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index a19b5b20135e..ef479f2c1f61 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -3030,6 +3030,9 @@ private:
+   Ref SegmentLoadFaults(Ref Selector, uint32_t SegmentReg);
+   // Raises #GP(0) at this instruction when Fault is non-zero, and continues in a new block otherwise.
+   void RaiseGPIf(FEXCore::X86Tables::DecodedOp Op, Ref Fault);
++  // Raises #DE at this DIV or IDIV when the divisor is zero or the quotient doesn't fit, and continues in a new block
++  // otherwise. Runs before the division, so the fault leaves every register as it was.
++  void RaiseDivideErrors(FEXCore::X86Tables::DecodedOp Op, bool Signed);
+ };
+ 
+ constexpr inline void InstallToTable(auto& FinalTable, const auto& LocalTable) {
+diff --git a/FEXCore/include/FEXCore/Core/SignalDelegator.h b/FEXCore/include/FEXCore/Core/SignalDelegator.h
+index 4386f0c9d92f..7063b18d8dfa 100644
+--- a/FEXCore/include/FEXCore/Core/SignalDelegator.h
++++ b/FEXCore/include/FEXCore/Core/SignalDelegator.h
+@@ -14,10 +14,12 @@ namespace Core {
+     FAULT_SIGSEGV = SIGSEGV,
+     FAULT_SIGTRAP = SIGTRAP,
+     FAULT_SIGILL = SIGILL,
++    FAULT_SIGFPE = SIGFPE,
+ #else
+     FAULT_SIGSEGV = 11,
+     FAULT_SIGTRAP = 5,
+     FAULT_SIGILL = 4,
++    FAULT_SIGFPE = 8,
+ #endif
+   };
+ } // namespace Core
+diff --git a/Source/Windows/Common/Exception.h b/Source/Windows/Common/Exception.h
+index 6bf369be28e5..917847c878f9 100644
+--- a/Source/Windows/Common/Exception.h
++++ b/Source/Windows/Common/Exception.h
+@@ -26,6 +26,10 @@ static inline EXCEPTION_RECORD ReconstructExceptionRecordFromSynchronousFault(FE
+   // Need to translate exception record in synchronous fault handler.
+   switch (Fault.Signal) {
+   case FEXCore::Core::FAULT_SIGILL: Record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION; break;
++  case FEXCore::Core::FAULT_SIGFPE:
++    // #DE: a zero divisor, or a quotient that doesn't fit, see RaiseDivideErrors
++    Record.ExceptionCode = Fault.si_code == 1 ? EXCEPTION_INT_DIVIDE_BY_ZERO : EXCEPTION_INT_OVERFLOW;
++    break;
+   case FEXCore::Core::FAULT_SIGTRAP:
+     switch (Fault.TrapNo) {
+     case FEXCore::X86State::X86_TRAPNO_DB: Record.ExceptionCode = EXCEPTION_SINGLE_STEP; break;
+@@ -161,6 +165,9 @@ static inline EXCEPTION_RECORD HandleGuestException(TMutex& ThreadCreationMutex,
+ 
+   switch (Fault.Signal) {
+   case FEXCore::Core::FAULT_SIGILL: Dst.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION; return Dst;
++  case FEXCore::Core::FAULT_SIGFPE:
++    Dst.ExceptionCode = Fault.si_code == 1 ? EXCEPTION_INT_DIVIDE_BY_ZERO : EXCEPTION_INT_OVERFLOW;
++    return Dst;
+   case FEXCore::Core::FAULT_SIGTRAP:
+     switch (Fault.TrapNo) {
+     case FEXCore::X86State::X86_TRAPNO_DB: Dst.ExceptionCode = EXCEPTION_SINGLE_STEP; return Dst;
