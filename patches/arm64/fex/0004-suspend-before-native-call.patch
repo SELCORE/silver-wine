@@ -1,0 +1,29 @@
+ARM64EC: a thread that is suspended right before it enters native code can get its registers written back
+the entry thunk offset was in x23, which an x64 context has no place for, so it came back as 0: the function ran without its entry thunk and returned to an x64 address as if it was native code (page fault on execute)
+---
+diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
+index 9e8a0e972..5ac425cbb 100644
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -137,15 +137,17 @@ ExitFunctionSuspendResumePoint:
+   // Either return to an exit thunk (return to ARM64EC function) or call an entry thunk (call to ARM64EC function).
+   // It is assumed that a 'blr x16' instruction is only ever used to call into x86 code from an exit thunk, and that all
+   // exported ARM64EC functions have a 4-byte offset to their entry thunk immediately before their first instruction.
++  // InSimulation is clear here, so another thread can suspend this one and write back an x64 context, which zeroes the
++  // ARM64EC ABI-disallowed registers: only use registers which that context holds.
+   mov x17, x9
+   mov w16, #0x200
+   movk w16, #0xd63f, lsl 16 // blr x16
+-  ldursw x23, [x17, #-0x4] // Load either the entry thunk offset or the calling instruction.
+-  cmp w23, w16
++  ldursw x10, [x17, #-0x4] // Load either the entry thunk offset or the calling instruction.
++  cmp w10, w16
+   beq ret_sp_aligned
+ 
+-  and x23, x23, #-0x4
+-  add x17, x17, x23 // Resolve entry thunk address.
++  and x10, x10, #-0x4
++  add x17, x17, x10 // Resolve entry thunk address.
+ 
+   mov x4, sp
+   tbz x4, #3, ret_sp_misaligned
