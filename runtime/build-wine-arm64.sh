@@ -43,7 +43,7 @@
 #   fetch    Mach9's runtime bundle (sha256-pinned), Mach9's scripts and the Wine source at the pins
 #   tools    llvm-mingw (Mach9's pinned release, into $AWORK/llvm-mingw, no sudo) and a check of the rest:
 #            Homebrew with Mach9's pins/brew-formulae, Rust (cargo), Xcode's Metal toolchain
-#   patch    apply ARM64_PATCHES, patches/arm64/upstream/wine, ARM64_EDITS and ARM64_FIXUPS to the Wine source (once; fetch again to
+#   patch    apply ARM64_PATCHES, patches/arm64/upstream/wine, ARM64_EDITS, ARM64_FIXUPS and patches/arm64/own/wine to the Wine source (once; fetch again to
 #            redo). With SILVER_EXPORT=<dir> each edit and fixup is also written as
 #            <dir>/arm64/wine/NNNN-name.patch (patches/ in the repository is that output)
 #   build    Mach9's bin/build-wine.sh (Mesa, GStreamer, Wine, FEX, DXMT, vkd3d-proton). Needs what
@@ -71,7 +71,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta5}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung); a6-beta5 adds wine's own fix for a wineserver that hangs when many processes start at once
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta6}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung); a6-beta5 adds wine's own fix for a wineserver that hangs when many processes start at once; a6-beta6 what a stress test on purpose found: patches/arm64/fex, patches/arm64/own
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -131,13 +131,21 @@ silver_dxmt_encoder_hold
 
 # Fixes taken from other projects as they are, before our own edits. Each file names its source and license.
 UPSTREAM="$HERE/../patches/arm64/upstream"
-apply_upstream() { # wine|dxmt <source tree>
-  local p
-  for p in "$UPSTREAM/$1"/*.patch; do
-    (cd "$2" && patch -p1 --dry-run -s -f < "$p" >/dev/null 2>&1) || die "upstream/$1/${p##*/} does not fit (nothing of it applied)"
+apply_upstream() { apply_files upstream "$1" "$2"; } # wine|dxmt <source tree>
+# Our own fixes that are plain patch files, on top of all edits.
+apply_own() { apply_files own "$1" "$2"; } # wine|dxmt <source tree>
+apply_files() { # upstream|own wine|dxmt <source tree>
+  local p dir="$HERE/../patches/arm64/$1" kind="$1"
+  shift
+  for p in "$dir/$1"/*.patch; do
+    (cd "$2" && patch -p1 --dry-run -s -f < "$p" >/dev/null 2>&1) || die "$kind/$1/${p##*/} does not fit (nothing of it applied)"
     (cd "$2" && patch -p1 -s -f --no-backup-if-mismatch < "$p") || die "patch failed: ${p##*/}"
-    echo "applied upstream/$1/${p##*/}"
+    echo "applied $kind/$1/${p##*/}"
   done
+}
+list_own() { # wine|dxmt: for the source notes
+  local p
+  for p in "$HERE/../patches/arm64/own/$1"/*.patch; do echo "  ${p##*/}: $(sed -n 1p "$p")"; done
 }
 list_upstream() { # wine|dxmt: for the source notes
   local p
@@ -598,6 +606,7 @@ cmd_patch() {
     export_step "${name//_/-}" "${line#*|}"
   done <<< "$ARM64_FIXUPS"
   rm -f "$AWORK/export.index"
+  apply_own wine "$SRC"
   echo "$ENDFIELD_REV $SILVER_ARM64_REV" > "$record"
 }
 
@@ -651,6 +660,7 @@ cmd_dxmt() {
     [ -n "$f" ] || continue
     edit "$f" "$DXMT_SILVER"
   done <<< "$ARM64_DXMT_EDITS"
+  apply_own dxmt "$DXMT_SILVER"
   GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
   GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
     git -C "$DXMT_SILVER" -c commit.gpgsign=false commit -q -a -m "silver-wine edits"
@@ -934,6 +944,8 @@ EOF
     list_upstream wine
     echo "and these edits (functions of runtime/build-wine.sh in silver-palace-launcher), adapted to arm64:"
     sed -e '/^$/d' -e 's/ .*//' -e 's/^/  /' <<< "$ARM64_EDITS"
+    echo "and these fixes of our own (patches/arm64/own/wine of https://github.com/SELCORE/silver-wine):"
+    list_own wine
     echo "All of these changes as one patch against that Wine commit: SOURCES-SILVER.patch next to this file."
     echo "To build them: apply it to that commit and build with Mach9 $MACH9_TAG's bin/build-wine.sh"
     echo "($MACH9_REPO at $MACH9_REV, WINE_SRC=<the patched source>)."
@@ -944,6 +956,8 @@ EOF
       sed -e '/^$/d' -e 's/^/  /' <<< "$ARM64_DXMT_EDITS"
       echo "and these fixes from other projects (patches/arm64/upstream/dxmt there):"
       list_upstream dxmt
+      echo "and these of our own (patches/arm64/own/dxmt there):"
+      list_own dxmt
       echo "as one patch: SOURCES-SILVER-DXMT.patch. To build them: commit it on top of that commit in a clone"
       echo "and run Mach9's bin/build-dxmt.sh with DXMT_REPO=<the clone> DXMT_REF=<the commit>."
       echo "nvngx.dll and nvapi64.dll are Mach9's own. License of DXMT: LGPL 2.1."
