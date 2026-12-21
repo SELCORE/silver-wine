@@ -273,6 +273,7 @@ arm64_tpshell|kernel32: the tpshell int3 stub is x86_64 code in a source of its 
 arm64_ascii_keymap|winemac.drv: while the Mac's keyboard layout has no Latin letters (Korean, Japanese kana, Zhuyin, Cangjie, Russian, Thai, Greek, Arabic, Hebrew, ...) the key map comes from the user's ASCII layout, so W is W for a game; AZERTY, QWERTZ and Dvorak stay as they are (WINE_MAC_NATIVE_KEYMAP=1 turns it off)
 arm64_layout_switch|winemac.drv: a Windows program cannot change the Mac's input source; its request for another keyboard layout is refused and its layout stays the Mac's (the x86_64 base patch grants the layout, but here imm32 gives the keys to the input method by that layout). WINE_MAC_ALLOW_LAYOUT_SWITCH=1 turns it off
 arm64_hidden_pacing|winemac.drv: a hidden, minimized, covered or off-Space window gets at most 60 Metal drawables a second instead of as many as the game can draw (WINE_SILVER_HIDDEN_FPS, 0 turns it off); silver_hidden_pacing of build-wine.sh for this Wine, which has no display link to ask, so macOS's occlusion state is used
+arm64_guard_above_stack|ntdll: a guard page right above the thread's own stack raises its exception; the page after the end counted as stack, so the guard was dropped without a word
 "
 
 # With SILVER_EXPORT=<dir>, each step of the patch command is also written as a patch file: the tree
@@ -337,6 +338,26 @@ C
   rm -f "$d/Makefile.in.bak"
   grep -q '^	tpshell_x64.c \\$' "$d/Makefile.in" || die "kernel32/Makefile.in: tpshell_x64.c not added"
   echo "applied arm64 fixup: tpshell int3 stub as x86_64 code (kernel32/tpshell_x64.c)"
+}
+
+# is_inside_thread_stack() lets the end in, which is right for a stack pointer but not for a page: the
+# block Windows programs get next is often the one above their stack.
+arm64_guard_above_stack() {
+  python3 -I - "$SRC/dlls/ntdll/unix/virtual.c" <<'PY' || die "virtual.c is not as arm64_guard_above_stack expects"
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+old = '''        if (!is_inside_thread_stack( data, page, &stack_info ))
+        {
+            set_page_vprot_bits( page, host_page_size, 0, VPROT_GUARD );'''
+new = '''        /* the end counts as inside for a stack pointer, but the page there is not part of the stack */
+        if (!is_inside_thread_stack( data, page, &stack_info ) || page >= (char *)stack_info.end)
+        {
+            set_page_vprot_bits( page, host_page_size, 0, VPROT_GUARD );'''
+if s.count(old) != 1:
+    sys.exit(1)
+open(p, 'w', encoding='utf-8').write(s.replace(old, new))
+PY
 }
 
 # The next two are ascii-keymap and no-layout-switch of the base patches build-wine.sh takes from

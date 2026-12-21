@@ -1,0 +1,17 @@
+arm64-guard-above-stack
+ntdll: a guard page right above the thread's own stack raises its exception; the page after the end counted as stack, so the guard was dropped without a word
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index b058ded..5f0e142 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -4982,7 +4982,8 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+     if ((!data || !is_inside_signal_stack( data, stack )) && (vprot & VPROT_GUARD))
+     {
+         struct thread_stack_info stack_info;
+-        if (!is_inside_thread_stack( data, page, &stack_info ))
++        /* the end counts as inside for a stack pointer, but the page there is not part of the stack */
++        if (!is_inside_thread_stack( data, page, &stack_info ) || page >= (char *)stack_info.end)
+         {
+             set_page_vprot_bits( page, host_page_size, 0, VPROT_GUARD );
+             mprotect_range( page, host_page_size, 0, 0 );
