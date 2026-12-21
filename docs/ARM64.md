@@ -138,12 +138,30 @@ a6-beta4 (built and tested on one mac, not released, not played): a6-beta3 + a n
 - same disk cache version, other code: whoever set `FEX_DISKCACHE=1` on a6-beta2/3 should empty `AppData/Local/fex-emu/DiskCache` once. it's off by default
 - left out: FEX-Emu 74270a7 (32 bit, suspended while holding a lock). doesn't apply, and athei's fork already handles that case its own way (a3d06b6)
 
-a6-beta5 (sources only, not built yet): a6-beta4 + two wine commits. stability, not fps.
+a6-beta5 (built and tested on one mac, not released, not played): a6-beta4 + two wine commits. stability, not fps.
 
 | from | commit | license | what |
 |---|---|---|---|
 | wine | ccb929c | LGPL 2.1+ | the port lookup doesn't leave an old error behind when it worked |
 | wine | 079aa87 | LGPL 2.1+ | when several processes start at the same moment, the server keeps the port messages of the others instead of throwing them away. that was the hang from the a6-beta4 notes |
+
+a6-beta6 (not released, not played): a6-beta5 + what came out of breaking it on purpose with small test programs, 64 and 32 bit, no window. stability, not fps.
+
+| where | what was wrong |
+|---|---|
+| `patches/arm64/fex` | freeze when threads start and end at the same time |
+| `patches/arm64/fex` | single step skipped the instruction after a `ret` |
+| `patches/arm64/fex` | dividing by zero (or a result that doesn't fit) didn't raise the exception |
+| `arm64_guard_above_stack` | a guard page right above the stack broke exceptions |
+| `own/dxmt/0001` | dx11 occlusion queries sometimes said 0 for something visible (64 bit) |
+| `own/wine/0001` | a program couldn't handle its own stack overflow, the thread just died |
+| `own/wine/0002` | the stack of a thread killed with `TerminateThread` was never freed |
+| `own/wine/0003` | debug registers of 64 bit threads always read 0 |
+| `upstream/wine/0007` | athei/wine, LGPL 2.1+: code changed through a second mapping of the same memory kept running the old version |
+
+- no idea if the game runs into any of these
+- 28 KB less of each stack is usable, wine keeps it for the overflow handler
+- still open: hardware breakpoints don't fire in 64 bit code. a killed 64 bit thread gives its stack back but not fex's own memory for it. `SetThreadStackGuarantee` above 32 KB still gives about 32 KB
 
 ## todo
 

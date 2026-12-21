@@ -66,6 +66,7 @@ build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's
 - **arm64_hidden_pacing** (a6-beta3) - winemac. silver_hidden_pacing for mach9's winemac, uses the window's occlusion state because there is no display link to ask
 - **kosmickrisp-disk-cache** (a4) - mesa, the vulkan driver under vkd3d-proton. keeps the shaders it converted to metal on disk, before that it redid all of them at every start. off unless `MESA_SHADER_CACHE_DIR` is set, see [ARM64.md](ARM64.md). this one is a real patch file (`patches/arm64/mesa`), not an edit function
 - **patches/arm64/upstream** (a6) - fixes from other projects, applied before the edits, each file says where it's from and its license. list in [ARM64.md](ARM64.md)
+- **patches/arm64/own**, **patches/arm64/fex** (a6-beta6) - our own fixes as patch files, applied last. what each one is for: the first lines of the file and [ARM64.md](ARM64.md)
 
 ## engine defaults
 
