@@ -71,7 +71,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta4}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung)
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -85,7 +85,7 @@ BASE_SHA256=59ad449a083849a3e08cd6211b73f41812b4a6764be35bd067bdaab1c39b440c
 # Mach9's other forks are pinned by branch in its pins/*.ref; these are the commits those branches
 # were at for v0.8.0's scripts, passed to its build as *_REF so a rebuild gets the same sources.
 # v0.8.0 itself had FEX babdaa53 and DXMT 1308b66e; since a6 both are a few fixes newer (docs/ARM64.md).
-FEX_REF="${FEX_REF:-a51beb137fe357bd724a40a4fb5077601fed89fa}"
+FEX_REF="${FEX_REF:-0d4222b68e057d3e0c94de7035224ddeb782cfa0}"
 DXMT_REF="${DXMT_REF:-34473a5e3e3b1bec8b478b5a5fbb22f041e14adb}"
 
 # The commit Mach9's bundle has its Vulkan driver from ("Mesa 27.0.0-devel (git-ec4684d478)" in it).

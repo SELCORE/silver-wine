@@ -122,6 +122,19 @@ a6-beta3 (2026-12-21, on the beta server, not played yet): a6-beta2 +
 
 checked without the game or a window: everything a6-beta2 passed, plus a program that writes silence late (buffer 60 ms instead of 32, the gaps show up in the `silver-audio:` lines) and Endfield_FineWine's netstate.c (2000 calls in ~0 us each after the first). not checked: the hidden window pacing and the display re-read (need a window), whether the fade really stops the clicks, whether the game calls InternetGetConnectedState at all
 
+a6-beta4 (sources only, not built yet): a6-beta3 + a newer FEX, nothing else. stability, not fps.
+
+| from | commit | license | what |
+|---|---|---|---|
+| athei/FEX | b361154 | MIT | a thread spinning in a loop like `pause; cmp; je` never got to a suspend check, so `ExitProcess` and `GetThreadContext` waited for it forever. now every backward jump checks |
+| athei/FEX | fec9740 | MIT | code patched through a second mapping of the same memory. does nothing here: it needs a wine that knows `MemoryWineSharedWrite`, ours says no and FEX goes on as before |
+| athei/FEX | 0d4222b | MIT | disk cache version again (the same number as a51beb1 had) |
+
+- the hang is real on a6-beta3: a small program with one such thread never exits, 64 and 32 bit. no idea if the game has a loop like that
+- only the two FEX dlls change. mach9's unix halves still fit, that code is the same
+- same disk cache version, other code: whoever set `FEX_DISKCACHE=1` on a6-beta2/3 should empty `AppData/Local/fex-emu/DiskCache` once. it's off by default
+- left out: FEX-Emu 74270a7 (32 bit, suspended while holding a lock). doesn't apply, and athei's fork already handles that case its own way (a3d06b6)
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
