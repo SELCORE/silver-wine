@@ -1,0 +1,94 @@
+msvcrt: strlen and memchr 16 bytes at a time on arm64 and arm64ec
+loads aligned to 16, so none reaches into the next page; bytes of the block before the start or after the end are ignored. from an x86_64 program 1 KiB: strlen 278 -> 27 ns, memchr 282 -> 33 ns. written for silver-wine (compare a block, take the lowest set bit of the 64-bit halves), no code from another project. lgpl-2.1-or-later
+---
+--- a/dlls/msvcrt/string.c
++++ b/dlls/msvcrt/string.c
+@@ -1559,14 +1559,73 @@
+     return _atoldbl_l( value, str, NULL );
+ }
+ 
++#if defined(__aarch64__) || defined(__arm64ec__)
++/* Searches 16 bytes at a time with loads aligned to 16, so a load never reaches into the next page.
++ * A compare gives 0xff for each matching byte; as two 64-bit halves, the lowest set bit is the first
++ * match (little endian). */
++typedef unsigned char scan_v16 __attribute__((vector_size(16)));
++typedef UINT64 scan_v2 __attribute__((vector_size(16)));
++
++/* offset of the first byte of the aligned block at p equal to c, ignoring the first skip bytes;
++ * 16 if there is none */
++static inline unsigned int scan_block( const unsigned char *p, scan_v16 c, unsigned int skip )
++{
++    scan_v2 m = (scan_v2)(*(const scan_v16 *)p == c);
++    UINT64 lo = m[0], hi = m[1];
++
++    if (skip >= 8) { lo = 0; hi &= ~(UINT64)0 << ((skip - 8) * 8); }
++    else if (skip) lo &= ~(UINT64)0 << (skip * 8);
++    if (lo) return __builtin_ctzll( lo ) / 8;
++    if (hi) return 8 + __builtin_ctzll( hi ) / 8;
++    return 16;
++}
++
++static size_t arm64_strlen( const char *str )
++{
++    const unsigned char *p = (const unsigned char *)((ULONG_PTR)str & ~(ULONG_PTR)15);
++    scan_v16 zero = {0};
++    unsigned int i = scan_block( p, zero, (ULONG_PTR)str & 15 );
++
++    while (i == 16)
++    {
++        p += 16;
++        i = scan_block( p, zero, 0 );
++    }
++    return (const char *)p + i - str;
++}
++
++static void *arm64_memchr( const void *ptr, int c, size_t n )
++{
++    const unsigned char *start = ptr, *p = (const unsigned char *)((ULONG_PTR)ptr & ~(ULONG_PTR)15);
++    scan_v16 v = {0};
++    unsigned int i;
++
++    if (!n) return NULL;
++    v += (unsigned char)c;
++    i = scan_block( p, v, (ULONG_PTR)ptr & 15 );
++    for (;;)
++    {
++        /* the block may go past the end: a match there doesn't count */
++        if (i < 16) return (size_t)(p + i - start) < n ? (void *)(p + i) : NULL;
++        p += 16;
++        if ((size_t)(p - start) >= n) return NULL;
++        i = scan_block( p, v, 0 );
++    }
++}
++#endif
++
+ /*********************************************************************
+  *              strlen (MSVCRT.@)
+  */
+ size_t __cdecl strlen(const char *str)
+ {
++#if defined(__aarch64__) || defined(__arm64ec__)
++    return arm64_strlen( str );
++#else
+     const char *s = str;
+     while (*s) s++;
+     return s - str;
++#endif
+ }
+ 
+ /******************************************************************
+@@ -3379,10 +3438,14 @@
+  */
+ void* __cdecl memchr(const void *ptr, int c, size_t n)
+ {
++#if defined(__aarch64__) || defined(__arm64ec__)
++    return arm64_memchr(ptr, c, n);
++#else
+     const unsigned char *p = ptr;
+ 
+     for (p = ptr; n; n--, p++) if (*p == (unsigned char)c) return (void *)(ULONG_PTR)p;
+     return NULL;
++#endif
+ }
+ 
+ /*********************************************************************
