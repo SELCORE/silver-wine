@@ -814,7 +814,9 @@ cmd_install() {
 }
 
 # The Wine modules the patches touch, from the files that differ from the pinned commit:
-# dlls/<module>/... -> <module>, server/... -> wineserver.
+# dlls/<module>/... -> <module>, server/... -> wineserver. ucrtbase is built from dlls/msvcrt's sources
+# (PARENTSRC) and is the C runtime x86 programs use (vcruntime140 forwards to it), so a change to msvcrt
+# replaces it too; the older msvcr* made the same way stay Mach9's.
 changed_modules() {
   local f
   while IFS= read -r f; do
@@ -822,7 +824,7 @@ changed_modules() {
       dlls/*/*) f="${f#dlls/}"; echo "${f%%/*}" ;;
       server/*) echo wineserver ;;
     esac
-  done < <(git -C "$SRC" diff --name-only "$WINE_REV") | sort -u
+  done < <(git -C "$SRC" diff --name-only "$WINE_REV") | awk '{ print } $0 == "msvcrt" { print "ucrtbase" }' | sort -u
 }
 
 # A build leaves the home folder's path in debug information, __FILE__ strings and C++ names made from
