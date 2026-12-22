@@ -1,0 +1,149 @@
+FEX: hardware tso stays on during 24 short system calls (waits, events, queries, close) instead of a trap to switch it off and another to switch it back
+running native code with hardware tso is always correct, only a bit slower. kcall: VirtualQuery 508 -> 400 ns, SetEvent+Wait 965 -> 555 ns. FEX_TSOKEEPON=0 turns it off
+---
+diff --git a/FEXCore/Source/Interface/Config/Config.json.in b/FEXCore/Source/Interface/Config/Config.json.in
+index c80cbd5c4..0d71f0c9a 100644
+--- a/FEXCore/Source/Interface/Config/Config.json.in
++++ b/FEXCore/Source/Interface/Config/Config.json.in
+@@ -623,6 +623,14 @@
+           "Highly likely to break any multithreaded application if disabled."
+         ]
+       },
++      "TSOKeepOn": {
++        "Type": "bool",
++        "Default": "true",
++        "AffectsCodeGen": "false",
++        "Desc": [
++          "macOS, x86-64 programs: keep hardware TSO on during short system calls instead of switching it off and on."
++        ]
++      },
+       "VectorTSOEnabled": {
+         "Type": "bool",
+         "Default": "false",
+diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
+index 7ea06ef7d..9e8a0e972 100644
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -177,7 +177,7 @@ ExitFunctionSuspendPoint:
+   // and x10-x17 are free as the originals overwrite them. The stack pointer is 16-byte aligned as these are called
+   // from ARM64EC code. There is no unwind information: nothing can raise an exception here, and only a stack walk of
+   // a thread suspended at the trap would see the caller's stack pointer 0x70 off, as with ExitFunctionEC.
+-.macro TSO_DISPATCHER_WRAPPER Name, Orig
++.macro TSO_DISPATCHER_WRAPPER Name, Orig, KeepOn=0
+ .global \Name
+ \Name:
+   hint 34 // bti c
+@@ -189,6 +189,18 @@ ExitFunctionSuspendPoint:
+   cbz x16, 2f
+   ldr w17, [x16, #0x4] // CpuStateFrame::HardwareTSOState
+   tbz w17, #0, 2f // Only On (1) has bit 0 set
++.if \KeepOn
++  // Short syscalls (HardwareTSOKeepOn, indexed by the syscall number in x8) leave the thread and its state On: running
++  // native code with hardware TSO is always correct and only a bit slower, while each switch costs a trap, and the JIT
++  // entry after the syscall would need a second one. No instruction here may change NZCV.
++  lsr x17, x8, #9
++  cbnz x17, 1f
++  adrp x17, HardwareTSOKeepOn
++  add x17, x17, #:lo12:HardwareTSOKeepOn
++  ldrb w17, [x17, x8]
++  cbnz w17, 2f
++1:
++.endif
+   str wzr, [x16, #0x4] // CpuStateFrame::HardwareTSOState = Off, before the trap (see HardwareTSO.h)
+   stp x29, x30, [sp, #-0x70]!
+   stp x0, x1, [sp, #0x10]
+@@ -216,7 +228,7 @@ ExitFunctionSuspendPoint:
+   br x16
+ .endm
+ 
+-TSO_DISPATCHER_WRAPPER TSOSyscallDispatcher, TSOOrigSyscallDispatcher
++TSO_DISPATCHER_WRAPPER TSOSyscallDispatcher, TSOOrigSyscallDispatcher, 1
+ TSO_DISPATCHER_WRAPPER TSOUnixCallDispatcher, TSOOrigUnixCallDispatcher
+ 
+   // This table will contain all of the possible SVC #x instructions that we might need.
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index b1b564ec2..70981c76e 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -106,6 +106,8 @@ extern void* TSOSyscallDispatcher;
+ extern void* TSOUnixCallDispatcher;
+ void* TSOOrigSyscallDispatcher;
+ void* TSOOrigUnixCallDispatcher;
++// Set for the syscalls that don't switch the thread off, indexed by syscall number, see Module.S
++uint8_t HardwareTSOKeepOn[0x200];
+ 
+ [[noreturn]]
+ void JumpSetStack(uintptr_t PC, uintptr_t SP);
+@@ -366,6 +368,35 @@ void PatchCallChecker() {
+   WriteModuleRVA(Module, CHPEMetadata->__os_arm64x_dispatch_icall_cfg, &CheckCall);
+ }
+ 
++// Syscalls that games make very often and whose native part is short, or only waits in the kernel. Anything that copies
++// or computes much, or creates threads and processes (which may inherit the state), is left out.
++constexpr std::array<const char*, 24> HardwareTSOKeepOnSyscalls {
++  "NtAlertMultipleThreadByThreadId",
++  "NtAlertThreadByThreadId",
++  "NtClearEvent",
++  "NtClose",
++  "NtDelayExecution",
++  "NtProtectVirtualMemory",
++  "NtQueryEvent",
++  "NtQueryInformationProcess",
++  "NtQueryInformationThread",
++  "NtQueryPerformanceCounter",
++  "NtQuerySystemTime",
++  "NtQueryVirtualMemory",
++  "NtReleaseMutant",
++  "NtReleaseSemaphore",
++  "NtRemoveIoCompletion",
++  "NtRemoveIoCompletionEx",
++  "NtResetEvent",
++  "NtSetEvent",
++  "NtSetIoCompletion",
++  "NtSignalAndWaitForSingleObject",
++  "NtWaitForAlertByThreadId",
++  "NtWaitForMultipleObjects",
++  "NtWaitForSingleObject",
++  "NtYieldExecution",
++};
++
+ // Fills in the syscall numbers necessary to call *Native variants of syscalls from FEX under wine.
+ void ParseWineSyscallNumbers(HMODULE NtDll) {
+   ULONG Size;
+@@ -400,6 +431,11 @@ void ParseWineSyscallNumbers(HMODULE NtDll) {
+ 
+   for (auto it = SyscallTable.begin(); it != SyscallTableEnd; it++) {
+     uint32_t CurSyscallId = static_cast<uint32_t>(std::distance(SyscallTable.begin(), it));
++    for (const char* Name : HardwareTSOKeepOnSyscalls) {
++      if (strcmp(it->Name, Name) == 0) {
++        HardwareTSOKeepOn[CurSyscallId] = 1;
++      }
++    }
+     if (strcmp(it->Name, "NtContinue") == 0) {
+       WineNtContinueSyscallId = CurSyscallId;
+     } else if (strcmp(it->Name, "NtAllocateVirtualMemoryEx") == 0) {
+@@ -499,6 +535,11 @@ void InstallHardwareTSOHooks(HMODULE NtDll) {
+     return;
+   }
+ 
++  FEX_CONFIG_OPT(KeepOn, TSOKEEPON);
++  if (!KeepOn()) {
++    std::fill(std::begin(HardwareTSOKeepOn), std::end(HardwareTSOKeepOn), 0);
++  }
++
+   // Both are writable ntdll data that the ARM64EC syscall and unix call thunks load on every call. Modules that copy
+   // them before this point bypass the hooks, which only keeps their threads on longer.
+   if (const auto Ptr = reinterpret_cast<void**>(GetProcAddress(NtDll, "__wine_syscall_dispatcher"))) {
+diff --git a/Source/Windows/Common/HardwareTSO.h b/Source/Windows/Common/HardwareTSO.h
+index b399f1cd2..39ce098f2 100644
+--- a/Source/Windows/Common/HardwareTSO.h
++++ b/Source/Windows/Common/HardwareTSO.h
+@@ -15,6 +15,8 @@ struct CpuStateFrame;
+ // host cannot switch threads, software TSO stays in use. If switching a thread on fails later, the process is
+ // terminated, as it cannot run its code safely.
+ //
++// Short syscalls are not worth the two traps and leave the thread on (HardwareTSOKeepOn in ARM64EC/Module.cpp).
++//
+ // The state of each thread is kept in CpuStateFrame::HardwareTSOState. Only this file and the ARM64EC assembly in
+ // Module.S change it, so that it is never On while the thread is off: On is stored only after a successful trap that
+ // switches the thread on, and Off is stored before the trap that switches it off. The reverse mismatch (on, but Off)

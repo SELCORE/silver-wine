@@ -1,5 +1,6 @@
 msvcrt: memmove/memcpy with 16 byte loads and stores on arm64 and arm64ec
 the generic one moves 8 bytes a step and shifts unaligned data; x86 programs on arm64ec use it (vcruntime140 forwards memcpy to ucrtbase). 1-64 KiB copies from an x86_64 program take half the time, 8-200 bytes 3-7 ns less. lgpl-2.1-or-later
+written for silver-wine; overlapping head and tail loads with all loads of a piece before its stores is the usual memmove technique, no code is taken from another project
 ---
 --- a/dlls/msvcrt/string.c
 +++ b/dlls/msvcrt/string.c
