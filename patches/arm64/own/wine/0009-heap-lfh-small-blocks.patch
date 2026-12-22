@@ -1,0 +1,17 @@
+ntdll: the low fragmentation heap also takes 1-4 KiB blocks once a size class is busy
+wine turned on classes above 1 KiB only when more than 4 MiB of them were live, so threads allocating 1-4 KiB blocks
+queued on the heap lock. arm64, 1/4/8 threads: 42M/2.6M/1.4M -> 76M/260M/246M calls a second, +16 MB with 8 threads.
+the same edit as silver_heap_lfh in the standard silver wine.
+---
+diff --git a/dlls/ntdll/heap.c b/dlls/ntdll/heap.c
+--- a/dlls/ntdll/heap.c
++++ b/dlls/ntdll/heap.c
+@@ -1983,6 +1983,8 @@
+     if (bin == heap->bins && alloc > 0x10) enable = TRUE;
+     else if (bin - heap->bins < 0x30 && alloc > 0x800) enable = TRUE;
+     else if (bin - heap->bins < 0x30 && alloc - freed > 0x10) enable = TRUE;
++    /* up to 4 KiB: 17 live blocks or 4096 allocations */
++    else if (block_size <= 0x1000 && (alloc > 0x1000 || alloc - freed > 0x10)) enable = TRUE;
+     else if (alloc - freed > 0x400000 / block_size) enable = TRUE;
+     if (!enable) return;
+ 

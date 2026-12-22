@@ -1,0 +1,79 @@
+ntdll: timed waits and Sleep of up to 40 ms end within about 0.1 ms of their time instead of up to 2 ms late
+macos ends a ulock wait or nanosleep late by about a quarter of its length, 2 ms at most. msync waits ask for that
+much less and wait again for what is left; a relative Sleep of 0.3-40 ms sleeps two thirds of what is left until
+its deadline (QPC). never early. arm64, 150 waits each: 1/4/8/16 ms waits p50 265/1017/2018/2031 us late -> 17/17/22/34.
+---
+diff --git a/dlls/ntdll/unix/msync.c b/dlls/ntdll/unix/msync.c
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -89,6 +89,14 @@
+     return now.QuadPart;
+ }
+ 
++/* macOS ends a ulock wait late by a quarter of its length, 2 ms at most (timer coalescing). For a wait
++ * of up to 40 ms ask for that much less; the caller waits again for what is left, the last 0.3 ms as it is */
++static inline ULONGLONG silver_wait_slice( ULONGLONG ns )
++{
++    if (ns <= 300000 || ns > 40000000) return ns;
++    return ns >= 10000000 ? ns - 2000000 : ns / 5 * 4;
++}
++
+ static LONGLONG update_timeout( const struct deadline *deadline )
+ {
+     LONGLONG timeleft = deadline->end - deadline_now( deadline->monotonic );
+@@ -450,9 +458,10 @@
+             if (!ns_timeleft) return STATUS_TIMEOUT;
+         }
+         if (is_event( obj_shm ))
+-            ret = ulock_wait( UL_COMPARE_AND_WAIT64_SHARED | ULF_NO_ERRNO, obj_shm, word, ns_timeleft );
++            ret = ulock_wait( UL_COMPARE_AND_WAIT64_SHARED | ULF_NO_ERRNO, obj_shm, word, silver_wait_slice( ns_timeleft ) );
+         else
+-            ret = ulock_wait( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, obj_shm, val, ns_timeleft );
++            ret = ulock_wait( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, obj_shm, val, silver_wait_slice( ns_timeleft ) );
++        if (ret == -ETIMEDOUT && end && update_timeout( end )) ret = -EINTR;  /* woke before the deadline */
+     } while (ret == -EINTR || ret == -EFAULT);
+ 
+     if (ret == -ETIMEDOUT)
+@@ -534,10 +543,11 @@
+                 return STATUS_TIMEOUT;
+             }
+         }
+-        ret = ulock_wait( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, addr, 1, ns_timeleft );
++        ret = ulock_wait( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, addr, 1, silver_wait_slice( ns_timeleft ) );
+         val = __atomic_load_n( addr, __ATOMIC_ACQUIRE );
+         if (!val)
+             break;
++        if (ret == -ETIMEDOUT && end && update_timeout( end )) ret = -EINTR;  /* woke before the deadline */
+     } while (ret == -EINTR || ret == -EFAULT);
+ 
+     server_remove_wait( data, &wait );
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2655,6 +2655,26 @@
+         struct timespec ts, rem;
+         timeout_t diff = -timeout->QuadPart;
+ 
++        if (diff > 3000 && diff <= 400000)
++        {
++            /* macOS ends the sleep late by up to half of it: ask for two thirds, then sleep the rest */
++            LARGE_INTEGER now;
++            LONGLONG end;
++
++            NtQueryPerformanceCounter( &now, NULL );
++            end = now.QuadPart + diff;
++            for (;;)
++            {
++                diff = end - now.QuadPart;
++                if (diff <= 0) break;
++                if (diff > 3000) diff = diff / 3 * 2;
++                ts.tv_sec  = diff / TICKSPERSEC;
++                ts.tv_nsec = (diff % TICKSPERSEC) * 100;
++                nanosleep( &ts, NULL );
++                NtQueryPerformanceCounter( &now, NULL );
++            }
++            return STATUS_SUCCESS;
++        }
+         ts.tv_sec  = diff / TICKSPERSEC;
+         ts.tv_nsec = (diff % TICKSPERSEC) * 100;
+         while (nanosleep( &ts, &rem ) == -1 && errno == EINTR)
