@@ -1,0 +1,111 @@
+ntdll: a thread killed while it holds a wait-on-address queue lock no longer leaves the lock taken (64 bit)
+TerminateThread suspends the thread first. when the suspend came while the thread held the queue lock of
+WaitOnAddress, a condition variable or an srw lock, the kill ended it inside the suspend wait and every later wait or
+wake on that queue spun forever. a thread in the lock now only gets marked to end and ends itself right after it
+unlocks. not for wow64 threads: fex ends those itself when the suspend wait fails. old, plain mach9 has it too.
+---
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -847,15 +847,33 @@
+     return &futex_queues[(val >> 4) % ARRAY_SIZE(futex_queues)];
+ }
+ 
++/* A thread killed while it holds a queue lock would leave the lock taken and every later wait or wake
++ * at that queue would spin forever. While a thread holds a lock (or is taking it) it marks byte 0 of
++ * TEB->ReservedForCodeCoverage; the unix side sees it and, instead of ending the thread, only sets
++ * byte 1, and the thread ends itself right after it unlocks. A thread that waits for the lock is not
++ * marked between its tries, so it can be killed there as before. Only 64-bit TEBs are looked at:
++ * under wow64, fex ends a killed thread on its own, see silver_futex_kill_deferred. */
+ static void spin_lock( LONG *lock )
+ {
+-    while (InterlockedCompareExchange( lock, -1, 0 ))
++    volatile UCHAR *mark = (volatile UCHAR *)&NtCurrentTeb()->ReservedForCodeCoverage;
++
++    for (;;)
++    {
++        mark[0] = 1;
++        if (!InterlockedCompareExchange( lock, -1, 0 )) return;
++        mark[0] = 0;
++        if (mark[1]) NtTerminateThread( NtCurrentThread(), 0 );
+         YieldProcessor();
++    }
+ }
+ 
+ static void spin_unlock( LONG *lock )
+ {
++    volatile UCHAR *mark = (volatile UCHAR *)&NtCurrentTeb()->ReservedForCodeCoverage;
++
+     InterlockedExchange( lock, 0 );
++    mark[0] = 0;
++    if (mark[1]) NtTerminateThread( NtCurrentThread(), 0 );
+ }
+ 
+ /* called with the queue locked; may unlock it while it gets a new page */
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -189,7 +189,11 @@
+  */
+ static unsigned int server_ended_thread( int status )
+ {
+-    if (!is_macos_main_thread()) abort_thread( status );
++    if (!is_macos_main_thread())
++    {
++        if (silver_futex_kill_deferred( NtCurrentTeb() )) return STATUS_THREAD_IS_TERMINATING;
++        abort_thread( status );
++    }
+     main_thread_ended = TRUE;
+     return STATUS_THREAD_IS_TERMINATING;
+ }
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -1663,6 +1663,11 @@
+         return;
+     }
+     if (is_inside_syscall( data, SP_sig(sigcontext) )) abort_thread(0);
++    if (silver_futex_kill_deferred( data->teb ))
++    {
++        leave_handler( data, sigcontext );
++        return;
++    }
+     user_mode_abort_thread( 0, get_syscall_frame( data ));
+ }
+ 
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1670,6 +1670,21 @@
+ }
+ 
+ 
++/* a thread in one of ntdll's wait-on-address queue locks (see spin_lock in ../sync.c) has byte 0 of
++ * ReservedForCodeCoverage set in its TEB. Killed there, by a SIGQUIT or while a signal handler that
++ * interrupted the lock waits for the server (TerminateThread suspends the thread first), it is only
++ * marked to end (byte 1) and ends itself when it leaves the lock, so the lock is not left taken.
++ * The 32-bit TEB of a wow64 thread is not looked at: fex ends such a thread itself when its suspend
++ * wait fails, so it would never get back to its unlock. */
++BOOL silver_futex_kill_deferred( TEB *teb )
++{
++    volatile UCHAR *mark = (volatile UCHAR *)&teb->ReservedForCodeCoverage;
++
++    if (!mark[0]) return FALSE;
++    mark[1] = 1;
++    return TRUE;
++}
++
+ /**********************************************************************
+  *           wait_suspend
+  *
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -325,6 +325,7 @@
+ extern void DECLSPEC_NORETURN abort_process( int status );
+ extern void DECLSPEC_NORETURN exit_process( int status );
+ extern void wait_suspend( CONTEXT *context );
++extern BOOL silver_futex_kill_deferred( TEB *teb );
+ extern NTSTATUS send_debug_event( struct thread_data *data, EXCEPTION_RECORD *rec,
+                                   CONTEXT *context, BOOL first_chance );
+ extern NTSTATUS set_thread_context( HANDLE handle, const void *context, BOOL *self, USHORT machine );
