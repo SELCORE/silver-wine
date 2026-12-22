@@ -182,6 +182,23 @@ a6-beta7 (2026-12-22, built and tested on one mac, not uploaded, not played): a6
 - killing a thread while it is still in `DLL_THREAD_ATTACH` leaves the loader lock held and the process can't exit. windows does the same, it's not a bug here, but tests must only kill running threads
 - still open: a killed 64 bit thread still leaves about 2 MB committed in wine itself. hardware breakpoints in 64 bit code. hardware tso kept on during short syscalls is not in this package (the speed gain didn't show up clearly when measured again)
 
+a6-beta9 (2026-12-23): a6-beta8 without `upstream/wine/0007` (the MemoryWineSharedWrite answer). nothing else changes.
+
+a6-beta6 to a6-beta8 started the game at 1 to 2 fps from its first frame and never got to its shader work. found with game starts on a copy of the data folder, one per build (time from the swapchain to the first pipeline lines, metal compiler cpu, game cpu):
+
+| build | first pipeline lines | metal compiler | game cpu |
+|---|---|---|---|
+| a6-beta3 | +24 s | ~970% | ~340% |
+| a6-beta6, a6-beta8 | none in 75 s | 0% | ~180% |
+| a6-beta8 with a6-beta3's fex dlls | +24 s | ~930% | ~360% |
+| a6-beta8 with a6-beta5's fex dlls | none in 75 s | 0% | ~180% |
+| a6-beta9 | +24 s | ~660-980% for 150 s | ~360% |
+
+- the fex in a6-beta4 (athei fec9740) checks the code of section views another mapping can write, before every block runs, until the process flushes such a view. it only does that when wine answers MemoryWineSharedWrite, which our 0007 did from a6-beta6. the game never flushes one
+- without the answer fex treats these views as on a6-beta5 and before: code patched through a second mapping without FlushInstructionCache can run stale again. nothing we know needs that
+- the test that would have caught it without the game: `runtime/test/arm64-shw.c` (small functions run from a never-flushed view of a section without a file). a6-beta8 1.30x slower than private memory, a6-beta5 and a6-beta9 1.04-1.08x. the earlier two-mapping test flushed once at its start, which turns the checks off
+- a6-beta3's mesa (a6-beta6 has the same driver file) and the rest of wine are not it: a6-beta6 is slow with a6-beta3's driver, a6-beta8 is fast with only the fex dlls swapped
+
 a6-beta8 (2026-12-22, built and tested on one mac, not played): a6-beta7 + three wait fixes from the next round. stability only, same speed.
 
 | where | what was wrong |
