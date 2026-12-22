@@ -182,6 +182,20 @@ a6-beta7 (2026-12-22, built and tested on one mac, not uploaded, not played): a6
 - killing a thread while it is still in `DLL_THREAD_ATTACH` leaves the loader lock held and the process can't exit. windows does the same, it's not a bug here, but tests must only kill running threads
 - still open: a killed 64 bit thread still leaves about 2 MB committed in wine itself. hardware breakpoints in 64 bit code. hardware tso kept on during short syscalls is not in this package (the speed gain didn't show up clearly when measured again)
 
+a6-beta8 (2026-12-22, built and tested on one mac, not played): a6-beta7 + three wait fixes from the next round. stability only, same speed.
+
+| where | what was wrong |
+|---|---|
+| `own/wine/0004` | msync: `WaitForMultipleObjects` with wait-all on a mutex whose owner had exited never returned, not even at its timeout (6 of 6 runs hung, plain mach9 too). now it returns abandoned |
+| `own/wine/0004` | msync: wait-any on two handles of the same object reported the second one (41 to 426 times in 100000 waits); windows reports the first. now 0 |
+| `own/wine/0005` | a thread killed while it waited in a condition variable, an srw lock or `WaitOnAddress` crashed the next thread that waited at that address. its wait entry was on its stack, which 0002 frees since a6-beta6. the entries are now in memory of their own. a6-beta7 crashed in 6 of 6 runs, now 40 of 40 clean per arch |
+| build | mach9's own mesa is pinned to `MESA_REV`; its default branch moved and a rebuild picked up a newer mesa. same mesa as a6-beta7 |
+
+- no idea if the game runs into any of these
+- checked without the game: the beta7 set (s1 468 of 468, dx11/dx12 96 of 96 with the same pictures, i1 64 of 64, the hardware tso set 56 of 56), and new ones: suspend, apc, abandoned mutexes across processes, waits at exit, named pipes, shared mappings, 2 runs each, both archs, all clean. killed waiters 40 runs per arch, 200 exits, 6 rounds of many processes starting at once (as fast as a6-beta7)
+- old, still open (plain mach9 has it): killing threads that wait in a condition variable or at an address while another thread keeps waking them can leave the waking thread stuck. windows doesn't promise anything when a thread is killed there either
+- dropped: hardware tso kept on during short syscalls. measured again with care, between -3.6% and +0.6%, no clear gain
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
