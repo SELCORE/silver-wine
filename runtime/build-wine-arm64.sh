@@ -918,6 +918,8 @@ cmd_package() {
     else
       case "$m" in *.*) n="$m" ;; *) n="$m.dll" ;; esac
       for f in "aarch64-windows/$n" "i386-windows/$n" "aarch64-unix/${m%.*}.so"; do
+        # the C runtime patches are for arm64 and arm64ec code only: 32-bit programs keep Mach9's
+        case "$m:$f" in msvcrt:i386-*|ucrtbase:i386-*) continue ;; esac
         [ -f "$lib/$f" ] && [ -f "$from/$f" ] || continue
         cp "$from/$f" "$lib/$f"; copied=$((copied + 1))
       done
