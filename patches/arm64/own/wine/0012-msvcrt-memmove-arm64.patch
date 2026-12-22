@@ -1,0 +1,125 @@
+msvcrt: memmove/memcpy with 16 byte loads and stores on arm64 and arm64ec
+the generic one moves 8 bytes a step and shifts unaligned data; x86 programs on arm64ec use it (vcruntime140 forwards memcpy to ucrtbase). 1-64 KiB copies from an x86_64 program take half the time, 8-200 bytes 3-7 ns less. lgpl-2.1-or-later
+---
+--- a/dlls/msvcrt/string.c
++++ b/dlls/msvcrt/string.c
+@@ -3049,11 +3049,119 @@
+ # define MERGE(w1, sh1, w2, sh2) ((w1 << sh1) | (w2 >> sh2))
+ #else
+ # define MERGE(w1, sh1, w2, sh2) ((w1 >> sh1) | (w2 << sh2))
++#endif
++#if defined(__aarch64__) || defined(__arm64ec__)
++/* 16 byte vectors that may sit at any address: plain ldr/str q on arm64 */
++typedef unsigned char memmove_v16 __attribute__((vector_size(16), aligned(1)));
++typedef UINT64 memmove_u64 __attribute__((aligned(1)));
++typedef UINT memmove_u32 __attribute__((aligned(1)));
++
++/* All loads of a piece happen before its stores, so overlapping ranges copy right. */
++static inline void memmove_small( unsigned char *d, const unsigned char *s, size_t n )
++{
++    if (n >= 16)
++    {
++        memmove_v16 a = *(const memmove_v16 *)s, b = *(const memmove_v16 *)(s + n - 16);
++        if (n > 32)
++        {
++            memmove_v16 c = *(const memmove_v16 *)(s + 16), e = *(const memmove_v16 *)(s + n - 32);
++            *(memmove_v16 *)(d + 16) = c;
++            *(memmove_v16 *)(d + n - 32) = e;
++        }
++        *(memmove_v16 *)d = a;
++        *(memmove_v16 *)(d + n - 16) = b;
++    }
++    else if (n >= 8)
++    {
++        memmove_u64 a = *(const memmove_u64 *)s, b = *(const memmove_u64 *)(s + n - 8);
++        *(memmove_u64 *)d = a;
++        *(memmove_u64 *)(d + n - 8) = b;
++    }
++    else if (n >= 4)
++    {
++        memmove_u32 a = *(const memmove_u32 *)s, b = *(const memmove_u32 *)(s + n - 4);
++        *(memmove_u32 *)d = a;
++        *(memmove_u32 *)(d + n - 4) = b;
++    }
++    else if (n)
++    {
++        unsigned char a = s[0], b = s[n / 2], c = s[n - 1];
++        d[0] = a;
++        d[n / 2] = b;
++        d[n - 1] = c;
++    }
++}
++
++/* memmove with 16 byte loads and stores, 64 bytes a step. Wine's generic one moves 8 bytes a step and
++ * shifts when the addresses don't line up; on arm64 (and for x86 programs on arm64ec, whose memcpy is
++ * this one) that is 3 to 4 times slower than the host's. */
++static void *arm64_memmove( void *dst, const void *src, size_t n )
++{
++    unsigned char *d = dst;
++    const unsigned char *s = src;
++
++    if (n <= 64)
++    {
++        memmove_small( d, s, n );
++        return dst;
++    }
++    if ((size_t)d - (size_t)s >= n)
++    {
++        /* forward: d is below s, or the ranges don't overlap. The last 64 bytes are read first, as
++         * the loop may write over them when d is below s. */
++        memmove_v16 t0 = *(const memmove_v16 *)(s + n - 64), t1 = *(const memmove_v16 *)(s + n - 48);
++        memmove_v16 t2 = *(const memmove_v16 *)(s + n - 32), t3 = *(const memmove_v16 *)(s + n - 16);
++        unsigned char *end = d + n - 64;
++        while (d < end)
++        {
++            memmove_v16 a = ((const memmove_v16 *)s)[0], b = ((const memmove_v16 *)s)[1];
++            memmove_v16 c = ((const memmove_v16 *)s)[2], e = ((const memmove_v16 *)s)[3];
++            ((memmove_v16 *)d)[0] = a;
++            ((memmove_v16 *)d)[1] = b;
++            ((memmove_v16 *)d)[2] = c;
++            ((memmove_v16 *)d)[3] = e;
++            d += 64;
++            s += 64;
++        }
++        ((memmove_v16 *)end)[0] = t0;
++        ((memmove_v16 *)end)[1] = t1;
++        ((memmove_v16 *)end)[2] = t2;
++        ((memmove_v16 *)end)[3] = t3;
++    }
++    else
++    {
++        /* backward: d is above s and the ranges overlap. The first 64 bytes are read first. */
++        memmove_v16 h0 = ((const memmove_v16 *)s)[0], h1 = ((const memmove_v16 *)s)[1];
++        memmove_v16 h2 = ((const memmove_v16 *)s)[2], h3 = ((const memmove_v16 *)s)[3];
++        unsigned char *start = d;
++        d += n;
++        s += n;
++        while (d > start + 64)
++        {
++            memmove_v16 a = ((const memmove_v16 *)s)[-1], b = ((const memmove_v16 *)s)[-2];
++            memmove_v16 c = ((const memmove_v16 *)s)[-3], e = ((const memmove_v16 *)s)[-4];
++            ((memmove_v16 *)d)[-1] = a;
++            ((memmove_v16 *)d)[-2] = b;
++            ((memmove_v16 *)d)[-3] = c;
++            ((memmove_v16 *)d)[-4] = e;
++            d -= 64;
++            s -= 64;
++        }
++        ((memmove_v16 *)start)[0] = h0;
++        ((memmove_v16 *)start)[1] = h1;
++        ((memmove_v16 *)start)[2] = h2;
++        ((memmove_v16 *)start)[3] = h3;
++    }
++    return dst;
++}
+ #endif
++
+ void * __cdecl memmove(void *dst, const void *src, size_t n)
+ {
+ #if defined(__x86_64__) && !defined(__arm64ec__)
+     return sse2_memmove(dst, src, n);
++#elif defined(__aarch64__) || defined(__arm64ec__)
++    return arm64_memmove(dst, src, n);
+ #else
+     unsigned char *d = dst;
+     const unsigned char *s = src;
