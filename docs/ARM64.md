@@ -182,6 +182,21 @@ a6-beta7 (2026-12-22, built and tested on one mac, not uploaded, not played): a6
 - killing a thread while it is still in `DLL_THREAD_ATTACH` leaves the loader lock held and the process can't exit. windows does the same, it's not a bug here, but tests must only kill running threads
 - still open: a killed 64 bit thread still leaves about 2 MB committed in wine itself. hardware breakpoints in 64 bit code. hardware tso kept on during short syscalls is not in this package (the speed gain didn't show up clearly when measured again)
 
+a6-beta10 (2026-12-23, built and tested on one mac, game start checked on a copy of the data folder, not played): a6-beta9 + five wine fixes from the stress rounds.
+
+| where | what was wrong |
+|---|---|
+| `own/wine/0006` | a thread killed while it held a wait-on-address queue lock left it taken, and the next waiter at that address hung |
+| `own/wine/0007` | a name too long for macos was cut short or failed with the wrong error. now `ERROR_FILENAME_EXCED_RANGE` (206), like windows |
+| `own/wine/0008` | timed waits could end late |
+| `own/wine/0009` | small blocks (1-4 KiB) had no low fragmentation heap. 4 threads allocating and freeing: 2.6 M calls/s on a6-beta9, 250 M on a6-beta10 |
+| `own/wine/0010` | a thread killed inside an ntdll mutex or malloc/free left it locked |
+
+- checked without the game: s1 (all but `dual`, which is open again since a6-beta9), dx11/dx12, input, the hardware tso set, suspend/apc/abandoned mutexes/exit waits/named pipes/shared mappings/killed waiters, many killed threads, `arm64-shw` (1.07 and 0.94)
+- file and path calls cost the same as a6-beta9 (5 runs each, within 1-2%)
+- game start on a copy of the data folder, 3 minutes: first pipeline lines at +24 s, metal compiler 700-930%, game cpu ~380%, memory steady, like a6-beta3 and a6-beta9
+- still open: `killwake` in 32 bit (also on a6-beta8 and a6-beta9)
+
 a6-beta9 (2026-12-23): a6-beta8 without `upstream/wine/0007` (the MemoryWineSharedWrite answer). nothing else changes.
 
 a6-beta6 to a6-beta8 started the game at 1 to 2 fps from its first frame and never got to its shader work. found with game starts on a copy of the data folder, one per build (time from the swapchain to the first pipeline lines, metal compiler cpu, game cpu):
