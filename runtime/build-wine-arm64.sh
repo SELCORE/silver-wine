@@ -627,7 +627,9 @@ cmd_build() {
   # that stops there, after "Wine SDK staged", has all this package needs.
   local log="$AWORK/build-mach9.log"
   say "Mach9 build (Mesa, GStreamer, Wine with the Silver patches, then FEX, DXMT, vkd3d-proton); log: $log"
-  if ! WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" \
+  # MESA_REF: Mach9 builds its own Mesa from the tip of athei/mesa macos-patched, which moves; pinned
+  # to MESA_REV, what a6-beta7's tree was built from, so a rebuild doesn't pick up a newer Mesa.
+  if ! WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" MESA_REF="$MESA_REV" \
       "$ROOT/scripts/bin/build-wine.sh" > "$log" 2>&1; then
     tail -n 30 "$log"
     grep -q '^==> Wine SDK staged for' "$log" || die "Mach9's build failed before Wine was built (see $log)"
