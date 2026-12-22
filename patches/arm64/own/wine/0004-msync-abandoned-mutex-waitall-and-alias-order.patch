@@ -1,0 +1,95 @@
+ntdll: msync WaitAll no longer hangs on an abandoned mutex, WaitAny on two handles of one object reports the first
+a mutex abandoned by a thread that exited (tid ~0) was waited on in the first WaitAll step: the wait came back at once,
+forever, and the timeout was never checked (old bug, in plain Mach9 too). the any-wait index fix follows silver_alias_first
+of the x86_64 Silver Wine.
+---
+diff --git a/dlls/ntdll/unix/msync.c b/dlls/ntdll/unix/msync.c
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -1017,6 +1017,14 @@
+         status = msync_wait_single( obj, obj_shm, NULL, end, tid );
+     }
+     return status;
++}
++
++/* WaitAny on several handles of one object reports the first of them, as on Windows */
++static inline int msync_first_alias( void * const *objs_shm, int i )
++{
++    int j;
++    for (j = 0; j < i; j++) if (objs_shm[j] == objs_shm[i]) return j;
++    return i;
+ }
+ 
+ NTSTATUS msync_wait_objs( const DWORD count, const int *objs, BOOLEAN wait_any,
+@@ -1095,7 +1103,7 @@
+                     while ((current = new))
+                     {
+                         if ((new = __sync_val_compare_and_swap( &semaphore->count, current, current - 1 )) == current)
+-                            return i;
++                            return msync_first_alias( objs_shm, i );
+                     }
+                     break;
+                 }
+@@ -1107,19 +1115,19 @@
+                     if (mutex->tid == current_tid)
+                     {
+                         mutex->count++;
+-                        return i;
++                        return msync_first_alias( objs_shm, i );
+                     }
+ 
+                     tid = 0;
+                     if (__atomic_compare_exchange_n(&mutex->tid, &tid, current_tid, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+                     {
+                         mutex->count = 1;
+-                        return i;
++                        return msync_first_alias( objs_shm, i );
+                     }
+                     else if (tid == ~0 && __atomic_compare_exchange_n(&mutex->tid, &tid, current_tid, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+                     {
+                         mutex->count = 1;
+-                        return STATUS_ABANDONED_WAIT_0 + i;
++                        return STATUS_ABANDONED_WAIT_0 + msync_first_alias( objs_shm, i );
+                     }
+ 
+                     break;
+@@ -1131,9 +1139,9 @@
+                     int signaled = 1;
+ 
+                     if (__atomic_compare_exchange_n(&event->signaled, &signaled, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+-                        return i;
++                        return msync_first_alias( objs_shm, i );
+                     if (event_pulsed( event, &pulse_seen[i] ))
+-                        return i;
++                        return msync_first_alias( objs_shm, i );
+ 
+                     break;
+                 }
+@@ -1143,9 +1151,9 @@
+                     struct event *event = objs_shm[i];
+ 
+                     if (__atomic_load_n(&event->signaled, __ATOMIC_SEQ_CST))
+-                        return i;
++                        return msync_first_alias( objs_shm, i );
+                     if (event_pulsed( event, &pulse_seen[i] ))
+-                        return i;
++                        return msync_first_alias( objs_shm, i );
+ 
+                     break;
+                 }
+@@ -1214,10 +1222,14 @@
+                 {
+                     struct mutex *mutex = (struct mutex *)objs_shm[i];
+ 
++                    int tid;
++
+                     if (mutex->tid == current_tid)
+                         continue;
+ 
+-                    while (__atomic_load_n( &mutex->tid, __ATOMIC_SEQ_CST ))
++                    /* an abandoned mutex (tid ~0) is free to take, so don't wait for it: waiting
++                     * returned at once forever and the wait ignored its timeout */
++                    while ((tid = __atomic_load_n( &mutex->tid, __ATOMIC_SEQ_CST )) && tid != ~0)
+                     {
+                         status = do_single_wait( objs[i], objs_shm[i], alert_obj, alert_obj_shm, timeout ? &end : NULL, current_tid );
+                         if (status != STATUS_PENDING)
