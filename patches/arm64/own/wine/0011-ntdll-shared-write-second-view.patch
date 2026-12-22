@@ -1,0 +1,121 @@
+ntdll: tell the x86 emulator about a view only while another view of the same section exists in the process (MemoryWineSharedWrite)
+athei/wine 3991fef answered for every view of a writable file; fex then checked the code of such views before every block and the game crawled at the start (a6-beta6 to a6-beta8). a program that writes code through one view and runs it from another has two views of the section, so only those are reported now. WINE_SHARED_WRITE=all gives the old answer, =0 none. lgpl-2.1-or-later
+---
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -120,6 +120,8 @@
+     void         *base;          /* base address */
+     size_t        size;          /* size in bytes */
+     unsigned int  protect;       /* protection for all pages at allocation time and SEC_* flags */
++    dev_t         sw_dev;        /* VPROT_SHARED_WRITE: the file of the section, see get_shared_write */
++    ino_t         sw_ino;
+ };
+ 
+ /* per-page protection flags */
+@@ -137,6 +139,7 @@
+ #define VPROT_PLACEHOLDER      0x0400
+ #define VPROT_FREE_PLACEHOLDER 0x0800
+ #define VPROT_JIT              0x1000  /* W^X hosts: view backed by MAP_JIT memory */
++#define VPROT_SHARED_WRITE     0x2000  /* view of a file a mapping can write, see get_shared_write */
+ 
+ /* Conversion from VPROT_* to Win32 flags */
+ static const BYTE VIRTUAL_Win32Flags[16] =
+@@ -2639,6 +2642,8 @@
+         new_view->base    = base + size;
+         new_view->size    = (char *)view->base + view->size - (char *)new_view->base;
+         new_view->protect = view->protect;
++        new_view->sw_dev  = view->sw_dev;
++        new_view->sw_ino  = view->sw_ino;
+ 
+         unregister_view( view );
+         view->size = base - (char *)view->base;
+@@ -3740,6 +3745,18 @@
+ 
+     res = map_view( &view, base, size, alloc_type, vprot, limit_low, limit_high, 0 );
+     if (res) goto done;
++    /* The server opens a section's file for writing only when the handle the section was made from
++     * can write it, and every view of the section maps that file, as one of a section without a
++     * file always can. Its identity tells views of the same section apart, see get_shared_write. */
++    {
++        struct stat st;
++        if ((fcntl( unix_handle, F_GETFL ) & O_ACCMODE) != O_RDONLY && !fstat( unix_handle, &st ))
++        {
++            view->protect |= VPROT_SHARED_WRITE;
++            view->sw_dev = st.st_dev;
++            view->sw_ino = st.st_ino;
++        }
++    }
+ 
+     TRACE( "handle=%p size=%lx offset=%s\n", handle, size, wine_dbgstr_longlong(offset.QuadPart) );
+     res = map_file_into_view( view, unix_handle, 0, size, offset.QuadPart, vprot, needs_close );
+@@ -6601,6 +6618,48 @@
+     }
+ 
+     if (!status && res_len) *res_len = sizeof(*info);
++    return status;
++}
++
++
++/* MemoryWineSharedWrite: whether another view of the same section in this process can write the pages
++ * of the view at addr. An x86 emulator then can't find writes to the code it compiled from the view
++ * by write-protecting it, and checks the code before it runs instead, which is slow. So only a view
++ * with a second view of its section is reported, not every view of a file that can be written:
++ * that is what a program writing code through one view and running it from another does. Left out,
++ * as the emulator asks once per view: a second view made after code from the first ran, views in
++ * other processes, and writes to the file through a handle. 0 for private memory or an image.
++ * WINE_SHARED_WRITE=all reports every view of a writable file (the emulator's full checks),
++ * WINE_SHARED_WRITE=0 none. */
++static NTSTATUS get_shared_write( const void *addr, ULONG *ret )
++{
++    static int mode = -1;
++    struct file_view *view, *other;
++    unsigned int status = STATUS_SUCCESS;
++    ULONG shared = 0;
++    sigset_t sigset;
++
++    if (mode == -1)
++    {
++        const char *env = getenv( "WINE_SHARED_WRITE" );
++        mode = !env ? 1 : !strcmp( env, "all" ) ? 2 : !strcmp( env, "0" ) ? 0 : 1;
++    }
++
++    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++    if (!(view = find_view( addr, 0 ))) status = STATUS_INVALID_ADDRESS;
++    else if (mode && (view->protect & VPROT_SHARED_WRITE))
++    {
++        if (mode == 2) shared = 1;
++        else WINE_RB_FOR_EACH_ENTRY( other, &views_tree, struct file_view, entry )
++        {
++            if (other == view || !(other->protect & VPROT_SHARED_WRITE)) continue;
++            if (other->sw_dev != view->sw_dev || other->sw_ino != view->sw_ino) continue;
++            shared = 1;
++            break;
++        }
++    }
++    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++    if (!status) *ret = shared;
+     return status;
+ }
+ 
+@@ -6682,6 +6741,11 @@
+             }
+             return STATUS_INVALID_HANDLE;
+ 
++        case MemoryWineSharedWrite:
++            if (len != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
++            if (process == GetCurrentProcess()) return get_shared_write( addr, buffer );
++            return STATUS_INVALID_HANDLE;
++
+         default:
+             FIXME("(%p,%p,info_class=%d,%p,%ld,%p) Unknown information class\n",
+                   process, addr, info_class, buffer, len, res_len);
+--- a/include/winternl.h
++++ b/include/winternl.h
+@@ -2440,6 +2440,7 @@
+     MemoryWineLoadUnixLibByName,
+     MemoryWineLoadUnixLibByNameWow64,
+     MemoryWineUnloadUnixLib,
++    MemoryWineSharedWrite = 1100,
+ #endif
+ } MEMORY_INFORMATION_CLASS;
+ 
