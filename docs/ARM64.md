@@ -228,6 +228,12 @@ a6-beta8 (2026-12-22, built and tested on one mac, not played): a6-beta7 + three
 - old, still open (plain mach9 has it): killing threads that wait in a condition variable or at an address while another thread keeps waking them can leave the waking thread stuck. windows doesn't promise anything when a thread is killed there either
 - dropped: hardware tso kept on during short syscalls. measured again with care, between -3.6% and +0.6%, no clear gain
 
+next (local branch, not in a package yet):
+- fex 0010: with `FEX_PROFILESTATS=1` a program hung once it had about 40 threads (the stats memory can't grow on macOS). manythr 200 threads 0/3 -> 3/3 on both archs
+- own/wine 0014: a thread killed while win32u held one of its locks or was in malloc no longer hangs every other drawing thread. g7 0/12 -> 12/12, gs7 records and pixels the same. costs about 13% on 64-bit GDI object churn (gs7), 32 bit no clear change; message path not measured yet
+- left out: the x86_64 build's silver_kill_in_thread_init (a thread killed while starting up kept the loader lock). on arm64 mkill n passes 12 of 12 without it, both archs, so there is nothing to fix here yet. port it only with a test that fails first
+- left out: silver_wow64_redirect_env. it changes CrossOver's WINEWOW6432BPREFIXMODE lookup, which mach9's wow64 doesn't have
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
