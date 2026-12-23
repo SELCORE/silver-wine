@@ -1,0 +1,58 @@
+ntdll: a thread killed in a unix call no longer blocks the suspend signals of every other thread (arm64, macos)
+abort_thread() goes back into the signal handler of a thread killed in a unix call with longjmp. on macos longjmp
+restores the mask that setjmp saved with sigprocmask, and macos's sigprocmask sets the mask of every thread of the
+process. the saved mask is the handler's, which blocks the signals the server sends (sigusr1, sigquit), so after
+the kill every other thread ignored suspends until it made a server call itself, and a thread that only waited
+never did. TerminateProcess under fex suspends each thread first and waited for good (the exit hang of a program
+whose thread was killed inside a vulkan or d3d12 call); a debugger or a garbage collector would wait the same way.
+_setjmp and _longjmp leave the mask alone; the handler's return restores the killed thread's own mask.
+x86_64 test (kill2 mode 6): exit hangs 6/8 -> 0/8; native arm64 (kill2 mode 7, suspends after the kill): 6/10 -> 0/10;
+x86_64 lazy d3d12 killbind: 8/8 -> 0/8. a native macos test shows longjmp after a setjmp in one thread blocks a
+signal for another thread, sigsetjmp(.., 0) and _setjmp do not.
+---
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -1659,7 +1659,8 @@
+         int saved_errno = errno;
+         jmp_buf jmp;
+ 
+-        if (!setjmp( jmp ))
++        /* _setjmp: see abort_thread() */
++        if (!_setjmp( jmp ))
+         {
+             data->abort_jmp = jmp;
+             abort_thread( 0 );
+@@ -1776,7 +1777,8 @@
+         if (unix_call)
+         {
+             /* a thread killed while it is suspended here */
+-            if (setjmp( jmp ))
++            /* _setjmp: see abort_thread() */
++            if (_setjmp( jmp ))
+             {
+                 end_at_unix_call_return( data, saved_errno );
+                 leave_handler( data, sigcontext );
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1666,10 +1666,18 @@
+         if (data->fd_cache_locked) mutex_unlock( &fd_cache_mutex );
+         virtual_abort_thread();
+     }
++    /* _longjmp, which leaves the signal mask alone: on macos longjmp restores
++     * the mask that setjmp saved with sigprocmask, which sets it for every
++     * thread of the process. The mask of the signal handler it returns to
++     * blocks the signals the server sends, so after a thread was killed in a
++     * unix call, the other threads ignored the suspends of TerminateProcess
++     * (or of a debugger or a garbage collector) until they made a server call
++     * themselves, and a thread that only waited never did. The handler's
++     * return restores this thread's own mask. */
+     if (data->abort_jmp)
+     {
+         data->aborted = TRUE;
+-        longjmp( data->abort_jmp, 1 );
++        _longjmp( data->abort_jmp, 1 );
+     }
+     exit_dead_thread( data, status );
+ }
