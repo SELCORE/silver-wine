@@ -1,0 +1,45 @@
+ntdll, include: a fault caught by a unix-side __TRY no longer unblocks signals in every thread (arm64, macos)
+__TRY saves its place with setjmp and the segv handler returns there with longjmp. on macos longjmp restores the
+saved mask with sigprocmask, which sets the mask of every thread of the process, so each fault caught there
+(virtual_check_buffer_for_read/write, NtReadVirtualMemory, win32u's font and dib code, a bad pointer from the
+program) unblocked the server's signals in all threads, also in the middle of their server calls. a suspend that
+came in then made the interrupted call read the reply of the handler's own request. _setjmp and _longjmp leave the
+mask alone. test (tryfont: AddFontMemResourceEx with a bad count pointer in one thread, server calls in a second,
+suspends of the second in a third): x86_64 wrong server replies in 6/6 runs -> 0/6, native arm64 hangs 6/6 -> 0/6.
+---
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -1249,7 +1249,7 @@
+         TRACE( "returning to handler\n" );
+         REGn_sig(0, context) = (ULONG_PTR)data->jmp_buf;
+         REGn_sig(1, context) = 1;
+-        PC_sig(context)      = (ULONG_PTR)longjmp;
++        PC_sig(context)      = (ULONG_PTR)_longjmp;  /* see __TRY in wine/unixlib.h */
+         data->jmp_buf = NULL;
+         return TRUE;
+     }
+diff --git a/include/wine/unixlib.h b/include/wine/unixlib.h
+--- a/include/wine/unixlib.h
++++ b/include/wine/unixlib.h
+@@ -61,6 +61,11 @@
+ 
+ #include <setjmp.h>
+ 
++/* _setjmp: the signal handler that catches the fault returns here with
++ * _longjmp, which leaves the signal mask alone. On macOS setjmp and longjmp
++ * save and restore it with sigprocmask, which sets the mask of every thread
++ * of the process, and let signals into the server calls of other threads. */
++
+ NTSYSAPI void ntdll_set_exception_jmp_buf( jmp_buf jmp );
+ 
+ #define __TRY \
+@@ -75,7 +80,7 @@
+              ntdll_set_exception_jmp_buf( NULL ); \
+              break; \
+          } else { \
+-             if (setjmp( __jmp )) { \
++             if (_setjmp( __jmp )) { \
+                  do {
+ 
+ #define __ENDTRY \
