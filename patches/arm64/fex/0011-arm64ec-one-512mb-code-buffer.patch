@@ -1,0 +1,27 @@
+FEX: 64-bit programs get one 512 MB code buffer from the start instead of 16 MB growing to 128 MB
+a full buffer drops all translated code and every thread translates its hot code again. a large game's hot code is bigger than 128 MB (the title alone about 211 MB with no code checks), so with the old sizes it never settles: on the herd test the 128 MB buffer refills forever at 142-167 MB of hot code, and each doubling from 16 MB is a fill of its own. with 512 MB from the start the same test settles after one pass and later passes run 66x faster, check values the same; 38k block links land out of direct branch range and go through the existing thunk (ExitFunctionLink), relocations already use 64-bit literals. in the game (copy of the game, counters on, no code checks): one buffer for the whole start, 19 host bytes per x86 instruction, the title at the display limit (117-118 fps on a 120 Hz screen) for 280 s. limit: hot code above 512 MB still refills every pass (a herd test with about 640 MB: 15 s a pass); a 1 GB maximum settled in one of two runs and refilled in the other, because two threads running the same code fill it with duplicate translations, so the maximum stays 512 MB for now. untouched pages of the reservation cost no memory. 32-bit programs (wow64) keep upstream's sizes, their address space has no room for this.
+---
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+@@ -12,9 +12,20 @@
+ #endif
+ 
+ namespace FEXCore::CPU {
++#ifdef ARCHITECTURE_arm64ec
++// Silver: 64-bit guests (ARM64EC) use one 512 MB buffer from the start. Every time a buffer fills, all translated code is
++// dropped and the hot code is translated again; a large game's hot set is bigger than 128 MB, so with the old sizes it
++// kept refilling (and each doubling step from 16 MB was a fill of its own). Untouched pages of the reservation cost no
++// resident memory. Block links that land out of direct branch range already go through the indirect thunk
++// (ExitFunctionLink), and relocations use 64-bit literals, so nothing else assumes +-128 MB.
++// 32-bit guests (WoW64) keep the upstream sizes: their address space has no room for this.
++static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 512;
++static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 512;
++#else
+ static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 16;
+ // We don't want to move above 128MB atm because that means we will have to encode longer jumps
+ static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 128;
++#endif
+ 
+ CodeBuffer::CodeBuffer(size_t Size, bool ShouldBeNamed)
+   : AllocatedSize(Size) {

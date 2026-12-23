@@ -1,0 +1,84 @@
+FEX: threads that find the code buffer full share one new buffer instead of each allocating its own
+ClearCache only takes the full buffer's lock, and StartLargerCodeBuffer always allocates, so every thread that found buffer X full made its own new buffer; the last one won (Latest, written without a lock) and the others moved over at their next compile, dropping what they had compiled meanwhile. in the game that showed as 3-7 new 128 MB buffers a minute and up to 142 alive at once during the slow waves at the start. now Latest is read and replaced under a lock, and a thread that gets the full buffer's lock after another thread replaced it moves to the newest buffer. on the herd test this saves buffers and memory, not time (the time goes to the fill itself, see 0011). stress set (s1) 78 of 78 with it.
+---
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+@@ -100,6 +100,7 @@
+ }
+ 
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::GetLatest() {
++  std::scoped_lock lk(LatestLock);
+   if (!Latest) {
+     AllocateNew(INITIAL_CODE_SIZE);
+   }
+@@ -107,6 +108,7 @@
+ }
+ 
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartLargerCodeBuffer() {
++  std::scoped_lock lk(LatestLock);
+   if (!Latest) {
+     // Allocate initial CodeBuffer and return it
+     return GetLatest();
+@@ -118,6 +120,7 @@
+ }
+ 
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartMaximalCodeBuffer() {
++  std::scoped_lock lk(LatestLock);
+   return AllocateNew(MAX_CODE_SIZE);
+ }
+ } // namespace FEXCore::CPU
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+@@ -13,6 +13,7 @@
+ #include <FEXCore/Utils/TypeDefines.h>
+ 
+ #include <cstddef>
++#include <mutex>
+ #include <cstdint>
+ 
+ namespace FEXCore {
+@@ -130,6 +131,9 @@
+ 
+ private:
+   fextl::shared_ptr<CodeBuffer> Latest;
++  // Threads compile at the same time, so Latest is read and replaced under this lock. Recursive: StartLargerCodeBuffer
++  // calls GetLatest.
++  std::recursive_mutex LatestLock;
+ 
+   fextl::shared_ptr<CodeBuffer> AllocateNew(size_t Size);
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -688,6 +688,17 @@
+   auto PrevCodeBuffer = CurrentCodeBuffer;
+   auto lk = PrevCodeBuffer->LookupCache->AcquireWriteLock();
+ 
++  // Another thread may have started a newer buffer while this one waited for the lock, or this thread is still on an
++  // older one: move to the newest instead of allocating yet another. Otherwise every thread that finds the same buffer
++  // full allocates its own, and all but the last are dropped again at their next compile, with what was compiled there.
++  // The threads that found the same buffer full wait on the same lock, so only the first allocates.
++  if (auto Latest = SharedCodeBuffers.GetLatest(); Latest != PrevCodeBuffer) {
++    CurrentCodeBuffer = std::move(Latest);
++    RegisterForSignalHandler(PrevCodeBuffer);
++    ThreadState->LookupCache->ChangeGuestToHostMapping(*PrevCodeBuffer, *CurrentCodeBuffer->LookupCache, lk);
++    return;
++  }
++
+   auto CodeBuffer = AcquireNewSharedCodeBuffer();
+   ThreadState->LookupCache->ChangeGuestToHostMapping(*PrevCodeBuffer, *CodeBuffer->LookupCache, lk);
+ }
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -206,7 +206,7 @@
+ 
+     SharedCodeBufferManager& SharedCodeBuffers;
+ 
+-  private:
++    // Protected, not private: Arm64JITCore::ClearCache keeps the old buffer alive when it moves to a newer one.
+     void RegisterForSignalHandler(fextl::shared_ptr<CodeBuffer>);
+   };
+ 
