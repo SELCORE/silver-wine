@@ -1,0 +1,41 @@
+winemac: a thread killed while winemac holds one of its locks or is in malloc no longer leaves the lock taken
+every new memory DC goes through macdrv_CreateCompatibleDC, which takes device_data_mutex. a thread killed inside it
+(TerminateThread on a drawing thread) left the mutex taken, and from then on CreateCompatibleDC, and everything that
+makes a DC, hung in every thread. winemac.so now counts its pthread mutexes and allocations with ntdll.so's counter,
+like win32u.so does since 0014, so a kill takes effect when the thread lets go. g7b (GDI threads on memory DCs killed
+every 1-3 ms, verdict after a fixed 18000 or 36000 kills): x86_64 probe hangs 5/6 -> 0/6, i686 5/12 -> 0/12, same tree with
+and without; the hung runs all stop in CreateCompatibleDC with GetDeviceCaps(HORZSIZE), the other caller of
+device_data_mutex, stuck too. needs own/wine 0014 (silver_malloc and silver_unix_lock_enter/leave in ntdll.so).
+---
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -433,5 +433,28 @@
+     return (p - dst) * sizeof(WCHAR);
+ }
+ 
++/* Silver Palace, silver-kill-in-winemac v1: a thread killed while winemac held one of its locks (device_data_mutex is
++ * taken by every new memory DC) or was inside malloc left it taken, and every other thread that made a DC hung. Count
++ * them with ntdll.so's counter like win32u.so does, so a kill takes effect when the thread lets go. */
++#include <pthread.h>
++#include <stdlib.h>
++#include <string.h>
++extern void *silver_malloc( size_t size );
++extern void *silver_calloc( size_t count, size_t size );
++extern void *silver_realloc( void *ptr, size_t size );
++extern void silver_free( void *ptr );
++extern char *silver_strdup( const char *str );
++extern void silver_unix_lock_enter(void);
++extern void silver_unix_lock_leave(void);
++static inline int silver_pthread_mutex_lock( pthread_mutex_t *m ) { silver_unix_lock_enter(); return pthread_mutex_lock( m ); }
++static inline int silver_pthread_mutex_unlock( pthread_mutex_t *m ) { int r = pthread_mutex_unlock( m ); silver_unix_lock_leave(); return r; }
++#define malloc silver_malloc
++#define calloc silver_calloc
++#define realloc silver_realloc
++#define free silver_free
++#define strdup silver_strdup
++#define pthread_mutex_lock silver_pthread_mutex_lock
++#define pthread_mutex_unlock silver_pthread_mutex_unlock
++
+ #undef BOOL
+ #endif  /* __WINE_MACDRV_H */

@@ -1,0 +1,113 @@
+ntdll: the debug registers of x86_64 threads keep what the program sets, they always read 0 before
+only the values. hardware breakpoints still don't fire in x86_64 code (fex has them for i386 only)
+---
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -784,9 +784,71 @@ NTSTATUS SYSCALL_API NtFreeVirtualMemory( HANDLE proce
+     return status;
+ }
+ 
++/* The x64 debug registers of a thread. The ARM64 context has no place for them and the emulator has
++ * no hardware breakpoints for x64 code, so they only keep the values the program sets. They are at the
++ * end of the page of the CPU area, behind ContextAmd64 with its extended state, and start as 0. */
++struct x64_debug_regs
++{
++    DWORD64 dr[4];
++    DWORD64 dr6;
++    DWORD64 dr7;
++};
++
++static struct x64_debug_regs *debug_regs_of_area( CHPE_V2_CPU_AREA_INFO *area )
++{
++    return (struct x64_debug_regs *)((char *)area + page_size) - 1;
++}
++
++/* NULL for a thread of another process, or one that is gone */
++static struct x64_debug_regs *debug_regs_of_thread( HANDLE handle )
++{
++    THREAD_BASIC_INFORMATION info;
++    CHPE_V2_CPU_AREA_INFO *area;
++
++    if (handle == GetCurrentThread()) return debug_regs_of_area( get_arm64ec_cpu_area() );
++    if (NtQueryInformationThread( handle, ThreadBasicInformation, &info, sizeof(info), NULL )) return NULL;
++    if (!info.TebBaseAddress)
++    {
++        /* a new thread that has not started yet, this waits for it */
++        ARM64_NT_CONTEXT ctx = { .ContextFlags = CONTEXT_ARM64_CONTROL };
++
++        syscall_NtGetContextThread( handle, &ctx );
++        if (NtQueryInformationThread( handle, ThreadBasicInformation, &info, sizeof(info), NULL )) return NULL;
++    }
++    if (info.ClientId.UniqueProcess != NtCurrentTeb()->ClientId.UniqueProcess || !info.TebBaseAddress) return NULL;
++    if (NtReadVirtualMemory( GetCurrentProcess(), &((TEB *)info.TebBaseAddress)->ChpeV2CpuAreaInfo,
++                             &area, sizeof(area), NULL ) || !area) return NULL;
++    return debug_regs_of_area( area );
++}
++
++static void get_debug_regs( HANDLE handle, CONTEXT *context )
++{
++    struct x64_debug_regs *ptr = debug_regs_of_thread( handle ), regs = { 0 };
++
++    if (ptr && NtReadVirtualMemory( GetCurrentProcess(), ptr, &regs, sizeof(regs), NULL )) memset( &regs, 0, sizeof(regs) );
++    context->Dr0 = regs.dr[0];
++    context->Dr1 = regs.dr[1];
++    context->Dr2 = regs.dr[2];
++    context->Dr3 = regs.dr[3];
++    context->Dr6 = regs.dr6;
++    context->Dr7 = regs.dr7;
++    context->ContextFlags |= CONTEXT_AMD64_DEBUG_REGISTERS;
++}
++
++static void set_debug_regs( HANDLE handle, const CONTEXT *context )
++{
++    struct x64_debug_regs *ptr = debug_regs_of_thread( handle );
++    struct x64_debug_regs regs = { { context->Dr0, context->Dr1, context->Dr2, context->Dr3 }, context->Dr6, context->Dr7 };
++
++    if (ptr) NtWriteVirtualMemory( GetCurrentProcess(), ptr, &regs, sizeof(regs), NULL );
++}
++
++#define HAS_DEBUG_REGS(flags) (((flags) & CONTEXT_AMD64_DEBUG_REGISTERS) == CONTEXT_AMD64_DEBUG_REGISTERS)
++
+ NTSTATUS SYSCALL_API NtGetContextThread( HANDLE handle, CONTEXT *context )
+ {
+     ARM64_NT_CONTEXT arm_ctx = { .ContextFlags = ctx_flags_x64_to_arm( context->ContextFlags ) };
++    BOOL debug_regs = HAS_DEBUG_REGS( context->ContextFlags );
+     NTSTATUS status;
+ 
+     if ((context->ContextFlags & CONTEXT_AMD64_XSTATE) == CONTEXT_AMD64_XSTATE)
+@@ -806,6 +868,7 @@ NTSTATUS SYSCALL_API NtGetContextThread( HANDLE handle
+     status = syscall_NtGetContextThread( handle, &arm_ctx );
+     if (!status) context_arm_to_x64( (ARM64EC_NT_CONTEXT *)context, &arm_ctx,
+                                      ctx_flags_arm_to_x64( arm_ctx.ContextFlags ) | (context->ContextFlags & CONTEXT_AMD64_XSTATE));
++    if (!status && debug_regs) get_debug_regs( handle, context );
+     return status;
+ }
+ 
+@@ -994,6 +1057,8 @@ NTSTATUS SYSCALL_API NtSetContextThread( HANDLE handle
+     NTSTATUS status;
+ 
+     if ((status = context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context ))) return status;
++    /* first, as setting the own context does not return */
++    if (HAS_DEBUG_REGS( context->ContextFlags )) set_debug_regs( handle, context );
+     return syscall_NtSetContextThread( handle, &arm_ctx );
+ }
+ 
+@@ -1494,8 +1559,17 @@ static void * __attribute__((used)) prepare_exception_
+ 
+ static void * __attribute__((used)) prepare_exception_arm64ec( EXCEPTION_RECORD *rec, struct xcontext *context, ARM64_NT_CONTEXT *arm_ctx )
+ {
++    struct x64_debug_regs *regs;
++
+     if (rec->ExceptionCode == STATUS_EMULATION_SYSCALL) dispatch_syscall( arm_ctx );
+     init_xcontext( context, arm_ctx );
++    regs = debug_regs_of_area( get_arm64ec_cpu_area() );
++    context->c.AMD64_Dr0 = regs->dr[0];
++    context->c.AMD64_Dr1 = regs->dr[1];
++    context->c.AMD64_Dr2 = regs->dr[2];
++    context->c.AMD64_Dr3 = regs->dr[3];
++    context->c.AMD64_Dr6 = regs->dr6;
++    context->c.AMD64_Dr7 = regs->dr7;
+     if (pResetToConsistentState) pResetToConsistentState( rec, &context->c.AMD64_Context, arm_ctx );
+     /* call x64 dispatcher if the thunk or the function pointer was modified */
+     if (pWow64PrepareForException || memcmp( KiUserExceptionDispatcher_thunk, KiUserExceptionDispatcher_orig,

@@ -1,0 +1,56 @@
+FEX: IREmitter appends blocks without walking the whole list (athei/FEX bf481c737, Alexander Theißen, MIT)
+code that checks its instructions (checked views, SMCCHECKS=full) compiled in time growing with the square of its length
+---
+diff --git a/FEXCore/Source/Interface/IR/IREmitter.cpp b/FEXCore/Source/Interface/IR/IREmitter.cpp
+index 6c8ed5d11..5116b3f1f 100644
+--- a/FEXCore/Source/Interface/IR/IREmitter.cpp
++++ b/FEXCore/Source/Interface/IR/IREmitter.cpp
+@@ -95,6 +95,7 @@ void IREmitter::ResetWorkingList() {
+   InvalidNode = reinterpret_cast<Ref>(DualListData.ListAllocate(sizeof(OrderedNode)));
+   memset(InvalidNode, 0, sizeof(OrderedNode));
+   CurrentCodeBlock = nullptr;
++  LastAppendedBlock = nullptr;
+ }
+ 
+ void IREmitter::ReplaceAllUsesWithRange(Ref Node, Ref NewNode, AllNodesIterator Begin, AllNodesIterator End) {
+@@ -167,8 +168,9 @@ IREmitter::IRPair<IROp_CodeBlock> IREmitter::CreateNewCodeBlockAfter(Ref insertA
+   } else {
+     LOGMAN_THROW_A_FMT(CurrentCodeBlock != nullptr, "CurrentCodeBlock must not be null here");
+ 
+-    // Find last block
+-    auto LastBlock = CurrentCodeBlock;
++    // Find last block. Blocks never leave the list, so start at the one the last append added: only blocks inserted after
++    // it since then follow it.
++    auto LastBlock = LastAppendedBlock ? LastAppendedBlock : CurrentCodeBlock;
+ 
+     while (LastBlock->Header.Next.GetNode(DualListData.ListBegin()) != InvalidNode) {
+       LastBlock = LastBlock->Header.Next.GetNode(DualListData.ListBegin());
+@@ -176,6 +178,7 @@ IREmitter::IRPair<IROp_CodeBlock> IREmitter::CreateNewCodeBlockAfter(Ref insertA
+ 
+     // Append it after the last block
+     LinkCodeBlocks(LastBlock, CodeNode);
++    LastAppendedBlock = CodeNode;
+   }
+ 
+   SetWriteCursor(OldCursor);
+diff --git a/FEXCore/Source/Interface/IR/IREmitter.h b/FEXCore/Source/Interface/IR/IREmitter.h
+index 711ab54f9..1bc8e9cb1 100644
+--- a/FEXCore/Source/Interface/IR/IREmitter.h
++++ b/FEXCore/Source/Interface/IR/IREmitter.h
+@@ -419,6 +419,7 @@ public:
+     for (auto& CodeBlock : CodeBlocks) {
+       CodeBlock = CodeBlock->Wrapped(rhs.DualListData.ListBegin()).GetNode(DualListData.ListBegin());
+     }
++    LastAppendedBlock = nullptr;
+   }
+ 
+   void SetWriteCursor(Ref Node) {
+@@ -542,6 +543,8 @@ protected:
+ 
+   Ref InvalidNode {};
+   Ref CurrentCodeBlock {};
++  // The block CreateNewCodeBlockAtEnd appended last, nullptr before its first call.
++  Ref LastAppendedBlock {};
+   fextl::vector<Ref> CodeBlocks;
+   uint64_t Entry {};
+   bool SupportsTSOImm9 {};

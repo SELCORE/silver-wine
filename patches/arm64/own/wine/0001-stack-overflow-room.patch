@@ -1,0 +1,110 @@
+ntdll: a program gets to handle its stack overflow. on arm64 setting up the exception takes about 5 KB, wine kept one 4 KB page, and the thread just vanished
+the guard page starts 32 KB above the end of the stack now (threads and fibers). stacks are not bigger, the last 28 KB are kept for the handler
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -4701,6 +4736,23 @@ NTSTATUS virtual_clear_tls_index( ULONG index )
+ }
+ 
+ 
++/***********************************************************************
++ *           min_guaranteed_stack
++ *
++ * What is left of a stack for the program's handler when the stack overflows. On arm64 setting up
++ * the exception alone takes about 5 KB of it (more than the page Windows needs on a PC), and the
++ * handler search and the program's own code come on top.
++ */
++static size_t min_guaranteed_stack(void)
++{
++#ifdef __aarch64__
++    return max( 0x8000, 2 * host_page_size );
++#else
++    return max( page_size * (is_win64 ? 2 : 1), host_page_size );
++#endif
++}
++
++
+ /***********************************************************************
+  *           virtual_alloc_thread_stack
+  */
+@@ -4710,7 +4762,7 @@ NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, UL
+     struct file_view *view;
+     NTSTATUS status;
+     sigset_t sigset;
+-    SIZE_T size;
++    SIZE_T size, guard_offset = 0;
+ 
+     if (!reserve_size) reserve_size = main_image_info.MaximumStackSize;
+     if (!commit_size) commit_size = main_image_info.CommittedStackSize;
+@@ -4733,9 +4785,11 @@ NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, UL
+     if (guard_page)
+     {
+         reset_page_vprot( view->base, host_page_size );
+-        set_page_vprot( (char *)view->base + host_page_size, host_page_size,
++        /* the guard page starts right above the guaranteed space, so that the first hit leaves room */
++        guard_offset = min_guaranteed_stack();
++        set_page_vprot( (char *)view->base + guard_offset, host_page_size,
+                         VPROT_READ | VPROT_WRITE | VPROT_COMMITTED | VPROT_GUARD );
+-        mprotect_range( view->base, 2 * host_page_size , 0, 0 );
++        mprotect_range( view->base, guard_offset + host_page_size, 0, 0 );
+     }
+     VIRTUAL_DEBUG_DUMP_VIEW( view );
+ 
+@@ -4744,7 +4798,7 @@ NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, UL
+     stack->OldStackLimit = 0;
+     stack->DeallocationStack = view->base;
+     stack->StackBase = (char *)view->base + view->size;
+-    stack->StackLimit = (char *)view->base + (guard_page ? 2 * host_page_size : 0);
++    stack->StackLimit = (char *)view->base + (guard_page ? guard_offset + host_page_size : 0);
+ done:
+     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+     return status;
+@@ -4849,7 +4903,7 @@ static BOOL is_inside_thread_stack( struct thread_data *data, void *ptr, struct
+ {
+     TEB *teb;
+     WOW_TEB *wow_teb;
+-    size_t min_guaranteed = max( page_size * (is_win64 ? 2 : 1), host_page_size );
++    size_t min_guaranteed = min_guaranteed_stack();
+ 
+     if (!data || !(teb = data->teb)) return FALSE;
+     stack->start = teb->DeallocationStack;
+diff --git a/dlls/ntdll/thread.c b/dlls/ntdll/thread.c
+--- a/dlls/ntdll/thread.c
++++ b/dlls/ntdll/thread.c
+@@ -306,6 +306,7 @@ NTSTATUS WINAPI RtlCreateUserThread( HANDLE process, SECURITY_DESCRIPTOR *descr,
+ NTSTATUS WINAPI RtlCreateUserStack( SIZE_T commit, SIZE_T reserve, ULONG zero_bits,
+                                     SIZE_T commit_align, SIZE_T reserve_align, INITIAL_TEB *stack )
+ {
++    static const SIZE_T guard_offset = 0x8000;
+     PROCESS_STACK_ALLOCATION_INFORMATION alloc;
+     NTSTATUS status;
+ 
+@@ -338,10 +339,16 @@ NTSTATUS WINAPI RtlCreateUserStack( SIZE_T commit, SIZE_T reserve, ULONG zero_bi
+         void *addr;
+         SIZE_T size = page_size;
+ 
++        /* the guard page is where virtual_alloc_thread_stack() in ntdll/unix/virtual.c puts it on arm64:
++         * above the room the program's handler gets when the stack overflows */
+         addr = (char *)alloc.StackBase + page_size;
++        size = guard_offset - page_size;
++        NtAllocateVirtualMemory( GetCurrentProcess(), &addr, 0, &size, MEM_COMMIT, PAGE_READWRITE );
++        addr = (char *)alloc.StackBase + guard_offset;
++        size = page_size;
+         NtAllocateVirtualMemory( GetCurrentProcess(), &addr, 0, &size, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD );
+-        addr = (char *)alloc.StackBase + 2 * page_size;
+-        size = reserve - 2 * page_size;
++        addr = (char *)alloc.StackBase + guard_offset + page_size;
++        size = reserve - guard_offset - page_size;
+         NtAllocateVirtualMemory( GetCurrentProcess(), &addr, 0, &size, MEM_COMMIT, PAGE_READWRITE );
+ 
+         /* note: limit is lower than base since the stack grows down */
+@@ -349,7 +356,7 @@ NTSTATUS WINAPI RtlCreateUserStack( SIZE_T commit, SIZE_T reserve, ULONG zero_bi
+         stack->OldStackLimit = 0;
+         stack->DeallocationStack = alloc.StackBase;
+         stack->StackBase = (char *)alloc.StackBase + reserve;
+-        stack->StackLimit = (char *)alloc.StackBase + 2 * page_size;
++        stack->StackLimit = (char *)alloc.StackBase + guard_offset + page_size;
+     }
+     return status;
+ }

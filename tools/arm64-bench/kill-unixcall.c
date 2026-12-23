@@ -1,0 +1,64 @@
+// kill-unixcall.exe <mode>: a thread loops on one kind of call and is ended with TerminateThread after 50-150 ms, then
+// the process exits. Build for x86_64 (runs under fex) and aarch64; -ldxguid -lsynchronization -lntdll.
+//  1 vkEnumerateInstanceExtensionProperties   2 D3D12 command allocator create/release   3 command list reset/clear/close
+//  4 D3D12 fence create/release   5 D3D12 device made in the thread, then GetNodeCount
+//  6 as 1 without a D3D12 device; three other threads wait (condition variable, event, WaitOnAddress, no timeout)
+//  7 as 6 with 10 ms timed waits, and prints the waiters' wakeups after the kill
+//  8 as 6, the thread creates and releases a 64 KiB D3D11 buffer (DXMT) instead
+// KILL2_SCAN=1: after the kill, suspend each other thread and wait for its context (STUCK = the suspend never arrived)
+// KILL2_SRV=1: the condition-variable waiter makes a server call each wakeup; KILL2_SPIN=1 adds a thread that only
+// makes server calls; KILL2_SUSP=1/2: suspend (and resume) the thread before the kill.
+// A hang at exit (x86_64) or STUCK threads (both) is the bug of own/wine 0015.
+#define COBJMACROS
+#define WIDL_C_INLINE_WRAPPERS
+#include <initguid.h>
+#include <windows.h>
+#include <d3d12.h>
+#include <d3d11.h>
+#include <stdio.h>
+#include <tlhelp32.h>
+#include <winternl.h>
+typedef struct { NTSTATUS s; PVOID TebBaseAddress; CLIENT_ID c; ULONG_PTR a; LONG p,b; } THREAD_BASIC_INFORMATION;
+typedef int (WINAPI *PEIEP)(const char*,unsigned*,void*);
+static int mode; static volatile LONG n; static ID3D12Device *d; static PEIEP eiep; static ID3D12GraphicsCommandList *L; static ID3D12CommandAllocator *A; static ID3D12DescriptorHeap *H;
+static volatile LONG cnt[3]; static DWORD tmo=INFINITE; static volatile LONG gt[3];
+static SRWLOCK sl; static CONDITION_VARIABLE cv; static HANDLE evw; static volatile LONG adv;
+static DWORD WINAPI cvwait(void *x){ SetThreadDescription(GetCurrentThread(),L"cvwait"); AcquireSRWLockExclusive(&sl); for(;;){ SleepConditionVariableSRW(&cv,&sl,tmo,0); cnt[0]++; if(getenv("KILL2_SRV")){ FILETIME a,b,c,d; GetThreadTimes(GetCurrentThread(),&a,&b,&c,&d); gt[0]++; } } }
+static DWORD WINAPI evwait(void *x){ SetThreadDescription(GetCurrentThread(),L"evwait"); for(;;){ WaitForSingleObject(evw,tmo); cnt[1]++; } }
+static DWORD WINAPI adwait(void *x){ SetThreadDescription(GetCurrentThread(),L"adwait"); LONG z=0; for(;;){ WaitOnAddress(&adv,&z,4,tmo); cnt[2]++; } }
+static HANDLE gc_h; static volatile LONG gc_ok;
+static DWORD WINAPI gc_thread(void *x){ CONTEXT c; c.ContextFlags=CONTEXT_CONTROL; GetThreadContext(gc_h,&c); gc_ok=1; return 0; }
+static void scan_threads(void){ HANDLE sn=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0); THREADENTRY32 te={sizeof te}; DWORD me=GetCurrentThreadId(), pid=GetCurrentProcessId();
+ for(BOOL k=Thread32First(sn,&te);k;k=Thread32Next(sn,&te)){ if(te.th32OwnerProcessID!=pid||te.th32ThreadID==me) continue; HANDLE h=OpenThread(THREAD_ALL_ACCESS,0,te.th32ThreadID); if(!h) continue;
+  WCHAR *nm=0; HRESULT (WINAPI *gtd)(HANDLE,PWSTR*)=(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"),"GetThreadDescription"); if(gtd) gtd(h,&nm);
+  { THREAD_BASIC_INFORMATION bi; unsigned char *ca=0; if(!NtQueryInformationThread(h,0,&bi,sizeof bi,0)&&bi.TebBaseAddress) ca=*(unsigned char**)((char*)bi.TebBaseAddress+0x1788);
+    if(ca) printf("scan: thread %lu cpu area sim %d cb %d bell %lu\n",te.th32ThreadID,ca[0],ca[1],*(ULONG**)(ca+0x20)?**(ULONG**)(ca+0x20):999); }
+  DWORD sc=SuspendThread(h); LONG s0=cnt[0]+cnt[1]+cnt[2]; Sleep(100); LONG s1=cnt[0]+cnt[1]+cnt[2]-s0; gc_h=h; gc_ok=0; HANDLE g=CreateThread(0,0,gc_thread,0,0,0); DWORD w=WaitForSingleObject(g,2000);
+  printf("scan: thread %lu %ls suspend %ld, context %s, others ran %ld\n",te.th32ThreadID,nm&&*nm?nm:L"(no name)",(long)sc,w==0?"ok":"STUCK",s1); fflush(stdout); if(w==0) ResumeThread(h); }
+ CloseHandle(sn); }
+static DWORD WINAPI spinner(void *x){ SetThreadDescription(GetCurrentThread(),L"spinner"); for(;;){ FILETIME a,b,c,d; GetThreadTimes(GetCurrentThread(),&a,&b,&c,&d); } }
+static ID3D11Device *d11;
+static DWORD WINAPI th(void *x){ if(mode==5){ PFN_D3D12_CREATE_DEVICE cd=(void*)GetProcAddress(LoadLibraryA("d3d12.dll"),"D3D12CreateDevice"); cd(0,D3D_FEATURE_LEVEL_11_0,&IID_ID3D12Device,(void**)&d); }
+ for(;;){ switch(mode){
+  case 1: case 6: { unsigned c=0; eiep(0,&c,0); break; }
+  case 2: { ID3D12CommandAllocator *a; ID3D12Device_CreateCommandAllocator(d,0,&IID_ID3D12CommandAllocator,(void**)&a); ID3D12CommandAllocator_Release(a); break; }
+  case 3: { float cl[4]={0}; ID3D12CommandAllocator_Reset(A); ID3D12GraphicsCommandList_Reset(L,A,0); ID3D12GraphicsCommandList_ClearRenderTargetView(L,ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(H),cl,0,0); ID3D12GraphicsCommandList_Close(L); break; }
+  case 4: { ID3D12Fence *f; ID3D12Device_CreateFence(d,0,0,&IID_ID3D12Fence,(void**)&f); ID3D12Fence_Release(f); break; }
+  case 5: ID3D12Device_GetNodeCount(d); break;
+  case 8: { D3D11_BUFFER_DESC bd={65536,D3D11_USAGE_DEFAULT,D3D11_BIND_VERTEX_BUFFER}; ID3D11Buffer *b=0; ID3D11Device_CreateBuffer(d11,&bd,0,&b); if(b) ID3D11Buffer_Release(b); break; } }
+  InterlockedIncrement(&n); } return 0; }
+int main(int c,char **v){ mode=atoi(v[1]); srand(GetTickCount()^GetCurrentProcessId());
+ eiep=(PEIEP)GetProcAddress(LoadLibraryA("vulkan-1.dll"),"vkEnumerateInstanceExtensionProperties");
+ if(mode==8){ HRESULT (WINAPI *c11)(void*,int,HMODULE,UINT,const void*,UINT,UINT,ID3D11Device**,void*,void*)=(void*)GetProcAddress(LoadLibraryA("d3d11.dll"),"D3D11CreateDevice");
+   if(!c11||c11(0,1,0,0,0,0,7,&d11,0,0)){ puts("no d3d11 device"); return 1; } evw=CreateEventA(0,1,0,0); CreateThread(0,0,cvwait,0,0,0); CreateThread(0,0,evwait,0,0,0); CreateThread(0,0,adwait,0,0,0); Sleep(20); }
+ if(mode==7){ mode=6; tmo=10; }
+ if(mode==6){ evw=CreateEventA(0,1,0,0); CreateThread(0,0,cvwait,0,0,0); CreateThread(0,0,evwait,0,0,0); CreateThread(0,0,adwait,0,0,0); if(getenv("KILL2_SPIN")) CreateThread(0,0,spinner,0,0,0); Sleep(20); }
+ if(mode!=5&&mode!=6&&mode!=8){ PFN_D3D12_CREATE_DEVICE cd=(void*)GetProcAddress(LoadLibraryA("d3d12.dll"),"D3D12CreateDevice"); if(cd(0,D3D_FEATURE_LEVEL_11_0,&IID_ID3D12Device,(void**)&d)) { puts("no device"); return 1; }
+  ID3D12Device_CreateCommandAllocator(d,0,&IID_ID3D12CommandAllocator,(void**)&A); ID3D12Device_CreateCommandList(d,0,0,A,0,&IID_ID3D12GraphicsCommandList,(void**)&L); ID3D12GraphicsCommandList_Close(L);
+  D3D12_DESCRIPTOR_HEAP_DESC dh={D3D12_DESCRIPTOR_HEAP_TYPE_RTV,1}; ID3D12Device_CreateDescriptorHeap(d,&dh,&IID_ID3D12DescriptorHeap,(void**)&H);
+  D3D12_HEAP_PROPERTIES hp={D3D12_HEAP_TYPE_DEFAULT}; D3D12_RESOURCE_DESC td={D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,64,64,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},0,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET}; ID3D12Resource *t;
+  ID3D12Device_CreateCommittedResource(d,&hp,0,&td,D3D12_RESOURCE_STATE_RENDER_TARGET,0,&IID_ID3D12Resource,(void**)&t); ID3D12Device_CreateRenderTargetView(d,t,0,ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(H)); }
+ HANDLE T=CreateThread(0,0,th,0,0,0); Sleep(mode==5?1500:50+rand()%100); if(getenv("KILL2_SUSP")){ CONTEXT cx; cx.ContextFlags=CONTEXT_CONTROL; SuspendThread(T); GetThreadContext(T,&cx); if(atoi(getenv("KILL2_SUSP"))==2){ ResumeThread(T); Sleep(50); } }
+ TerminateThread(T,1); DWORD w=WaitForSingleObject(T,5000);
+ printf("kill2 mode %d: %ld calls, wait %s, exiting\n",mode,n,w?"TIMEOUT":"ok"); fflush(stdout); if(tmo!=INFINITE){ LONG a=cnt[0],b=cnt[1],c2=cnt[2]; Sleep(200); LONG g=gt[0]; Sleep(1); printf("waiters after kill: %ld %ld %ld wakeups in 200 ms, server calls %ld\n",cnt[0]-a,cnt[1]-b,cnt[2]-c2,gt[0]); fflush(stdout); }
+ if(getenv("KILL2_SCAN")) scan_threads(); ExitProcess(0); }

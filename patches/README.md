@@ -14,6 +14,7 @@ these are generated, don't edit them by hand. the real source is the `silver_*` 
 - `arm64/wine` goes on top of mach9's wine fork + the Endfield patches listed in `ARM64_PATCHES`
 - `arm64/dxmt` goes on top of mach9's dxmt
 - `arm64/upstream` is applied before the edits above (wine and dxmt). fixes from other projects, not generated: the first lines of each file name the source, commit and license
-- `arm64/mesa` goes on top of mach9's mesa. the only one written by hand: there is no edit function, the `mesa` step applies the files as they are
+- `arm64/own` is applied after the edits (wine and dxmt), `arm64/fex` on top of athei's FEX. our own fixes, written by hand, no edit function
+- `arm64/mesa` goes on top of mach9's mesa. written by hand too, the `mesa` step applies the files as they are
 
 apply with `patch -p1` or `git apply`, the text at the top of each file is skipped. the Endfield patches aren't copied here, the scripts fetch them at a pinned commit.

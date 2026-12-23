@@ -1,0 +1,49 @@
+FEX WoW64: a thread killed inside its 32-bit ntdll's wait-on-address queue lock is let run out of it first
+TerminateThread of a 32-bit thread stops it at any instruction before FEX tears it down; stopped while Wine's spin_lock was held, the lock stayed taken and every later WaitOnAddress, condition variable or SRW wake at that queue spun forever. The 32-bit TEB marks the lock (Wine's own/wine 0006), so BTCpuThreadTerm resumes such a thread and stops it again until it is out. s2 killwake i686 0/12 -> 12/12.
+---
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index b53b360483..7438303c2a 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -1216,6 +1216,14 @@ void BTCpuThreadInit() {
+   LeaveSyscallCallback(Entered);
+ }
+ 
++// Byte 0 of the 32-bit TEB's ReservedForCodeCoverage (0xf8c), which Wine's 32-bit ntdll sets while it takes or holds
++// a wait-on-address queue lock. The 64-bit TEB gives the 32-bit one's offset in WowTebOffset (0x180c).
++bool TebInWowLock(void* Teb64) {
++  const auto Base = reinterpret_cast<uint8_t*>(Teb64);
++  const auto WowTebOffset = *reinterpret_cast<volatile LONG*>(Base + 0x180c);
++  return WowTebOffset && *reinterpret_cast<volatile uint8_t*>(Base + WowTebOffset + 0xf8c);
++}
++
+ void BTCpuThreadTerm(HANDLE Thread, LONG ExitCode) {
+   if (!FEX::Windows::ValidateHandleAccess(Thread, THREAD_TERMINATE)) {
+     return;
+@@ -1239,10 +1247,22 @@ void BTCpuThreadTerm(HANDLE Thread, LONG ExitCode) {
+   if (!Self) {
+     CONTEXT TmpContext;
+     // If we are suspending a thread that isn't ourselves, try to suspend it first so we know internal JIT locks aren't being held.
+-    RtlWow64SuspendThread(*ThreadDup, NULL);
+-    // This will wait for the thread to be suspended
+-    TmpContext.ContextFlags = CONTEXT_CONTROL;
+-    NtGetContextThread(*ThreadDup, &TmpContext);
++    // A thread stopped while its 32-bit ntdll holds a wait-on-address queue lock (it marks byte 0 of its 32-bit TEB's
++    // ReservedForCodeCoverage from before it takes the lock until it has let go) would leave the lock taken, and every
++    // later wait or wake at that queue would spin forever. Such a thread is let run on until it is out of the lock,
++    // which it holds only for a few instructions. The 64-bit side defers the kill instead, see Wine's spin_lock.
++    for (int Try = 0;; ++Try) {
++      RtlWow64SuspendThread(*ThreadDup, NULL);
++      // This will wait for the thread to be suspended
++      TmpContext.ContextFlags = CONTEXT_CONTROL;
++      NtGetContextThread(*ThreadDup, &TmpContext);
++      if (Try == 1000 || !TebInWowLock(Info.TebBaseAddress)) {
++        break;
++      }
++      NtResumeThread(*ThreadDup, nullptr);
++      LARGE_INTEGER Timeout {.QuadPart = Try < 10 ? 0 : -1000};
++      NtDelayExecution(FALSE, &Timeout);
++    }
+ 
+     // The target may be terminating the process, which it claimed before taking any FEX lock. It kills this thread, so
+     // let it go on and wait for that, and try again if the termination fails.

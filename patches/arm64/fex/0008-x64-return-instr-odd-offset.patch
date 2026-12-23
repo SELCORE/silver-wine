@@ -1,0 +1,25 @@
+FEX: put the x86 RET that misaligned native calls return through at an odd offset of its page
+The lookup cache's L1 index is the low bits of the RIP. At its allocation's start the RET shared an L1 entry with every
+guest entry point aligned to the L1 size (8 KiB at the smallest), so each such call evicted them: an x86 stub at an 8 KiB-aligned address calling
+native code took 112-122 ns a call instead of 20 (runtime/test/arm64-retslot.c).
+---
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1081,9 +1081,14 @@
+ 
+   CPUFeatures.emplace(*CTX);
+ 
+-  X64ReturnInstr = ::VirtualAlloc(nullptr, FEXCore::Utils::FEX_PAGE_SIZE, MEM_COMMIT | MEM_TOP_DOWN, PAGE_EXECUTE_READWRITE);
+-  InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(X64ReturnInstr), FEXCore::Utils::FEX_PAGE_SIZE,
++  // The RET sits at an odd offset, not at the allocation's start: the lookup cache's L1 index is the RIP's low bits, so
++  // at a 64 KiB-aligned address it would share its L1 entry with every guest entry point aligned to the L1 size (8 KiB
++  // at the smallest: allocation starts, trampolines, JIT stubs), and each native call returning through it would evict them.
++  auto* const ReturnPage = static_cast<uint8_t*>(
++    ::VirtualAlloc(nullptr, FEXCore::Utils::FEX_PAGE_SIZE, MEM_COMMIT | MEM_TOP_DOWN, PAGE_EXECUTE_READWRITE));
++  InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(ReturnPage), FEXCore::Utils::FEX_PAGE_SIZE,
+                                                           PAGE_EXECUTE_READ);
++  X64ReturnInstr = ReturnPage + 0xeb1;
+   *reinterpret_cast<uint8_t*>(X64ReturnInstr) = 0xc3;
+ 
+   const uintptr_t KiUserExceptionDispatcherFFS = reinterpret_cast<uintptr_t>(GetProcAddress(NtDll, "KiUserExceptionDispatcher"));

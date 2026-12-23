@@ -43,7 +43,7 @@
 #   fetch    Mach9's runtime bundle (sha256-pinned), Mach9's scripts and the Wine source at the pins
 #   tools    llvm-mingw (Mach9's pinned release, into $AWORK/llvm-mingw, no sudo) and a check of the rest:
 #            Homebrew with Mach9's pins/brew-formulae, Rust (cargo), Xcode's Metal toolchain
-#   patch    apply ARM64_PATCHES, patches/arm64/upstream/wine, ARM64_EDITS and ARM64_FIXUPS to the Wine source (once; fetch again to
+#   patch    apply ARM64_PATCHES, patches/arm64/upstream/wine, ARM64_EDITS, ARM64_FIXUPS and patches/arm64/own/wine to the Wine source (once; fetch again to
 #            redo). With SILVER_EXPORT=<dir> each edit and fixup is also written as
 #            <dir>/arm64/wine/NNNN-name.patch (patches/ in the repository is that output)
 #   build    Mach9's bin/build-wine.sh (Mesa, GStreamer, Wine, FEX, DXMT, vkd3d-proton). Needs what
@@ -71,7 +71,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta3}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta12}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung); a6-beta5 adds wine's own fix for a wineserver that hangs when many processes start at once; a6-beta6 what a stress test on purpose found: patches/arm64/fex, patches/arm64/own; a6-beta7 the next round of it (32-bit DX11 readbacks, memory of killed threads, debug registers, a suspend crash) and a newer MESA_REV (less memory per DX12 pipeline); a6-beta8 three wait fixes (msync WaitAll on an abandoned mutex, WaitAny on two handles of one object, wait entries of killed threads); a6-beta9 drops the MemoryWineSharedWrite answer from a6-beta6 (fex then checked code in shared sections on every block entry and the game crawled at 1-2 fps from its first frame); a6-beta10 killed threads no longer leave locks taken (wait-on-address queues, ntdll mutexes, malloc), names too long for macos fail like windows, timed waits end on time and a low fragmentation heap for small blocks; a6-beta11 fex reports only views with a second view of their section, faster memcpy for x86 programs, hardware tso stays on during short syscalls, and checked code compiles in linear time; a6-beta12 threads killed in win32u or winemac locks no longer hang drawing, a thread killed in a unix call or a fault caught by __TRY no longer changes the signal mask of every thread (macos longjmp), and FEX_PROFILESTATS works past 40 threads
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -85,14 +85,14 @@ BASE_SHA256=59ad449a083849a3e08cd6211b73f41812b4a6764be35bd067bdaab1c39b440c
 # Mach9's other forks are pinned by branch in its pins/*.ref; these are the commits those branches
 # were at for v0.8.0's scripts, passed to its build as *_REF so a rebuild gets the same sources.
 # v0.8.0 itself had FEX babdaa53 and DXMT 1308b66e; since a6 both are a few fixes newer (docs/ARM64.md).
-FEX_REF="${FEX_REF:-a51beb137fe357bd724a40a4fb5077601fed89fa}"
+FEX_REF="${FEX_REF:-0d4222b68e057d3e0c94de7035224ddeb782cfa0}"
 DXMT_REF="${DXMT_REF:-34473a5e3e3b1bec8b478b5a5fbb22f041e14adb}"
 
 # The commit Mach9's bundle has its Vulkan driver from ("Mesa 27.0.0-devel (git-ec4684d478)" in it).
 MESA_REPO=https://github.com/athei/mesa
 MESA_BUNDLE_REV=ec4684d47860553b33891d8fe37675d36ad808d1
 # Ours since a6: one commit newer (a GPU command buffer that never ends loses the device after 10 s).
-MESA_REV=a5f6a8eab1ac740b303ff929df535ad7f4143cb6
+MESA_REV=6ecb972258d9f4806e4f360c1e1cc7940013a05e
 
 # Endfield_FineWine at build-wine.sh's pin; ARM64_PATCHES is the part that fits this Wine.
 ENDFIELD_REV="$(sed -n 's/^ENDFIELD_REV="\${ENDFIELD_REV:-\([0-9a-f]*\)}"$/\1/p' "$HERE/build-wine.sh")"
@@ -131,13 +131,21 @@ silver_dxmt_encoder_hold
 
 # Fixes taken from other projects as they are, before our own edits. Each file names its source and license.
 UPSTREAM="$HERE/../patches/arm64/upstream"
-apply_upstream() { # wine|dxmt <source tree>
-  local p
-  for p in "$UPSTREAM/$1"/*.patch; do
-    (cd "$2" && patch -p1 --dry-run -s -f < "$p" >/dev/null 2>&1) || die "upstream/$1/${p##*/} does not fit (nothing of it applied)"
+apply_upstream() { apply_files upstream "$1" "$2"; } # wine|dxmt <source tree>
+# Our own fixes that are plain patch files, on top of all edits.
+apply_own() { apply_files own "$1" "$2"; } # wine|dxmt <source tree>
+apply_files() { # upstream|own wine|dxmt <source tree>
+  local p dir="$HERE/../patches/arm64/$1" kind="$1"
+  shift
+  for p in "$dir/$1"/*.patch; do
+    (cd "$2" && patch -p1 --dry-run -s -f < "$p" >/dev/null 2>&1) || die "$kind/$1/${p##*/} does not fit (nothing of it applied)"
     (cd "$2" && patch -p1 -s -f --no-backup-if-mismatch < "$p") || die "patch failed: ${p##*/}"
-    echo "applied upstream/$1/${p##*/}"
+    echo "applied $kind/$1/${p##*/}"
   done
+}
+list_own() { # wine|dxmt: for the source notes
+  local p
+  for p in "$HERE/../patches/arm64/own/$1"/*.patch; do echo "  ${p##*/}: $(sed -n 1p "$p")"; done
 }
 list_upstream() { # wine|dxmt: for the source notes
   local p
@@ -273,6 +281,7 @@ arm64_tpshell|kernel32: the tpshell int3 stub is x86_64 code in a source of its 
 arm64_ascii_keymap|winemac.drv: while the Mac's keyboard layout has no Latin letters (Korean, Japanese kana, Zhuyin, Cangjie, Russian, Thai, Greek, Arabic, Hebrew, ...) the key map comes from the user's ASCII layout, so W is W for a game; AZERTY, QWERTZ and Dvorak stay as they are (WINE_MAC_NATIVE_KEYMAP=1 turns it off)
 arm64_layout_switch|winemac.drv: a Windows program cannot change the Mac's input source; its request for another keyboard layout is refused and its layout stays the Mac's (the x86_64 base patch grants the layout, but here imm32 gives the keys to the input method by that layout). WINE_MAC_ALLOW_LAYOUT_SWITCH=1 turns it off
 arm64_hidden_pacing|winemac.drv: a hidden, minimized, covered or off-Space window gets at most 60 Metal drawables a second instead of as many as the game can draw (WINE_SILVER_HIDDEN_FPS, 0 turns it off); silver_hidden_pacing of build-wine.sh for this Wine, which has no display link to ask, so macOS's occlusion state is used
+arm64_guard_above_stack|ntdll: a guard page right above the thread's own stack raises its exception; the page after the end counted as stack, so the guard was dropped without a word
 "
 
 # With SILVER_EXPORT=<dir>, each step of the patch command is also written as a patch file: the tree
@@ -337,6 +346,26 @@ C
   rm -f "$d/Makefile.in.bak"
   grep -q '^	tpshell_x64.c \\$' "$d/Makefile.in" || die "kernel32/Makefile.in: tpshell_x64.c not added"
   echo "applied arm64 fixup: tpshell int3 stub as x86_64 code (kernel32/tpshell_x64.c)"
+}
+
+# is_inside_thread_stack() lets the end in, which is right for a stack pointer but not for a page: the
+# block Windows programs get next is often the one above their stack.
+arm64_guard_above_stack() {
+  python3 -I - "$SRC/dlls/ntdll/unix/virtual.c" <<'PY' || die "virtual.c is not as arm64_guard_above_stack expects"
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+old = '''        if (!is_inside_thread_stack( data, page, &stack_info ))
+        {
+            set_page_vprot_bits( page, host_page_size, 0, VPROT_GUARD );'''
+new = '''        /* the end counts as inside for a stack pointer, but the page there is not part of the stack */
+        if (!is_inside_thread_stack( data, page, &stack_info ) || page >= (char *)stack_info.end)
+        {
+            set_page_vprot_bits( page, host_page_size, 0, VPROT_GUARD );'''
+if s.count(old) != 1:
+    sys.exit(1)
+open(p, 'w', encoding='utf-8').write(s.replace(old, new))
+PY
 }
 
 # The next two are ascii-keymap and no-layout-switch of the base patches build-wine.sh takes from
@@ -577,6 +606,7 @@ cmd_patch() {
     export_step "${name//_/-}" "${line#*|}"
   done <<< "$ARM64_FIXUPS"
   rm -f "$AWORK/export.index"
+  apply_own wine "$SRC"
   echo "$ENDFIELD_REV $SILVER_ARM64_REV" > "$record"
 }
 
@@ -597,7 +627,9 @@ cmd_build() {
   # that stops there, after "Wine SDK staged", has all this package needs.
   local log="$AWORK/build-mach9.log"
   say "Mach9 build (Mesa, GStreamer, Wine with the Silver patches, then FEX, DXMT, vkd3d-proton); log: $log"
-  if ! WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" \
+  # MESA_REF: Mach9 builds its own Mesa from the tip of athei/mesa macos-patched, which moves; pinned
+  # to MESA_REV, what a6-beta7's tree was built from, so a rebuild doesn't pick up a newer Mesa.
+  if ! WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" FEX_REF="$FEX_REF" DXMT_REF="$DXMT_REF" MESA_REF="$MESA_REV" \
       "$ROOT/scripts/bin/build-wine.sh" > "$log" 2>&1; then
     tail -n 30 "$log"
     grep -q '^==> Wine SDK staged for' "$log" || die "Mach9's build failed before Wine was built (see $log)"
@@ -630,6 +662,7 @@ cmd_dxmt() {
     [ -n "$f" ] || continue
     edit "$f" "$DXMT_SILVER"
   done <<< "$ARM64_DXMT_EDITS"
+  apply_own dxmt "$DXMT_SILVER"
   GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
   GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
     git -C "$DXMT_SILVER" -c commit.gpgsign=false commit -q -a -m "silver-wine edits"
@@ -681,21 +714,40 @@ package_dxmt() { # <lib/wine of the package>
 # bundle's two DLLs but for the time stamp (checked 2026-12-21). The unix halves stay Mach9's.
 FEX_BUILD="$ROOT/build/fex"
 FEX_SILVER="$AWORK/fex-silver"
+FEX_PATCHES="$HERE/../patches/arm64/fex"
+FEX_SRC_SILVER="$AWORK/fex-src"
+# FEX_REF with patches/arm64/fex as one commit in a local clone, with fixed dates like DXMT's, for build-fex.sh.
+fex_source() {
+  local p
+  [ -d "$FEX_SRC_SILVER/.git" ] || git clone -q --no-checkout https://github.com/athei/FEX "$FEX_SRC_SILVER"
+  git -C "$FEX_SRC_SILVER" cat-file -e "$FEX_REF^{commit}" 2>/dev/null || git -C "$FEX_SRC_SILVER" fetch -q origin "$FEX_REF"
+  git -C "$FEX_SRC_SILVER" checkout -q -f -B silver "$FEX_REF"
+  for p in "$FEX_PATCHES"/*.patch; do
+    git -C "$FEX_SRC_SILVER" apply --index "$p" || die "${p##*/} does not fit"
+    echo "applied fex/${p##*/}"
+  done
+  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
+  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+    git -C "$FEX_SRC_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
+}
 cmd_fex() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "fex runs on an Apple silicon Mac"
   [ -x "$ROOT/scripts/bin/build-fex.sh" ] || die "run fetch first"
-  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" log="$AWORK/build-fex.log" t
-  say "Mach9's FEX build ($FEX_REF); log: $log"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" log="$AWORK/build-fex.log" t want
+  say "FEX source ($FEX_REF) + Silver patches"
+  fex_source
+  want="$(git -C "$FEX_SRC_SILVER" rev-parse silver)"
+  say "Mach9's FEX build; log: $log"
   rm -rf "$FEX_SILVER"; mkdir -p "$FEX_SILVER"
-  if ! PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" MINGW_DIR="$m" FEX_REF="$FEX_REF" \
+  if ! PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" MINGW_DIR="$m" FEX_REPO="$FEX_SRC_SILVER" FEX_REF=silver \
       "$ROOT/scripts/bin/build-fex.sh" > "$log" 2>&1; then
     grep -q '^==> Staging FEX into' "$log" || { tail -n 30 "$log"; die "the FEX build failed (see $log)"; }
   fi
-  [ "$(git -C "$ROOT/src-fex" rev-parse HEAD)" = "$FEX_REF" ] || die "$ROOT/src-fex is not at $FEX_REF"
+  [ "$(git -C "$ROOT/src-fex" rev-parse HEAD)" = "$want" ] || die "$ROOT/src-fex is not this FEX"
   for t in arm64ec:libarm64ecfex wow64:libwow64fex; do
     "$m/bin/llvm-strip" --strip-all -o "$FEX_SILVER/${t#*:}.dll" "$FEX_BUILD/${t%:*}/Bin/${t#*:}.dll"
   done
-  echo "$FEX_REF" > "$FEX_SILVER/COMMIT"
+  echo "$want" > "$FEX_SILVER/COMMIT"
   echo "FEX in $FEX_SILVER"
 }
 
@@ -762,7 +814,9 @@ cmd_install() {
 }
 
 # The Wine modules the patches touch, from the files that differ from the pinned commit:
-# dlls/<module>/... -> <module>, server/... -> wineserver.
+# dlls/<module>/... -> <module>, server/... -> wineserver. ucrtbase is built from dlls/msvcrt's sources
+# (PARENTSRC) and is the C runtime x86 programs use (vcruntime140 forwards to it), so a change to msvcrt
+# replaces it too; the older msvcr* made the same way stay Mach9's.
 changed_modules() {
   local f
   while IFS= read -r f; do
@@ -770,7 +824,7 @@ changed_modules() {
       dlls/*/*) f="${f#dlls/}"; echo "${f%%/*}" ;;
       server/*) echo wineserver ;;
     esac
-  done < <(git -C "$SRC" diff --name-only "$WINE_REV") | sort -u
+  done < <(git -C "$SRC" diff --name-only "$WINE_REV") | awk '{ print } $0 == "msvcrt" { print "ucrtbase" }' | sort -u
 }
 
 # A build leaves the home folder's path in debug information, __FILE__ strings and C++ names made from
@@ -864,6 +918,8 @@ cmd_package() {
     else
       case "$m" in *.*) n="$m" ;; *) n="$m.dll" ;; esac
       for f in "aarch64-windows/$n" "i386-windows/$n" "aarch64-unix/${m%.*}.so"; do
+        # the C runtime patches are for arm64 and arm64ec code only: 32-bit programs keep Mach9's
+        case "$m:$f" in msvcrt:i386-*|ucrtbase:i386-*) continue ;; esac
         [ -f "$lib/$f" ] && [ -f "$from/$f" ] || continue
         cp "$from/$f" "$lib/$f"; copied=$((copied + 1))
       done
@@ -894,6 +950,8 @@ EOF
     list_upstream wine
     echo "and these edits (functions of runtime/build-wine.sh in silver-palace-launcher), adapted to arm64:"
     sed -e '/^$/d' -e 's/ .*//' -e 's/^/  /' <<< "$ARM64_EDITS"
+    echo "and these fixes of our own (patches/arm64/own/wine of https://github.com/SELCORE/silver-wine):"
+    list_own wine
     echo "All of these changes as one patch against that Wine commit: SOURCES-SILVER.patch next to this file."
     echo "To build them: apply it to that commit and build with Mach9 $MACH9_TAG's bin/build-wine.sh"
     echo "($MACH9_REPO at $MACH9_REV, WINE_SRC=<the patched source>)."
@@ -904,13 +962,18 @@ EOF
       sed -e '/^$/d' -e 's/^/  /' <<< "$ARM64_DXMT_EDITS"
       echo "and these fixes from other projects (patches/arm64/upstream/dxmt there):"
       list_upstream dxmt
+      echo "and these of our own (patches/arm64/own/dxmt there):"
+      list_own dxmt
       echo "as one patch: SOURCES-SILVER-DXMT.patch. To build them: commit it on top of that commit in a clone"
       echo "and run Mach9's bin/build-dxmt.sh with DXMT_REPO=<the clone> DXMT_REF=<the commit>."
       echo "nvngx.dll and nvapi64.dll are Mach9's own. License of DXMT: LGPL 2.1."
     fi
     if [ "$fex" = 1 ]; then
-      echo "Replaced FEX files: libarm64ecfex, xtajit64, libwow64fex, xtajit (.dll), built unchanged from"
-      echo "https://github.com/athei/FEX at $(cat "$FEX_SILVER/COMMIT") with Mach9's bin/build-fex.sh. License: MIT (share/licenses/fex)."
+      git -C "$FEX_SRC_SILVER" -c core.abbrev=12 diff --no-color "$FEX_REF" "$(cat "$FEX_SILVER/COMMIT")" > "$pkg/wine/SOURCES-SILVER-FEX.patch"
+      echo "Replaced FEX files: libarm64ecfex, xtajit64, libwow64fex, xtajit (.dll), built from"
+      echo "https://github.com/athei/FEX at $FEX_REF with SOURCES-SILVER-FEX.patch."
+      echo "To build them: commit that patch on top of that commit in a clone and run Mach9's bin/build-fex.sh"
+      echo "with FEX_REPO=<the clone> FEX_REF=<the commit>. License: MIT (share/licenses/fex)."
     fi
     if [ "$mesa" = 1 ]; then
       git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"

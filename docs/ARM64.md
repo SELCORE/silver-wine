@@ -122,6 +122,124 @@ a6-beta3 (2026-12-21, on the beta server, not played yet): a6-beta2 +
 
 checked without the game or a window: everything a6-beta2 passed, plus a program that writes silence late (buffer 60 ms instead of 32, the gaps show up in the `silver-audio:` lines) and Endfield_FineWine's netstate.c (2000 calls in ~0 us each after the first). not checked: the hidden window pacing and the display re-read (need a window), whether the fade really stops the clicks, whether the game calls InternetGetConnectedState at all
 
+a6-beta4 (built and tested on one mac, not released, not played): a6-beta3 + a newer FEX, nothing else. stability, not fps.
+
+| from | commit | license | what |
+|---|---|---|---|
+| athei/FEX | b361154 | MIT | a thread spinning in a loop like `pause; cmp; je` never got to a suspend check, so `ExitProcess` and `GetThreadContext` waited for it forever. now every backward jump checks |
+| athei/FEX | fec9740 | MIT | code patched through a second mapping of the same memory. does nothing here: it needs a wine that knows `MemoryWineSharedWrite`, ours says no and FEX goes on as before |
+| athei/FEX | 0d4222b | MIT | disk cache version again (the same number as a51beb1 had) |
+
+- the hang is real on a6-beta3: a small program with one such thread never exits, 64 and 32 bit. no idea if the game has a loop like that
+- a6-beta4 fixes it: the same program exits, `GetThreadContext` answers, and FEX's own suspend_loops test passes (it hangs or fails on a6-beta3), 64 and 32 bit
+- speed against a6-beta3, 5 rounds taking turns, medians: most tests within 2%. slower: tiny nested loops 7%, `repe scasb` 30% (64 bit), many small calls 12-16% (noisy), 32 bit sse 8%. some load/store tests came out much faster, but those jump between two speeds on their own, so that's not a win
+- known problem, not fixed here: when many processes start at the same moment the wineserver can throw away another process's port message and wait forever, then everything stops. a6-beta3 does it too, the code is the same since mach9 v0.8.0. wine fixed it (ccb929c, 079aa87)
+- only the two FEX dlls change. mach9's unix halves still fit, that code is the same
+- same disk cache version, other code: whoever set `FEX_DISKCACHE=1` on a6-beta2/3 should empty `AppData/Local/fex-emu/DiskCache` once. it's off by default
+- left out: FEX-Emu 74270a7 (32 bit, suspended while holding a lock). doesn't apply, and athei's fork already handles that case its own way (a3d06b6)
+
+a6-beta5 (built and tested on one mac, not released, not played): a6-beta4 + two wine commits. stability, not fps.
+
+| from | commit | license | what |
+|---|---|---|---|
+| wine | ccb929c | LGPL 2.1+ | the port lookup doesn't leave an old error behind when it worked |
+| wine | 079aa87 | LGPL 2.1+ | when several processes start at the same moment, the server keeps the port messages of the others instead of throwing them away. that was the hang from the a6-beta4 notes |
+
+a6-beta6 (2026-12-22, on the beta server, not played yet): a6-beta5 + what came out of breaking it on purpose with small test programs, 64 and 32 bit, no window. stability, not fps.
+
+| where | what was wrong |
+|---|---|
+| `patches/arm64/fex` | freeze when threads start and end at the same time |
+| `patches/arm64/fex` | single step skipped the instruction after a `ret` |
+| `patches/arm64/fex` | dividing by zero (or a result that doesn't fit) didn't raise the exception |
+| `arm64_guard_above_stack` | a guard page right above the stack broke exceptions |
+| `own/dxmt/0001` | dx11 occlusion queries sometimes said 0 for something visible (64 bit) |
+| `own/wine/0001` | a program couldn't handle its own stack overflow, the thread just died |
+| `own/wine/0002` | the stack of a thread killed with `TerminateThread` was never freed |
+| `own/wine/0003` | debug registers of 64 bit threads always read 0 |
+| `upstream/wine/0007` | athei/wine, LGPL 2.1+: code changed through a second mapping of the same memory kept running the old version |
+
+- no idea if the game runs into any of these
+- checked without the game: 39 small tests + 12 dx11/dx12 ones + files, sockets, registry, timers and silent audio, 64 and 32 bit, 3 runs each. 200 exits, 16 rounds of many processes starting at once. dx12 test pictures are the same as on a6-beta5
+- speed: the same as a6-beta5 within the noise, only the first use of new code is 1.6% slower
+- 28 KB less of each stack is usable, wine keeps it for the overflow handler
+- still open: hardware breakpoints don't fire in 64 bit code. a killed 64 bit thread gives its stack back but not fex's own memory for it. `SetThreadStackGuarantee` above 32 KB still gives about 32 KB
+
+
+a6-beta7 (2026-12-22, built and tested on one mac, not uploaded, not played): a6-beta6 + the next round of breaking it on purpose, and a newer kosmickrisp. stability and dx12 memory, not fps.
+
+| where | what was wrong |
+|---|---|
+| `own/dxmt/0002` | 32 bit dx11: a copy from the gpu sometimes never arrived, the program read old memory. metal now and then refuses a no-copy buffer on a heap block. old bug, plain mach9 v0.8.0 has it too (4 in 80 runs) |
+| `patches/arm64/fex` 0004 | a 64 bit thread suspended right before it entered native code crashed when its registers were written back |
+| `patches/arm64/fex` 0005 | a 64 bit thread killed with `TerminateThread` left fex's malloc heap behind: 300 kills, 151 GB of address space and 3.3 GB committed. now 0.5 GB and 0.7 GB, like threads that end themselves |
+| `own/wine/0003` | debug registers set on a thread that hadn't started yet were lost |
+| `MESA_REV` | athei/mesa 6ecb972: about half the memory per dx12 pipeline (400 pipelines: +246 to +325 MB instead of +493 to +556 MB) |
+
+- no idea if the game runs into any of these
+- the 32 bit dx11 fix: 200 of 200 runs clean, a6-beta6 at the same time 92 of 100. all 12 dx11/dx12 tests pass, 64 and 32 bit
+- checked without the game: 39 small tests (6 runs each, both archs), 12 dx11/dx12, files/sockets/registry/timers/audio, the hardware tso set. 1041 of 1044 passed. the 3 misses were `timeouts` (a 14 ms wait took 0.5 to 1 s) while everything ran at once; not seen again in 40 runs alone and 40 under the same graphics load, a6-beta6 neither
+- killing a thread while it is still in `DLL_THREAD_ATTACH` leaves the loader lock held and the process can't exit. windows does the same, it's not a bug here, but tests must only kill running threads
+- still open: a killed 64 bit thread still leaves about 2 MB committed in wine itself. hardware breakpoints in 64 bit code. hardware tso kept on during short syscalls is not in this package (the speed gain didn't show up clearly when measured again)
+
+a6-beta10 (2026-12-23, built and tested on one mac, game start checked on a copy of the data folder, not played): a6-beta9 + five wine fixes from the stress rounds.
+
+| where | what was wrong |
+|---|---|
+| `own/wine/0006` | a thread killed while it held a wait-on-address queue lock left it taken, and the next waiter at that address hung |
+| `own/wine/0007` | a name too long for macos was cut short or failed with the wrong error. now `ERROR_FILENAME_EXCED_RANGE` (206), like windows |
+| `own/wine/0008` | timed waits could end late |
+| `own/wine/0009` | small blocks (1-4 KiB) had no low fragmentation heap. 4 threads allocating and freeing: 2.6 M calls/s on a6-beta9, 250 M on a6-beta10 |
+| `own/wine/0010` | a thread killed inside an ntdll mutex or malloc/free left it locked |
+
+- checked without the game: s1 (all but `dual`, which is open again since a6-beta9), dx11/dx12, input, the hardware tso set, suspend/apc/abandoned mutexes/exit waits/named pipes/shared mappings/killed waiters, many killed threads, `arm64-shw` (1.07 and 0.94)
+- file and path calls cost the same as a6-beta9 (5 runs each, within 1-2%)
+- game start on a copy of the data folder, 3 minutes: first pipeline lines at +24 s, metal compiler 700-930%, game cpu ~380%, memory steady, like a6-beta3 and a6-beta9
+- still open: `killwake` in 32 bit (also on a6-beta8 and a6-beta9)
+
+a6-beta9 (2026-12-23): a6-beta8 without `upstream/wine/0007` (the MemoryWineSharedWrite answer). nothing else changes.
+
+a6-beta6 to a6-beta8 started the game at 1 to 2 fps from its first frame and never got to its shader work. found with game starts on a copy of the data folder, one per build (time from the swapchain to the first pipeline lines, metal compiler cpu, game cpu):
+
+| build | first pipeline lines | metal compiler | game cpu |
+|---|---|---|---|
+| a6-beta3 | +24 s | ~970% | ~340% |
+| a6-beta6, a6-beta8 | none in 75 s | 0% | ~180% |
+| a6-beta8 with a6-beta3's fex dlls | +24 s | ~930% | ~360% |
+| a6-beta8 with a6-beta5's fex dlls | none in 75 s | 0% | ~180% |
+| a6-beta9 | +24 s | ~660-980% for 150 s | ~360% |
+
+- the fex in a6-beta4 (athei fec9740) checks the code of section views another mapping can write, before every block runs, until the process flushes such a view. it only does that when wine answers MemoryWineSharedWrite, which our 0007 did from a6-beta6. the game never flushes one
+- without the answer fex treats these views as on a6-beta5 and before: code patched through a second mapping without FlushInstructionCache can run stale again. nothing we know needs that
+- the test that would have caught it without the game: `runtime/test/arm64-shw.c` (small functions run from a never-flushed view of a section without a file). a6-beta8 1.30x slower than private memory, a6-beta5 and a6-beta9 1.04-1.08x. the earlier two-mapping test flushed once at its start, which turns the checks off
+- a6-beta3's mesa (a6-beta6 has the same driver file) and the rest of wine are not it: a6-beta6 is slow with a6-beta3's driver, a6-beta8 is fast with only the fex dlls swapped
+
+a6-beta8 (2026-12-22, built and tested on one mac, not played): a6-beta7 + three wait fixes from the next round. stability only, same speed.
+
+| where | what was wrong |
+|---|---|
+| `own/wine/0004` | msync: `WaitForMultipleObjects` with wait-all on a mutex whose owner had exited never returned, not even at its timeout (6 of 6 runs hung, plain mach9 too). now it returns abandoned |
+| `own/wine/0004` | msync: wait-any on two handles of the same object reported the second one (41 to 426 times in 100000 waits); windows reports the first. now 0 |
+| `own/wine/0005` | a thread killed while it waited in a condition variable, an srw lock or `WaitOnAddress` crashed the next thread that waited at that address. its wait entry was on its stack, which 0002 frees since a6-beta6. the entries are now in memory of their own. a6-beta7 crashed in 6 of 6 runs, now 40 of 40 clean per arch |
+| build | mach9's own mesa is pinned to `MESA_REV`; its default branch moved and a rebuild picked up a newer mesa. same mesa as a6-beta7 |
+
+- no idea if the game runs into any of these
+- checked without the game: the beta7 set (s1 468 of 468, dx11/dx12 96 of 96 with the same pictures, i1 64 of 64, the hardware tso set 56 of 56), and new ones: suspend, apc, abandoned mutexes across processes, waits at exit, named pipes, shared mappings, 2 runs each, both archs, all clean. killed waiters 40 runs per arch, 200 exits, 6 rounds of many processes starting at once (as fast as a6-beta7)
+- old, still open (plain mach9 has it): killing threads that wait in a condition variable or at an address while another thread keeps waking them can leave the waking thread stuck. windows doesn't promise anything when a thread is killed there either
+- dropped: hardware tso kept on during short syscalls. measured again with care, between -3.6% and +0.6%, no clear gain
+
+a6-beta12 (source only on this branch, no release, not played yet):
+- fex 0010: with `FEX_PROFILESTATS=1` a program hung once it had about 40 threads (the stats memory can't grow on macOS). manythr 200 threads 0/3 -> 3/3 on both archs. only the DLL half: the package keeps mach9's unix half, so threads past the first page get no stats slot. open: 32-bit 1000-thread runs hung at exit 3 of 39 times with it, 0 of 36 with a unix half that sizes the object up front (not significant, only with the variable set)
+- own/wine 0014: a thread killed while win32u held one of its locks or was in malloc no longer hangs every other drawing thread. g7 0/12 -> 12/12 in 20 s runs, but those were short (the test processes were throttled then); g7 counted time, not kills. with a fixed number of kills (`tools/arm64-bench/gdi-kill-probe.c`, 18000) 0014 alone still hangs in most 64-bit runs: the rest is winemac's lock, own/wine 0017. gs7 records and pixels the same. costs about 13% on 64-bit GDI object churn (gs7), 32 bit no clear change; message path not measured yet
+- own/wine 0015: a thread killed in a unix call (vulkan, d3d12, dxmt...) blocked the server's signals in every other thread, because macos's longjmp restores the saved mask with sigprocmask, which sets it for the whole process. other threads then ignored suspends; under fex the exit (`TerminateProcess`, which suspends each thread first) hung. `tools/arm64-bench/kill-unixcall.c`, same source with and without: x86_64 exit hangs 6/8 -> 0/8, dx11 through dxmt 6/6 -> 0/6, i686 3/6 -> 0/6, native arm64 stuck suspends 6/10 -> 0/10, the lazy d3d12 killbind 8/8 -> 0/8. a6-beta3 and a6-beta9 have it too (mach9's code). `longjmp-mask-macos.c` shows the mask change on plain macos
+- own/wine 0016: the same jump in the unix-side `__TRY` (`include/wine/unixlib.h`) and the segv handler: each fault caught there (buffer checks, `NtReadVirtualMemory`, win32u font and dib code) unblocked the server's signals in every thread, in the middle of their server calls too. `tools/arm64-bench/try-fault-suspend.c`: x86_64 wrong server replies in 6/6 runs -> 0/6, native arm64 hangs 6/6 -> 0/6. the x86_64 build has the same `__TRY`
+- own/wine 0017: the same for winemac.so, which 0014 didn't cover: every new memory DC takes winemac's `device_data_mutex`, and a drawing thread killed inside it hung `CreateCompatibleDC` in every thread. `tools/arm64-bench/gdi-kill-probe.c` (verdict after a fixed number of kills, prints where the probe stopped and which calls still work): x86_64 hangs 5/6 -> 0/6, i686 5/12 -> 0/12, with 0014 in both
+- left out: the x86_64 build's silver_kill_in_thread_init (a thread killed while starting up kept the loader lock). on arm64 mkill n passes 12 of 12 without it, both archs, so there is nothing to fix here yet. port it only with a test that fails first
+- left out: silver_wow64_redirect_env. it changes CrossOver's WINEWOW6432BPREFIXMODE lookup, which mach9's wow64 doesn't have
+- checked without the game on the built package: the regression set passes (s1, g1, i1, the hardware tso set, kills, quit 200 of 200, storm, killwake, killbind, gdi-kill-probe 6 of 6 per arch, try-fault-suspend, manythr all 8 kinds), the package checks pass. what failed: the kill-unixcall hangs below, and one of 3 timed 32-bit g7 runs (not looked into yet)
+- known problem, not fixed: a thread killed inside a unix call can still hang the exit now and then. 4 of 16 runs of those 4 kill-unixcall cases in the full regression; in an interleaved run of the same 4 cases, 0 of 32 on this package and 3 of 32 on the hand-built copy. timing dependent, cause open
+- known problem, not fixed: 32-bit runs with 1000 threads hang at exit 4 of 40 times without the stats variable. the shipped a6-beta11 does the same (4 of 40), so it's older than this build
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core

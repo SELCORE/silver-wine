@@ -1,0 +1,60 @@
+ntdll, wineserver: a name too long for macos fails with ERROR_FILENAME_EXCED_RANGE instead of being cut or error 31
+a name of more than 255 bytes in utf-8 (85 hangul or kanji) was cut to 255 bytes, so two long names that differ
+only after that were the same file (the second CreateDirectoryW said it already exists). a strict conversion that
+does not fit now fails, and a new name that is too long gives STATUS_NAME_TOO_LONG. a whole path over 1024 bytes
+gave ERROR_GEN_FAILURE and "can't map error" in the log: ENAMETOOLONG now maps to STATUS_NAME_TOO_LONG.
+the second part as silver_name_too_long in the standard silver wine.
+---
+diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -430,6 +430,8 @@
+     {
+         NTSTATUS status = utf8_wcstombs( dst, dstlen, &reslen, src, srclen );
+         if (strict && status == STATUS_SOME_NOT_MAPPED) return -1;
++        /* a strict conversion that does not fit fails too: a cut name would be another file */
++        if (strict && status == STATUS_BUFFER_TOO_SMALL) return -1;
+     }
+     return reslen;
+ }
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -367,6 +367,7 @@
+     case EFAULT:    return STATUS_ACCESS_VIOLATION;
+     case ESPIPE:    return STATUS_ILLEGAL_FUNCTION;
+     case ELOOP:     return STATUS_REPARSE_POINT_NOT_RESOLVED;
++    case ENAMETOOLONG: return STATUS_NAME_TOO_LONG;
+ #ifdef ETIME /* Missing on FreeBSD */
+     case ETIME:     return STATUS_IO_TIMEOUT;
+ #endif
+@@ -3365,6 +3366,18 @@
+                         unix_name[pos] = 0;
+                         status = STATUS_NO_SUCH_FILE;
+                         break;
++                    }
++                    /* a new name longer than the Mac allows (255 bytes in UTF-8) */
++                    if (ret < 0)
++                    {
++                        char longer[MAX_DIR_ENTRY_LEN * 3 + 1];
++
++                        if (end - name > MAX_DIR_ENTRY_LEN ||
++                            ntdll_wcstoumbs( name, end - name, longer, sizeof(longer), TRUE ) > MAX_DIR_ENTRY_LEN)
++                        {
++                            status = STATUS_NAME_TOO_LONG;
++                            break;
++                        }
+                     }
+                 }
+             }
+diff --git a/server/file.c b/server/file.c
+--- a/server/file.c
++++ b/server/file.c
+@@ -587,6 +587,7 @@
+ #ifdef EOVERFLOW
+     case EOVERFLOW: set_error( STATUS_INVALID_PARAMETER ); break;
+ #endif
++    case ENAMETOOLONG: set_error( STATUS_NAME_TOO_LONG ); break;
+     default:
+         perror("wineserver: file_set_error() can't map error");
+         set_error( STATUS_UNSUCCESSFUL );

@@ -1,0 +1,19 @@
+FEX: a 64-bit or 32-bit program with FEX_PROFILESTATS=1 no longer hangs once it has about 40 threads
+The stats keep one slot per thread in a shared memory object of one page. To grow it FEX resizes the object, which macOS refuses once it has a size; the failed grow then returned 0 as the new size, the slot count wrapped, and the next thread's slot was looked for past the mapping, in ThreadInit with ThreadCreationMutex and the loader lock held. A failed grow now keeps the current size, so threads past the first page just get no stats slot. Only the DLL side changes: the package keeps Mach9's unix half. manythr with FEX_PROFILESTATS=1, 200 and 1000 threads, both archs: shipped hangs or fails at about 30-40 threads, this passes every start. Open: 32-bit 1000-thread runs hung at exit 3 of 39 times with this, 0 of 36 with a unix half that also sizes the object at 1 MiB (not significant).
+---
+diff --git a/Source/Windows/Common/SHMStats.cpp b/Source/Windows/Common/SHMStats.cpp
+--- a/Source/Windows/Common/SHMStats.cpp
++++ b/Source/Windows/Common/SHMStats.cpp
+@@ -21,8 +21,10 @@
+ 
+   auto Result = UnixLib::AllocateSHMSlots(Base, std::min(NewSize, MAX_STATS_SIZE), MAX_STATS_SIZE);
+ 
+-  // Return the new size allocated, if it happened to change.
+-  return Result.MappedSize;
++  // Return the new size allocated, if it happened to change. A failed grow keeps the current size: returning 0 there made
++  // AllocateMoreSlots take it as a new size, which wrapped the slot count and sent AllocateSlot past the mapping into the
++  // reserved PROT_NONE range, in ThreadInit with ThreadCreationMutex held.
++  return Result.MappedSize ? Result.MappedSize : CurrentSize;
+ }
+ 
+ StatAlloc::StatAlloc(FEXCore::SHMStats::AppType AppType) {

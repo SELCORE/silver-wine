@@ -1,0 +1,129 @@
+ntdll: a thread killed in WaitOnAddress, a condition variable or an srw lock no longer crashes the next waiter
+the wait entry was on the waiting thread's stack and stayed in the queue when the thread was killed. since 0002 frees
+the stacks of killed threads, the next wait on the same queue touched freed memory (32 bit) or memory of a new
+thread's stack (64 bit). entries now come from pages that are never freed.
+---
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -819,17 +819,23 @@
+  * thread waiting in RtlWaitOnAddress() via NtAlertThreadByThreadId.
+  */
+ 
++/* The entries are not on the waiting thread's stack: a thread killed with TerminateThread in the
++ * middle of a wait leaves its entry in the queue, and the killed thread's stack is freed. Entries
++ * come from pages that are never freed and go back to their queue's free list after the wait; the
++ * entry of a killed thread just stays in the queue, where a wake alerts a thread id that is gone. */
+ struct futex_entry
+ {
+     struct list entry;
+     const void *addr;
+     DWORD tid;
++    struct futex_entry *next_free;
+ };
+ 
+ struct futex_queue
+ {
+     struct list queue;
+     LONG lock;
++    struct futex_entry *free;
+ };
+ 
+ static struct futex_queue futex_queues[256];
+@@ -850,6 +856,32 @@
+ static void spin_unlock( LONG *lock )
+ {
+     InterlockedExchange( lock, 0 );
++}
++
++/* called with the queue locked; may unlock it while it gets a new page */
++static struct futex_entry *get_futex_entry( struct futex_queue *queue )
++{
++    struct futex_entry *entry, *page;
++    SIZE_T size = 4096;
++    unsigned int i;
++
++    if ((entry = queue->free))
++    {
++        queue->free = entry->next_free;
++        return entry;
++    }
++    spin_unlock( &queue->lock );
++    page = NULL;
++    if (NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&page, 0, &size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE ))
++        page = NULL;
++    spin_lock( &queue->lock );
++    if (!page) return NULL;
++    for (i = 1; i < size / sizeof(*page); i++)
++    {
++        page[i].next_free = queue->free;
++        queue->free = &page[i];
++    }
++    return &page[0];
+ }
+ 
+ static BOOL compare_addr( const void *addr, const void *cmp, SIZE_T size )
+@@ -876,7 +908,7 @@
+                                   const LARGE_INTEGER *timeout )
+ {
+     struct futex_queue *queue = get_futex_queue( addr );
+-    struct futex_entry entry;
++    struct futex_entry *entry;
+     NTSTATUS ret;
+ 
+     TRACE("addr %p cmp %p size %#Ix timeout %s\n", addr, cmp, size, debugstr_timeout( timeout ));
+@@ -884,35 +916,42 @@
+     if (size != 1 && size != 2 && size != 4 && size != 8)
+         return STATUS_INVALID_PARAMETER;
+ 
+-    entry.addr = addr;
+-    entry.tid = GetCurrentThreadId();
+-
+     spin_lock( &queue->lock );
+ 
++    if (!(entry = get_futex_entry( queue )))
++    {
++        spin_unlock( &queue->lock );
++        return STATUS_NO_MEMORY;
++    }
++
+     /* Do the comparison inside of the spinlock, to reduce spurious wakeups. */
+ 
+     if (!compare_addr( addr, cmp, size ))
+     {
++        entry->next_free = queue->free;
++        queue->free = entry;
+         spin_unlock( &queue->lock );
+         return STATUS_SUCCESS;
+     }
+ 
++    entry->addr = addr;
++    entry->tid = GetCurrentThreadId();
+     if (!queue->queue.next)
+         list_init( &queue->queue );
+-    list_add_tail( &queue->queue, &entry.entry );
++    list_add_tail( &queue->queue, &entry->entry );
+ 
+     spin_unlock( &queue->lock );
+ 
+     ret = NtWaitForAlertByThreadId( NULL, timeout );
+ 
+-    /* We may have already been removed by a call to RtlWakeAddressSingle() or RtlWakeAddressAll(). */
+-    if (ReadPointerAcquire( (void * volatile *)&entry.addr ))
+-    {
+-        spin_lock( &queue->lock );
+-        if (entry.addr)
+-            list_remove( &entry.entry );
+-        spin_unlock( &queue->lock );
+-    }
++    /* We may have already been removed by a call to RtlWakeAddressSingle() or RtlWakeAddressAll(),
++     * which do that with the queue locked. */
++    spin_lock( &queue->lock );
++    if (entry->addr)
++        list_remove( &entry->entry );
++    entry->next_free = queue->free;
++    queue->free = entry;
++    spin_unlock( &queue->lock );
+ 
+     TRACE("returning %#lx\n", ret);
+ 

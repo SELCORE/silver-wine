@@ -1,0 +1,120 @@
+FEX: a thread killed by another one left its malloc heap behind, two 256MB reservations and about 9MB committed each time
+the heap now goes to the next thread that starts, as when a thread ends itself. measured: 300 kills, 151GB reserved before, 1GB now
+---
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 562b35f3a..0a99cf74c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -383,6 +383,10 @@ endif()
+ if (ENABLE_FEX_ALLOCATOR)
+   # The rpmalloc subproject that all FEXCore fextl objects allocate through.
+   add_subdirectory(External/rpmalloc/)
++  if (MINGW)
++    # The same rpmalloc, with two functions for the heap of a killed thread, see FEX::Windows::ReleaseCRTThreadHeap
++    set_property(TARGET rpmalloc PROPERTY SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Source/Windows/Common/CRT/RpmallocSilver.c)
++  endif()
+ elseif (NOT MINGW)
+   message (STATUS
+     " FEX allocator is disabled!\n"
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 70981c76e..34bda9484 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -164,6 +164,8 @@ struct FrontendThreadData {
+   // BTCpu64FlushInstructionCache
+   uint64_t LastNotifiedWriteAddress {};
+   uint64_t LastNotifiedWriteSize {};
++  // The thread's malloc heap, handed on when another thread kills it, see ThreadTerm
++  void* CRTHeap {};
+ };
+ 
+ namespace {
+@@ -1736,6 +1738,7 @@ NTSTATUS ThreadInit() {
+   Exception::LoadStateFromECContext(Thread, CPUArea.ContextAmd64().AMD64_Context, false);
+ 
+   Thread->FrontendPtr = new FrontendThreadData();
++  GetFrontendThreadData(Thread)->CRTHeap = FEX::Windows::GetCRTThreadHeap();
+ 
+   {
+     auto ThreadTID = GetCurrentThreadId();
+@@ -1847,6 +1850,9 @@ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
+     CPUArea.Area->SuspendDoorbell = nullptr;
+   }
+ 
++  // A killed thread never runs DeinitCRTThread, so its malloc heap would stay behind with two 256MB reservations. It is
++  // suspended outside of FEX's code (see above), so not inside malloc, and the heap can go to the next thread that starts.
++  void* const CRTHeap = Self ? nullptr : GetFrontendThreadData(ThreadState)->CRTHeap;
+   delete GetFrontendThreadData(ThreadState);
+ 
+   // GDT and LDT are mirrored, only free one.
+@@ -1855,6 +1861,9 @@ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
+   FEX::Windows::CallRetStack::DestroyThread(ThreadState);
+   CTX->DestroyThread(ThreadState);
+   ::VirtualFree(reinterpret_cast<void*>(CPUArea.EmulatorStackLimit()), 0, MEM_RELEASE);
++  if (CRTHeap) {
++    FEX::Windows::ReleaseCRTThreadHeap(CRTHeap);
++  }
+   if (Self) {
+     FEX::Windows::DeinitCRTThread();
+ 
+diff --git a/Source/Windows/Common/CRT/CRT.cpp b/Source/Windows/Common/CRT/CRT.cpp
+index b5926fc52..6e15dafcc 100644
+--- a/Source/Windows/Common/CRT/CRT.cpp
++++ b/Source/Windows/Common/CRT/CRT.cpp
+@@ -18,6 +18,9 @@ __attribute__((section(".CRT$XDZ"))) void (*XDZ)() = nullptr;
+ __attribute__((section(".CRT$XLA"))) void (*XLA)(HINSTANCE, DWORD, LPVOID*) = nullptr;
+ __attribute__((section(".CRT$XZA"))) void (*XLZ)(HINSTANCE, DWORD, LPVOID*) = nullptr;
+ 
++void* rpmalloc_silver_thread_heap(void);
++void rpmalloc_silver_heap_release(void* heap);
++
+ uint64_t _tls_index;
+ extern void (*__CTOR_LIST__[])();
+ extern void (*__DTOR_LIST__[])();
+@@ -65,4 +68,12 @@ void DeinitCRTThread() {
+   RunFuncArray(&XLA, &XLZ, nullptr, DLL_THREAD_DETACH, nullptr);
+   rpmalloc_thread_finalize();
+ }
++
++void* GetCRTThreadHeap() {
++  return rpmalloc_silver_thread_heap();
++}
++
++void ReleaseCRTThreadHeap(void* Heap) {
++  rpmalloc_silver_heap_release(Heap);
++}
+ } // namespace FEX::Windows
+diff --git a/Source/Windows/Common/CRT/CRT.h b/Source/Windows/Common/CRT/CRT.h
+index 445df17d1..1fe0a4403 100644
+--- a/Source/Windows/Common/CRT/CRT.h
++++ b/Source/Windows/Common/CRT/CRT.h
+@@ -7,4 +7,9 @@ void SetupRpmallocMapHook();
+ void InitCRTProcess();
+ void InitCRTThread();
+ void DeinitCRTThread();
++// The calling thread's malloc heap, null if it has none of its own.
++void* GetCRTThreadHeap();
++// Hands the heap of a thread that was killed, which can't run DeinitCRTThread, on to the next thread that starts. Only
++// for a thread that is suspended outside of FEX's code and never runs again.
++void ReleaseCRTThreadHeap(void* Heap);
+ } // namespace FEX::Windows
+diff --git a/Source/Windows/Common/CRT/RpmallocSilver.c b/Source/Windows/Common/CRT/RpmallocSilver.c
+new file mode 100644
+index 000000000..8f08fc80c
+--- /dev/null
++++ b/Source/Windows/Common/CRT/RpmallocSilver.c
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: MIT
++// rpmalloc, built in this file so the heap of a killed thread can be handed on, see ReleaseCRTThreadHeap.
++#include "../../../../External/rpmalloc/rpmalloc/rpmalloc.c"
++
++void* rpmalloc_silver_thread_heap(void) {
++  heap_t* heap = get_thread_heap();
++  return heap == global_heap_default ? 0 : heap;
++}
++
++void rpmalloc_silver_heap_release(void* heap) {
++  if (heap && heap != global_heap_default) {
++    heap_release((heap_t*)heap);
++  }
++}

@@ -1,0 +1,20 @@
+LookupCache: take the range off the overcommit list before freeing it
+a thread that starts while another one ends could get its cache address and lose the page faults for it: the process froze for good (starting and ending threads in a loop, x86_64). still so in athei/FEX and FEX-Emu/FEX, 2026-12-22
+---
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.cpp b/FEXCore/Source/Interface/Core/LookupCache.cpp
+index 4518a2a9eae6..8f1993aafdb3 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.cpp
++++ b/FEXCore/Source/Interface/Core/LookupCache.cpp
+@@ -76,8 +76,11 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
+ }
+ 
+ LookupCache::~LookupCache() {
+-  FEXCore::Allocator::VirtualFree(reinterpret_cast<void*>(CacheBase), TotalCacheSize);
++  // Unmark the range before it is freed: a thread that starts meanwhile can get the same address for its own cache and
++  // mark it, and unmarking it here afterwards would take the new thread's range away. Its first access then faults for
++  // good, inside CompileBlock.
+   ctx->SyscallHandler->UnmarkOvercommitRange(CacheBase, TotalCacheSize);
++  FEXCore::Allocator::VirtualFree(reinterpret_cast<void*>(CacheBase), TotalCacheSize);
+ 
+   // No need to free BlockLinks map.
+   // These will get freed when their memory allocators are deallocated.

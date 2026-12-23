@@ -1,0 +1,122 @@
+DXMT: 32-bit programs sometimes read old memory back from the GPU. metal now and then refuses a no-copy buffer on a heap block, and the copy never lands
+only i386 (32-bit programs under wow64). blocks are whole pages of chunks that stay committed, big ones get their own allocation
+---
+diff --git a/src/util/wsi_platform_win32.cpp b/src/util/wsi_platform_win32.cpp
+index b17cb61..f097049 100644
+--- a/src/util/wsi_platform_win32.cpp
++++ b/src/util/wsi_platform_win32.cpp
+@@ -1,12 +1,112 @@
+ #include "wsi_platform.hpp"
+ #include <cstdlib>
++#ifdef __i386__
++#include <windows.h>
++#endif
+ 
+ namespace dxmt::wsi {
+ 
++#ifdef __i386__
++/* The 32-bit code hands this memory to Metal as it is (newBufferWithBytesNoCopy).
++ * On Apple silicon Metal now and then refuses such a buffer when the memory is a
++ * heap block, of any size, and the GPU then never writes it: a readback shows old
++ * memory. Memory of its own, never decommitted while in use, has always been taken.
++ * So blocks are whole pages out of chunks that stay committed, and big blocks get
++ * an allocation of their own. */
++namespace {
++
++constexpr size_t page = 0x1000;
++constexpr size_t chunk_pages = 1024;            /* 4 MB */
++constexpr size_t chunk_size = chunk_pages * page;
++constexpr size_t own_min = 0x100000;            /* 1 MB and more: own allocation */
++constexpr size_t max_chunks = 256;
++
++struct chunk {
++  char *base;
++  unsigned used;                          /* pages in use */
++  unsigned short run[chunk_pages];        /* at a block's first page: its length in pages, 0 elsewhere */
++  unsigned char busy[chunk_pages];
++};
++
++SRWLOCK lock = SRWLOCK_INIT;
++chunk *chunks[max_chunks];
++size_t nchunks;
++
++void *take(chunk *c, size_t n) {
++  for (size_t i = 0; i + n <= chunk_pages;) {
++    size_t j = 0;
++    while (j < n && !c->busy[i + j])
++      j++;
++    if (j == n) {
++      for (j = 0; j < n; j++)
++        c->busy[i + j] = 1;
++      c->run[i] = (unsigned short)n;
++      c->used += n;
++      return c->base + i * page;
++    }
++    i += j + 1;
++  }
++  return nullptr;
++}
++
++} // namespace
++
++void *aligned_malloc(size_t size, size_t alignment) {
++  if (!size)
++    size = 1;
++  if (alignment > page || size >= own_min)
++    return VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
++
++  size_t n = (size + page - 1) / page;
++  void *ret = nullptr;
++  AcquireSRWLockExclusive(&lock);
++  for (size_t i = 0; i < nchunks && !ret; i++)
++    if (chunk_pages - chunks[i]->used >= n)
++      ret = take(chunks[i], n);
++  if (!ret && nchunks < max_chunks) {
++    chunk *c = (chunk *)calloc(1, sizeof(chunk));
++    if (c && (c->base = (char *)VirtualAlloc(nullptr, chunk_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))) {
++      chunks[nchunks++] = c;
++      ret = take(c, n);
++    } else {
++      free(c);
++    }
++  }
++  ReleaseSRWLockExclusive(&lock);
++  return ret ? ret : VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
++}
++
++void aligned_free(void *ptr) {
++  if (!ptr)
++    return;
++  AcquireSRWLockExclusive(&lock);
++  for (size_t i = 0; i < nchunks; i++) {
++    chunk *c = chunks[i];
++    if ((char *)ptr < c->base || (char *)ptr >= c->base + chunk_size)
++      continue;
++    size_t first = ((char *)ptr - c->base) / page, n = c->run[first];
++    for (size_t j = 0; j < n; j++)
++      c->busy[first + j] = 0;
++    c->run[first] = 0;
++    c->used -= n;
++    /* keep one empty chunk for the next blocks, give back the others */
++    if (!c->used && nchunks > 1) {
++      VirtualFree(c->base, 0, MEM_RELEASE);
++      free(c);
++      chunks[i] = chunks[--nchunks];
++    }
++    ReleaseSRWLockExclusive(&lock);
++    return;
++  }
++  ReleaseSRWLockExclusive(&lock);
++  VirtualFree(ptr, 0, MEM_RELEASE);
++}
++#else
+ void *aligned_malloc(size_t size, size_t alignment) {
+   return _aligned_malloc(size, alignment);
+ }
+ 
+ void aligned_free(void *ptr) { return _aligned_free(ptr); }
++#endif
+ 
+-} // namespace dxmt::wsi
+\ No newline at end of file
++} // namespace dxmt::wsi

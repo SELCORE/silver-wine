@@ -1,0 +1,48 @@
+DXMT: an occlusion query could say 0 samples for something visible. the result and its "done" number were plain fields read by another thread, fine on x86 but not on arm
+only the arm64 dll (x86_64 programs). seen in plain mach9-v0.8.0 too
+---
+diff --git a/src/dxmt/dxmt_occlusion_query.hpp b/src/dxmt/dxmt_occlusion_query.hpp
+index fc1b7a4..8dcd733 100644
+--- a/src/dxmt/dxmt_occlusion_query.hpp
++++ b/src/dxmt/dxmt_occlusion_query.hpp
+@@ -107,10 +107,10 @@ public:
+ 
+   void
+   end(uint64_t seqId, unsigned offset) {
+-    seq_id_end = seqId;
+     occlusion_counter_end = offset;
++    seq_id_end.store(seqId, std::memory_order_release);
+     if (seq_id_begin == seq_id_end && occlusion_counter_begin == occlusion_counter_end) {
+-      seq_id_issued = seq_id_end;
++      seq_id_issued.store(seqId, std::memory_order_release);
+     }
+   }
+ 
+@@ -129,12 +129,13 @@ public:
+       accumulated_value_ += *start;
+       start++;
+     }
+-    seq_id_issued = seqId;
++    seq_id_issued.store(seqId, std::memory_order_release);
+   }
+ 
+   bool
+   getValue(uint64_t *value) {
+-    if (seq_id_end <= seq_id_issued) {
++    /* the finish thread adds up the value before it stores seq_id_issued */
++    if (seq_id_end.load(std::memory_order_acquire) <= seq_id_issued.load(std::memory_order_acquire)) {
+       *value = accumulated_value_;
+       return true;
+     }
+@@ -155,9 +156,9 @@ private:
+   uint64_t accumulated_value_ = 0;
+   uint64_t seq_id_begin = ~0uLL;
+   uint64_t occlusion_counter_begin = ~0uLL;
+-  uint64_t seq_id_end = ~0uLL;
++  std::atomic<uint64_t> seq_id_end = ~0uLL;
+   uint64_t occlusion_counter_end = ~0uLL;
+-  uint64_t seq_id_issued = 0;
++  std::atomic<uint64_t> seq_id_issued = 0;
+   std::atomic<uint32_t> refcount_ = {0u};
+ };
+ 

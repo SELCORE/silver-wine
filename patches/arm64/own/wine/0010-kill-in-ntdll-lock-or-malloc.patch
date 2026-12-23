@@ -1,0 +1,167 @@
+ntdll: a thread killed while it holds an ntdll mutex or is inside malloc/free ends when it lets go (64 bit)
+TerminateThread on a thread inside ntdll's unix side (path calls allocate and free on every call) could end it
+while it held the allocator's lock or one of ntdll's mutexes. the process then hung, or died with "exception
+frame is not in stack limits" a few seconds later. each thread now counts the ntdll mutexes it is in (counted
+before it takes one) and its malloc, calloc, realloc, free and strdup calls; a kill that finds the count above 0,
+on the suspend path or by sigquit, only marks the thread, and it ends as it leaves the last one. msync's shared
+page lock already blocks the kill signals. old, plain mach9 has it too. idea from the x86_64 build's
+silver_kill_in_libc.
+---
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+--- a/dlls/ntdll/unix/signal_arm64.c	2026-12-22 18:39:38
++++ b/dlls/ntdll/unix/signal_arm64.c	2026-12-22 18:39:38
+@@ -1648,6 +1648,12 @@
+         leave_handler( data, sigcontext );
+         return;
+     }
++    /* in a lock (an ntdll mutex, malloc, a wait queue): it ends itself when it lets go */
++    if (silver_futex_kill_deferred( data->teb ))
++    {
++        leave_handler( data, sigcontext );
++        return;
++    }
+     if (is_inside_unix_call( data, sigcontext ))
+     {
+         int saved_errno = errno;
+@@ -1663,11 +1669,6 @@
+         return;
+     }
+     if (is_inside_syscall( data, SP_sig(sigcontext) )) abort_thread(0);
+-    if (silver_futex_kill_deferred( data->teb ))
+-    {
+-        leave_handler( data, sigcontext );
+-        return;
+-    }
+     user_mode_abort_thread( 0, get_syscall_frame( data ));
+ }
+ 
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+--- a/dlls/ntdll/unix/thread.c	2026-12-22 18:39:38
++++ b/dlls/ntdll/unix/thread.c	2026-12-22 18:39:38
+@@ -1593,6 +1593,54 @@
+ }
+ 
+ 
++void silver_held_leave( struct thread_data *data )
++{
++    if (data && data->silver_held > 0 && !--data->silver_held && data->silver_doomed == 1)
++    {
++        data->silver_doomed = 2;  /* once: frees on the way out must not end it again */
++        abort_thread( 0 );
++    }
++}
++
++void *silver_malloc( size_t size )
++{
++    struct thread_data *data = silver_held_enter();
++    void *ret = (malloc)( size );
++    silver_held_leave( data );
++    return ret;
++}
++
++void *silver_calloc( size_t count, size_t size )
++{
++    struct thread_data *data = silver_held_enter();
++    void *ret = (calloc)( count, size );
++    silver_held_leave( data );
++    return ret;
++}
++
++void *silver_realloc( void *ptr, size_t size )
++{
++    struct thread_data *data = silver_held_enter();
++    void *ret = (realloc)( ptr, size );
++    silver_held_leave( data );
++    return ret;
++}
++
++void silver_free( void *ptr )
++{
++    struct thread_data *data = silver_held_enter();
++    (free)( ptr );
++    silver_held_leave( data );
++}
++
++char *silver_strdup( const char *str )
++{
++    struct thread_data *data = silver_held_enter();
++    char *ret = (strdup)( str );
++    silver_held_leave( data );
++    return ret;
++}
++
+ /***********************************************************************
+  *           abort_thread
+  */
+@@ -1679,7 +1727,14 @@
+ BOOL silver_futex_kill_deferred( TEB *teb )
+ {
+     volatile UCHAR *mark = (volatile UCHAR *)&teb->ReservedForCodeCoverage;
++    struct thread_data *data = get_thread_data();
+ 
++    /* in an ntdll mutex or in malloc/free: ends when it leaves the last one (silver_held_leave) */
++    if (data && data->silver_held > 0 && !data->silver_doomed)
++    {
++        data->silver_doomed = 1;
++        return TRUE;
++    }
+     if (!mark[0]) return FALSE;
+     mark[1] = 1;
+     return TRUE;
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+--- a/dlls/ntdll/unix/unix_private.h	2026-12-22 18:39:38
++++ b/dlls/ntdll/unix/unix_private.h	2026-12-22 18:39:38
+@@ -134,6 +134,8 @@
+     BOOL         aborted;           /* the thread was killed and ends when its unix call returns */
+     void        *stack;             /* the stack the program's code got when the thread was created */
+     struct thread_data *next_dead;  /* next one in the list of killed threads */
++    int          silver_held;       /* ntdll mutexes and allocator calls the thread is in */
++    int          silver_doomed;     /* 1: killed in one of them, ends when it leaves the last; 2: ending */
+     char         debug_info[0x800]; /* debug_info structure */
+     char         signal_stack[];    /* signal stack */
+     /* char kernel_stack[] */
+@@ -526,15 +528,42 @@
+     return id;
+ }
+ 
++/* A thread killed (TerminateThread) while it held one of ntdll's mutexes, or was in malloc or free,
++ * left the lock taken for ever. The thread counts them, counted before it takes the lock; a kill that
++ * finds the count above 0 only marks it (silver_kill_deferred) and it ends as it leaves the last one. */
++extern void silver_held_leave( struct thread_data *data );
++
++static inline struct thread_data *silver_held_enter(void)
++{
++    struct thread_data *data = get_thread_data();
++    if (data) data->silver_held++;
++    return data;
++}
++
+ static inline void mutex_lock( pthread_mutex_t *mutex )
+ {
+-    if (!process_exiting) pthread_mutex_lock( mutex );
++    if (process_exiting) return;
++    silver_held_enter();
++    pthread_mutex_lock( mutex );
+ }
+ 
+ static inline void mutex_unlock( pthread_mutex_t *mutex )
+ {
+-    if (!process_exiting) pthread_mutex_unlock( mutex );
++    if (process_exiting) return;
++    pthread_mutex_unlock( mutex );
++    silver_held_leave( get_thread_data() );
+ }
++
++extern void *silver_malloc( size_t size );
++extern void *silver_calloc( size_t count, size_t size );
++extern void *silver_realloc( void *ptr, size_t size );
++extern void silver_free( void *ptr );
++extern char *silver_strdup( const char *str );
++#define malloc(size) silver_malloc(size)
++#define calloc(count, size) silver_calloc(count, size)
++#define realloc(ptr, size) silver_realloc(ptr, size)
++#define free(ptr) silver_free(ptr)
++#define strdup(str) silver_strdup(str)
+ 
+ static inline struct async_data server_async( HANDLE handle, struct async_fileio *user, HANDLE event,
+                                               PIO_APC_ROUTINE apc, void *apc_context, client_ptr_t iosb )

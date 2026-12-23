@@ -1,0 +1,48 @@
+JIT: don't lose the single-step trap after a RET or an indirect branch
+blocks compiled for single-stepping left through the call-ret stack and the L1 cache, which skip the TF check. now they go through the dispatcher
+---
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index d78a1a6f66da..ddecb00dc695 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -55,9 +55,13 @@ DEF_OP(ExitFunction) {
+ 
+   uint64_t NewRIP;
+ 
+-  if constexpr (Context::BLOCK_DEBUGGING) {
++  if (Context::BLOCK_DEBUGGING || SingleStepBlock) {
+     // Skip block linking when BLOCK_DEBUGGING as it adds overhead and is unncessary.
+     // This is a debug only feature and doesn't need caching help.
++    //
++    // A block compiled with TF set always leaves through the dispatcher too. The call-ret stack, the L1 cache and linked
++    // branches all lead to blocks compiled without the single-step check, so the trap after a RET or an indirect branch
++    // would be lost. The dispatcher checks TF.
+     bool IsInlineRIP = IsInlineConstant(Op->NewRIP, &NewRIP) || IsInlineEntrypointOffset(Op->NewRIP, &NewRIP);
+     ARMEmitter::ForwardLabel l_ExitLink;
+     if (IsInlineRIP) {
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 2a692fb8d30e..9958902c6fc1 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -900,6 +900,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   this->Entry = Entry;
+   this->DebugData = DebugData;
+   this->IR = IR;
++  SingleStepBlock = CheckTF;
+   RequiresFarARM64Jumps = false;
+   SSANodeMultiplier = 24;
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 0b5112d812e5..f5736f9902b4 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -741,6 +741,9 @@ private:
+ 
+   void EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF);
+ 
++  // The block being compiled is for a guest that single-steps with EFLAGS.TF
++  bool SingleStepBlock {};
++
+   [[nodiscard]] CodeBuffer::CodeBufferAllocation AllocateCodeBufferInSharedCache(size_t Size);
+ 
+ #define DEF_OP(x) void Op_##x(IR::IROp_Header const* IROp, IR::Ref Node)
