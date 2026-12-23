@@ -1,0 +1,141 @@
+win32u, gdi32: a thread killed while win32u holds one of its locks or is in malloc no longer leaves the lock taken
+TerminateThread on a thread inside win32u.so (GDI, user and font locks, its allocations) left that lock taken, and every other thread that drew, made a DC or touched a window hung. win32u.so now counts its pthread locks and allocations with ntdll.so's counter from 0010, so a kill takes effect when the thread lets go; ntdll.so exports the counted allocator and silver_unix_lock_enter/leave. gdi32's DeleteObject no longer takes obj_map_cs until the first metafile DC asks for delete notices. g7 (GDI threads on memory DCs killed every 1-3 ms) x86_64 0/6 -> 6/6, i686 0/6 -> 6/6; gs7 metafile records and pixels unchanged. ported from the x86_64 build's silver_kill_in_win32u.
+---
+diff --git a/dlls/gdi32/objects.c b/dlls/gdi32/objects.c
+--- a/dlls/gdi32/objects.c
++++ b/dlls/gdi32/objects.c
+@@ -64,6 +64,7 @@
+       0, 0, { (DWORD_PTR)(__FILE__ ": obj_map_cs") }
+ };
+ static CRITICAL_SECTION obj_map_cs = { &obj_map_debug, -1, 0, 0, 0, 0 };
++static LONG obj_map_used;  /* Silver Palace, silver-kill-in-win32u v1: set once the first DC asks for delete notices */
+ 
+ static GDI_SHARED_MEMORY *get_gdi_shared(void)
+ {
+@@ -206,6 +207,8 @@
+         return DeleteDC( obj );
+     }
+ 
++    if (ReadNoFence( &obj_map_used ))  /* Silver Palace, silver-kill-in-win32u v1 */
++    {
+     EnterCriticalSection( &obj_map_cs );
+ 
+     if ((entry = wine_rb_get( &obj_map, obj )))
+@@ -217,6 +220,7 @@
+     }
+ 
+     LeaveCriticalSection( &obj_map_cs );
++    }
+ 
+     while (hdc_list)
+     {
+@@ -244,6 +248,7 @@
+ 
+     TRACE( "obj %p hdc %p\n", obj, hdc );
+ 
++    InterlockedExchange( &obj_map_used, 1 );  /* Silver Palace, silver-kill-in-win32u v1 */
+     EnterCriticalSection( &obj_map_cs );
+     if (!is_stock_object( obj ) && (entry = handle_entry( obj )))
+     {
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1602,7 +1602,7 @@
+     }
+ }
+ 
+-void *silver_malloc( size_t size )
++DECLSPEC_EXPORT void *silver_malloc( size_t size )
+ {
+     struct thread_data *data = silver_held_enter();
+     void *ret = (malloc)( size );
+@@ -1610,7 +1610,7 @@
+     return ret;
+ }
+ 
+-void *silver_calloc( size_t count, size_t size )
++DECLSPEC_EXPORT void *silver_calloc( size_t count, size_t size )
+ {
+     struct thread_data *data = silver_held_enter();
+     void *ret = (calloc)( count, size );
+@@ -1618,7 +1618,7 @@
+     return ret;
+ }
+ 
+-void *silver_realloc( void *ptr, size_t size )
++DECLSPEC_EXPORT void *silver_realloc( void *ptr, size_t size )
+ {
+     struct thread_data *data = silver_held_enter();
+     void *ret = (realloc)( ptr, size );
+@@ -1626,19 +1626,30 @@
+     return ret;
+ }
+ 
+-void silver_free( void *ptr )
++DECLSPEC_EXPORT void silver_free( void *ptr )
+ {
+     struct thread_data *data = silver_held_enter();
+     (free)( ptr );
+     silver_held_leave( data );
+ }
+ 
+-char *silver_strdup( const char *str )
++DECLSPEC_EXPORT char *silver_strdup( const char *str )
+ {
+     struct thread_data *data = silver_held_enter();
+     char *ret = (strdup)( str );
+     silver_held_leave( data );
+     return ret;
++}
++
++/* Silver Palace, silver-kill-in-win32u v1: win32u.so counts its own locks here, so a thread killed while it holds one ends when it lets go */
++DECLSPEC_EXPORT void silver_unix_lock_enter(void)
++{
++    silver_held_enter();
++}
++
++DECLSPEC_EXPORT void silver_unix_lock_leave(void)
++{
++    silver_held_leave( get_thread_data() );
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -23,6 +23,35 @@
+ 
+ #include <stdarg.h>
+ #include <stdlib.h>
++#include <string.h>
++#include <pthread.h>
++
++/* Silver Palace, silver-kill-in-win32u v1: a thread killed while win32u held the GDI or user lock, or was inside malloc,
++ * left that lock taken for ever and every other thread that drew or touched a window hung; ntdll.so
++ * counts them (silver_held_enter/leave), so the kill takes effect when the thread lets go */
++extern void *silver_malloc( size_t size );
++extern void *silver_calloc( size_t count, size_t size );
++extern void *silver_realloc( void *ptr, size_t size );
++extern void silver_free( void *ptr );
++extern char *silver_strdup( const char *str );
++extern void silver_unix_lock_enter(void);
++extern void silver_unix_lock_leave(void);
++static inline int silver_pthread_mutex_lock( pthread_mutex_t *m ) { silver_unix_lock_enter(); return pthread_mutex_lock( m ); }
++static inline int silver_pthread_mutex_unlock( pthread_mutex_t *m ) { int r = pthread_mutex_unlock( m ); silver_unix_lock_leave(); return r; }
++static inline int silver_pthread_rwlock_rdlock( pthread_rwlock_t *l ) { silver_unix_lock_enter(); return pthread_rwlock_rdlock( l ); }
++static inline int silver_pthread_rwlock_wrlock( pthread_rwlock_t *l ) { silver_unix_lock_enter(); return pthread_rwlock_wrlock( l ); }
++static inline int silver_pthread_rwlock_unlock( pthread_rwlock_t *l ) { int r = pthread_rwlock_unlock( l ); silver_unix_lock_leave(); return r; }
++#define malloc silver_malloc
++#define calloc silver_calloc
++#define realloc silver_realloc
++#define free silver_free
++#define strdup silver_strdup
++#define pthread_mutex_lock silver_pthread_mutex_lock
++#define pthread_mutex_unlock silver_pthread_mutex_unlock
++#define pthread_rwlock_rdlock silver_pthread_rwlock_rdlock
++#define pthread_rwlock_wrlock silver_pthread_rwlock_wrlock
++#define pthread_rwlock_unlock silver_pthread_rwlock_unlock
++
+ #include "windef.h"
+ #include "winbase.h"
+ #include "ntgdi.h"
