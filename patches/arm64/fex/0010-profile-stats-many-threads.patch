@@ -1,5 +1,5 @@
 FEX: a 64-bit or 32-bit program with FEX_PROFILESTATS=1 no longer hangs once it has about 40 threads
-The stats keep one slot per thread in a shared memory object of one page. To grow it FEX resizes the object, which macOS refuses once it has a size; the failed grow then returned 0 as the new size, the slot count wrapped, and the next thread's slot was looked for past the mapping, in ThreadInit with ThreadCreationMutex and the loader lock held. A failed grow now keeps the current size, and on macOS the object starts at 1 MiB (about 10000 threads), whose untouched pages cost nothing. manythr 200 threads with FEX_PROFILESTATS=1: x86_64 0/3 -> 3/3, i686 0/3 -> 3/3; 1000 threads pass; without the variable unchanged.
+The stats keep one slot per thread in a shared memory object of one page. To grow it FEX resizes the object, which macOS refuses once it has a size; the failed grow then returned 0 as the new size, the slot count wrapped, and the next thread's slot was looked for past the mapping, in ThreadInit with ThreadCreationMutex and the loader lock held. A failed grow now keeps the current size, so threads past the first page just get no stats slot. Only the DLL side changes: the package keeps Mach9's unix half. manythr with FEX_PROFILESTATS=1, 200 and 1000 threads, both archs: shipped hangs or fails at about 30-40 threads, this passes every start. Open: 32-bit 1000-thread runs hung at exit 3 of 39 times with this, 0 of 36 with a unix half that also sizes the object at 1 MiB (not significant).
 ---
 diff --git a/Source/Windows/Common/SHMStats.cpp b/Source/Windows/Common/SHMStats.cpp
 --- a/Source/Windows/Common/SHMStats.cpp
@@ -17,18 +17,3 @@ diff --git a/Source/Windows/Common/SHMStats.cpp b/Source/Windows/Common/SHMStats
  }
  
  StatAlloc::StatAlloc(FEXCore::SHMStats::AppType AppType) {
-diff --git a/Source/Windows/UnixLib/FEXUnixLib.cpp b/Source/Windows/UnixLib/FEXUnixLib.cpp
---- a/Source/Windows/UnixLib/FEXUnixLib.cpp
-+++ b/Source/Windows/UnixLib/FEXUnixLib.cpp
-@@ -233,6 +233,11 @@
- static NTSTATUS FEXUnixLib_GetSHMStatsVMAHandler(void* _Args) {
-   auto Args = reinterpret_cast<FEXUnixLib_GetSHMStatsVMA*>(_Args);
-   if (Args->SHMBase == nullptr) {
-+#ifdef __APPLE__
-+    // A POSIX shm object can't be resized on macOS once it has a size, so AllocateMoreSlots always fails there. Start
-+    // with room for about 10k threads instead of one page (about 40); untouched pages cost nothing.
-+    Args->MapSize = std::max<uint32_t>(Args->MapSize, std::min<uint32_t>(1024 * 1024, Args->MaxSize));
-+#endif
-     Args->SHMBase = InitializeSHM(Args->MapSize, Args->MaxSize, Args->MinAddress);
-     return Args->SHMBase ? STATUS_SUCCESS : STATUS_INTERNAL_ERROR;
-   }
