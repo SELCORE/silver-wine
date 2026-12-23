@@ -4,6 +4,7 @@
 //  4 D3D12 fence create/release   5 D3D12 device made in the thread, then GetNodeCount
 //  6 as 1 without a D3D12 device; three other threads wait (condition variable, event, WaitOnAddress, no timeout)
 //  7 as 6 with 10 ms timed waits, and prints the waiters' wakeups after the kill
+//  8 as 6, the thread creates and releases a 64 KiB D3D11 buffer (DXMT) instead
 // KILL2_SCAN=1: after the kill, suspend each other thread and wait for its context (STUCK = the suspend never arrived)
 // KILL2_SRV=1: the condition-variable waiter makes a server call each wakeup; KILL2_SPIN=1 adds a thread that only
 // makes server calls; KILL2_SUSP=1/2: suspend (and resume) the thread before the kill.
@@ -13,6 +14,7 @@
 #include <initguid.h>
 #include <windows.h>
 #include <d3d12.h>
+#include <d3d11.h>
 #include <stdio.h>
 #include <tlhelp32.h>
 #include <winternl.h>
@@ -35,19 +37,23 @@ static void scan_threads(void){ HANDLE sn=CreateToolhelp32Snapshot(TH32CS_SNAPTH
   printf("scan: thread %lu %ls suspend %ld, context %s, others ran %ld\n",te.th32ThreadID,nm&&*nm?nm:L"(no name)",(long)sc,w==0?"ok":"STUCK",s1); fflush(stdout); if(w==0) ResumeThread(h); }
  CloseHandle(sn); }
 static DWORD WINAPI spinner(void *x){ SetThreadDescription(GetCurrentThread(),L"spinner"); for(;;){ FILETIME a,b,c,d; GetThreadTimes(GetCurrentThread(),&a,&b,&c,&d); } }
+static ID3D11Device *d11;
 static DWORD WINAPI th(void *x){ if(mode==5){ PFN_D3D12_CREATE_DEVICE cd=(void*)GetProcAddress(LoadLibraryA("d3d12.dll"),"D3D12CreateDevice"); cd(0,D3D_FEATURE_LEVEL_11_0,&IID_ID3D12Device,(void**)&d); }
  for(;;){ switch(mode){
   case 1: case 6: { unsigned c=0; eiep(0,&c,0); break; }
   case 2: { ID3D12CommandAllocator *a; ID3D12Device_CreateCommandAllocator(d,0,&IID_ID3D12CommandAllocator,(void**)&a); ID3D12CommandAllocator_Release(a); break; }
   case 3: { float cl[4]={0}; ID3D12CommandAllocator_Reset(A); ID3D12GraphicsCommandList_Reset(L,A,0); ID3D12GraphicsCommandList_ClearRenderTargetView(L,ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(H),cl,0,0); ID3D12GraphicsCommandList_Close(L); break; }
   case 4: { ID3D12Fence *f; ID3D12Device_CreateFence(d,0,0,&IID_ID3D12Fence,(void**)&f); ID3D12Fence_Release(f); break; }
-  case 5: ID3D12Device_GetNodeCount(d); break; }
+  case 5: ID3D12Device_GetNodeCount(d); break;
+  case 8: { D3D11_BUFFER_DESC bd={65536,D3D11_USAGE_DEFAULT,D3D11_BIND_VERTEX_BUFFER}; ID3D11Buffer *b=0; ID3D11Device_CreateBuffer(d11,&bd,0,&b); if(b) ID3D11Buffer_Release(b); break; } }
   InterlockedIncrement(&n); } return 0; }
 int main(int c,char **v){ mode=atoi(v[1]); srand(GetTickCount()^GetCurrentProcessId());
  eiep=(PEIEP)GetProcAddress(LoadLibraryA("vulkan-1.dll"),"vkEnumerateInstanceExtensionProperties");
+ if(mode==8){ HRESULT (WINAPI *c11)(void*,int,HMODULE,UINT,const void*,UINT,UINT,ID3D11Device**,void*,void*)=(void*)GetProcAddress(LoadLibraryA("d3d11.dll"),"D3D11CreateDevice");
+   if(!c11||c11(0,1,0,0,0,0,7,&d11,0,0)){ puts("no d3d11 device"); return 1; } evw=CreateEventA(0,1,0,0); CreateThread(0,0,cvwait,0,0,0); CreateThread(0,0,evwait,0,0,0); CreateThread(0,0,adwait,0,0,0); Sleep(20); }
  if(mode==7){ mode=6; tmo=10; }
  if(mode==6){ evw=CreateEventA(0,1,0,0); CreateThread(0,0,cvwait,0,0,0); CreateThread(0,0,evwait,0,0,0); CreateThread(0,0,adwait,0,0,0); if(getenv("KILL2_SPIN")) CreateThread(0,0,spinner,0,0,0); Sleep(20); }
- if(mode!=5&&mode!=6){ PFN_D3D12_CREATE_DEVICE cd=(void*)GetProcAddress(LoadLibraryA("d3d12.dll"),"D3D12CreateDevice"); if(cd(0,D3D_FEATURE_LEVEL_11_0,&IID_ID3D12Device,(void**)&d)) { puts("no device"); return 1; }
+ if(mode!=5&&mode!=6&&mode!=8){ PFN_D3D12_CREATE_DEVICE cd=(void*)GetProcAddress(LoadLibraryA("d3d12.dll"),"D3D12CreateDevice"); if(cd(0,D3D_FEATURE_LEVEL_11_0,&IID_ID3D12Device,(void**)&d)) { puts("no device"); return 1; }
   ID3D12Device_CreateCommandAllocator(d,0,&IID_ID3D12CommandAllocator,(void**)&A); ID3D12Device_CreateCommandList(d,0,0,A,0,&IID_ID3D12GraphicsCommandList,(void**)&L); ID3D12GraphicsCommandList_Close(L);
   D3D12_DESCRIPTOR_HEAP_DESC dh={D3D12_DESCRIPTOR_HEAP_TYPE_RTV,1}; ID3D12Device_CreateDescriptorHeap(d,&dh,&IID_ID3D12DescriptorHeap,(void**)&H);
   D3D12_HEAP_PROPERTIES hp={D3D12_HEAP_TYPE_DEFAULT}; D3D12_RESOURCE_DESC td={D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,64,64,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},0,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET}; ID3D12Resource *t;
