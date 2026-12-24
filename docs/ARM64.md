@@ -547,6 +547,36 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   test, `patches_pinned`, for both); and the tree id was made from an empty index, where an ignore rule hides
   even a file the commit has (now the commit is read into the index first, as the source patch always did).
   70 scenarios
+- cleanup pass on the wine check and the module list (four reviewers), what changed:
+  - the module list is made in one place, and that place prints the list or stops. it was a list function and a
+    check beside it that every caller had to remember, and `package` read the list in `for m in $(...)`, where
+    bash goes on with an empty list when the command fails. `package` takes the list into a variable on a line of
+    its own now, so a stop in it is a stop of the run
+  - the list is read from the tree that `wine_current` has just compared (the pinned commit against the tree id),
+    no longer from `git diff` over tracked files. a new file names its module too, a new header stops like a
+    changed one, and it stops when nothing is changed at all or when the server protocol is (that was a check of
+    its own)
+  - a line of `ARM64_ALSO_BUILT` carries the id of what it was written for: git's id of the header, or of the
+    folder for shared sources. the line said "these modules are built from this path" for the changes of that
+    day, and a later patch that touches the same header at a place another module uses would have passed on the
+    old line. now a changed path whose id is not the line's stops `patch`, `build` and `package` and prints the
+    new id; a person reads the change, then writes the id in
+  - `package` removes the package of that name and its sha256 file first and writes under `.part` until tar has
+    ended, so a run that stops leaves no package of an earlier run under the name (the wrong first package above
+    is why: a name must not say more than the run that made it)
+  - the dxmt build must be newer than the wine build it links against. READ in mach9's scripts: build-wine.sh
+    writes `WINE_COMMIT` when it has staged its sdk, and nothing in `install` does; build-dxmt.sh never takes a
+    build against a tree with uncommitted changes (ours always is one) as current, so `dxmt` run again is an
+    incremental build, and it writes its `COMMIT` last
+  - the wine tree must be at the pinned commit: a commit made on top of it was compared as part of "the commit"
+  - the source patch in the package is the diff of the pinned commit against that same tree id (it made an
+    index of its own for it)
+  - left as they are: mach9's i386 msvcrt and ucrtbase being kept is still a line of code and not data in the
+    table, nothing compares what the patch step's record says, and mach9's `scripts` checkout has no pin check
+  - MEASURED in the cloud on the real patched tree: the same 14 modules (3 s), the wine check passes, the source
+    patch is byte for byte the one the old lines made (177,872 bytes); a header and msvcrt's folder changed after
+    their line and a new header each stop with the id, a new file in advapi32 adds advapi32 to the list, and the
+    tree is as before after each. the selftest: 81 scenarios, 87 planted breaks in the script, 87 caught (bash 5.2)
 - built again in the one folder all packages come from, and checked (MEASURED on the mac, step 19, from a clone at
   fafaacb): `package` in the copy folder now stops with "no fex build"; build 987 s with no error; the driver
   built here is the same file as the one built in the copy folder (9,546,176 bytes, same Mach-O UUID), so the

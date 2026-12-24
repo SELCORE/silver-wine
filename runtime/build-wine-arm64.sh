@@ -615,14 +615,14 @@ cmd_patch() {
   rm -f "$AWORK/export.index"
   apply_own wine "$SRC"
   echo "$ENDFIELD_REV $SILVER_ARM64_REV" > "$record"
-  also_built_listed   # here already; build and package say it too
+  changed_modules >/dev/null
 }
 
 cmd_build() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "build runs on an Apple silicon Mac"
   [ -f "$SRC/.silver-arm64" ] || die "run fetch and patch first"
-  # before the long build, not after it: patch says these only on its first run, package only at the end
-  also_built_listed
+  # before the long build, not after it: patch says the first only when it does its work, package at the end
+  changed_modules >/dev/null
   wine_current
   local m="${MINGW_DIR:-$AWORK/llvm-mingw}"
   [ -x "$m/bin/arm64ec-w64-mingw32-clang" ] || die "llvm-mingw with arm64ec is not at $m (MINGW_DIR; run tools)"
@@ -839,48 +839,48 @@ cmd_install() {
   [ -d "$INST/usr/local/lib/wine/aarch64-unix" ] || die "no lib/wine/aarch64-unix in $INST/usr/local"
 }
 
-# What else is built from a path the patches change, as "<path> <module>...": for a file outside dlls/ and server/
-# (a shared header) the modules that use the changed lines, for the folder of a module whose sources other modules
-# are built from too (PARENTSRC) the ones of them the package replaces as well. A module's own folder names only
-# that module, so a path that should be here and is not would leave its change out of the package without a word:
-# also_built_listed stops patch and package there, until somebody has looked at what is built from it.
+# What else is built from a path the patches change, as "<path> <id> <module>...": for a file outside dlls/ and
+# server/ (a shared header) the modules that use the changed lines, for the folder of a module whose sources other
+# modules are built from too (PARENTSRC) the ones of them the package replaces as well. A module's own folder
+# names only that module, so a path that should be here and is not would leave its change out of the package
+# without a word. <id> is git's id of the file or folder as it was read when the line was written: after a later
+# change to it the line counts as missing, until somebody has read the change and put in the id the stop names.
 # dlls/msvcrt: ucrtbase is the C runtime x86 programs use (vcruntime140 forwards to it). The change is a faster
 # strlen and its like, no fix, so the older msvcr* made from the same sources stay Mach9's.
-ARM64_ALSO_BUILT="dlls/msvcrt ucrtbase
-include/ddk/wdm.h ntoskrnl.exe
-include/wine/unixlib.h ntdll win32u
-include/winternl.h ntdll"
+ARM64_ALSO_BUILT="dlls/msvcrt bc1e29aca46baa10dc4ceac1292317de5788a465 ucrtbase
+include/ddk/wdm.h 980cab99d23de8797d343518e0202965eb0adc8a ntoskrnl.exe
+include/wine/unixlib.h ad55eb16dfd95ce4ce8e2fd5564038a338562572 ntdll win32u
+include/winternl.h 399484089594a58c68c40fea9fc807972d3cdaba ntdll"
 
-# The Wine modules the patches touch, from the files that differ from the pinned commit:
-# dlls/<module>/... -> <module>, server/... -> wineserver, and what ARM64_ALSO_BUILT names for the path.
+# The Wine modules to package, one a line, from the paths that differ from the pinned commit in the tree as it is
+# (new files too): dlls/<module>/... -> <module>, server/... -> wineserver, and what ARM64_ALSO_BUILT names for the
+# path. It prints them all or dies: at a path that needs a line there and has none for what it holds now, at a
+# changed server protocol (every module would have to be replaced), at a tree with no change. So it is called on a
+# line of its own or as x="$(changed_modules)", where the die ends the run, never as "for m in $(changed_modules)".
 changed_modules() {
-  local f line
-  while IFS= read -r f; do
-    case "$f" in
-      dlls/*/*) f="${f#dlls/}"; f="${f%%/*}"; echo "$f"; f="dlls/$f" ;;
-      server/*) echo wineserver ;;
-    esac
-    while IFS= read -r line; do
-      # shellcheck disable=SC2086  # one line for each module after the path
-      [ "${line%% *}" != "$f" ] || printf '%s\n' ${line#* }
-    done <<< "$ARM64_ALSO_BUILT"
-  done < <(git -C "$SRC" diff --name-only "$WINE_REV") | sort -u
-}
-also_built_listed() { # dies at a changed path that needs a line in ARM64_ALSO_BUILT and has none
-  local f parents
+  local tree paths parents f m l line id out=""
+  tree="$(wine_tree_id "$SRC")" || die "no id of the Wine tree in $SRC"
+  paths="$(git -C "$SRC" diff-tree -r --name-only "$WINE_REV" "$tree")" || die "no list of the changed files in $SRC"
+  [ -n "$paths" ] || die "the Wine tree in $SRC has no change"
   # the folders other modules take sources from
   parents="$(sed -n 's|^PARENTSRC[[:space:]]*=[[:space:]]*\.\./\([^[:space:]]*\)[[:space:]]*$|\1|p' "$SRC"/dlls/*/Makefile.in | sort -u)"
   while IFS= read -r f; do
     case "$f" in
-      dlls/*/*) f="${f#dlls/}"; f="${f%%/*}"
-        case $'\n'"$parents"$'\n' in *$'\n'"$f"$'\n'*) f="dlls/$f" ;; *) continue ;; esac ;;
-      server/*) continue ;;
+      include/wine/server_protocol.h|server/protocol.def)
+        die "the patches change the server protocol: every module would have to be replaced" ;;
+      dlls/*/*) m="${f#dlls/}"; m="${m%%/*}"; out="$out$m"$'\n'
+        case $'\n'"$parents"$'\n' in *$'\n'"$m"$'\n'*) f="dlls/$m" ;; *) continue ;; esac ;;
+      server/*) out="${out}wineserver"$'\n'; continue ;;
     esac
-    case $'\n'"$ARM64_ALSO_BUILT" in
-      *$'\n'"$f "*) ;;
-      *) die "$f is changed and ARM64_ALSO_BUILT does not say which modules built from it are packaged" ;;
-    esac
-  done < <(git -C "$SRC" diff --name-only "$WINE_REV")
+    id="$(git -C "$SRC" rev-parse "$tree:$f")" || die "no id of $f"
+    line=""
+    while IFS= read -r l; do case "$l" in "$f "*) line="${l#* }" ;; esac; done <<< "$ARM64_ALSO_BUILT"
+    [ "${line%% *}" = "$id" ] ||
+      die "$f is changed and ARM64_ALSO_BUILT does not say which modules built from it are packaged (its id now: $id)"
+    # shellcheck disable=SC2086  # one line for each module after the id
+    out="$out$(printf '%s\n' ${line#* })"$'\n'
+  done <<< "$paths"
+  printf '%s' "$out" | sort -u
 }
 
 # A build leaves the home folder's path in debug information, __FILE__ strings and C++ names made from
@@ -942,19 +942,20 @@ sys.exit(1 if bad else 0)
 PY
 }
 
-# A Wine tree as it is, in an index of its own: the files of the pinned commit and all that git would add, but
-# for .silver-arm64, which is only this script's note. read-tree first: a file of the commit is then looked at
-# also where an ignore rule names it.
-wine_index() { # <tree> <index file>
-  rm -f "$2"
-  GIT_INDEX_FILE="$2" git -C "$1" read-tree "$WINE_REV" && GIT_INDEX_FILE="$2" git -C "$1" add -A -- . ':!.silver-arm64'
+# A Wine tree as it is, as a git tree (made in an index of its own): the files of the pinned commit and all that
+# git would add, but for .silver-arm64, which is only this script's note. read-tree first: a file of the commit
+# is then looked at also where an ignore rule names it.
+wine_tree_id() { # <tree>
+  local idx="$AWORK/tree-id.index"
+  rm -f "$idx"
+  GIT_INDEX_FILE="$idx" git -C "$1" read-tree "$WINE_REV" && GIT_INDEX_FILE="$idx" git -C "$1" add -A -- . ':!.silver-arm64' &&
+    GIT_INDEX_FILE="$idx" git -C "$1" write-tree && rm -f "$idx"
 }
 # Everything the patch command changed in the Wine source, new files included, as one patch on WINE_REV.
 wine_patch() { # <file>
-  local idx="$AWORK/sources.index"
-  wine_index "$SRC" "$idx"
-  GIT_INDEX_FILE="$idx" git -C "$SRC" -c core.abbrev=12 diff --no-color --cached "$WINE_REV" > "$1"
-  rm -f "$idx"
+  local id
+  id="$(wine_tree_id "$SRC")" || die "no id of the Wine tree in $SRC"
+  git -C "$SRC" -c core.abbrev=12 diff --no-color "$WINE_REV" "$id" > "$1"
   grep -q '^diff --git ' "$1" || die "no Wine changes for $1"
 }
 
@@ -980,15 +981,13 @@ part_current() { # <step> <the COMMIT file of its build> <the name of the variab
   [ "$have" = "$want" ] || die "$other"
 }
 # The Wine part by the same rule: the tree must be what the patch step makes now. The step runs again on a
-# checkout of its own (the tree's objects, no copy of them) and the two trees are compared as git trees. patch
+# checkout of its own (the tree's objects, no copy of them) and the two trees are compared (wine_tree_id). patch
 # itself cannot tell: it is skipped whenever its record is there, so a patch added after it ran, or a file changed
 # by hand, would go into a package under the new name, or stay out of it, without a word.
-wine_tree_id() { # <tree>: its content (wine_index) as a git tree
-  local id idx="$AWORK/tree-id.index"
-  wine_index "$1" "$idx" && id="$(GIT_INDEX_FILE="$idx" git -C "$1" write-tree)" && rm -f "$idx" && echo "$id"
-}
 wine_current() {
   local have want rc names tmp="$AWORK/part-check"
+  # a commit on top would pass the compare of the trees, and the build reads the commit too (git describe)
+  [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" = "$WINE_REV" ] || die "the Wine tree in $SRC is not at the pinned commit (run fetch)"
   # the x86_64 patches the step reads: the pinned ones, as fetched
   patches_pinned || die "the patches in $PATCHES are not the pinned ones (run fetch)"
   have="$(wine_tree_id "$SRC")" || die "no id of the Wine tree in $SRC"
@@ -1027,17 +1026,16 @@ package_module() { # <module> <the package's wine tree> <the build's install pre
   echo "replaced $m ($copied files)"
 }
 cmd_package() {
-  local pkg="$AWORK/pkg" tree lib m list=""
+  local pkg="$AWORK/pkg" out="$AWORK/out/$NAME.tar.xz" tree lib mods m list=""
+  rm -f "$out" "$out.sha256"   # a run that stops must not leave the package of a run before it under its name
   [ -f "$ROOT/build/sdk/WINE_COMMIT" ] || die "run build first"
   part_current dxmt "$DXMT_OUT/COMMIT" DXMT_SILVER "$DXMT_REF"
   part_current fex "$FEX_SILVER/COMMIT" FEX_SRC_SILVER "$FEX_REF"
   part_current mesa "$MESA_OUT/COMMIT" MESA_SILVER "$MESA_KK_REV"
-  # A changed server protocol would need every module replaced (checked here: a die inside
-  # $(changed_modules) would only end that subshell).
-  ! git -C "$SRC" diff --name-only "$WINE_REV" | grep -qx -e include/wine/server_protocol.h -e server/protocol.def ||
-    die "the patches change the server protocol: every module would have to be replaced"
-  also_built_listed
+  # DXMT links against the Wine build, so its build must be the later one (find: it compares to the nanosecond)
+  [ -n "$(find "$DXMT_OUT/COMMIT" -newer "$ROOT/build/sdk/WINE_COMMIT")" ] || die "the dxmt build is older than the Wine build it links against (run dxmt again)"
   wine_current
+  mods="$(changed_modules)"
   # and the build must have seen that tree: Mach9's build writes WINE_COMMIT each time it has built Wine
   [ -z "$(find "$SRC" -path "$SRC/.git" -prune -o -type f -newer "$ROOT/build/sdk/WINE_COMMIT" -print | head -n 1)" ] ||
     die "the Wine tree changed after the last build (run build again)"
@@ -1050,7 +1048,7 @@ cmd_package() {
   tree="$pkg/wine/wine.app/Contents/SharedSupport/wine"
   lib="$tree/lib/wine"
   [ -d "$lib/aarch64-unix" ] || die "the Mach9 bundle has another layout"
-  for m in $(changed_modules); do
+  for m in $mods; do
     package_module "$m" "$tree" "$INST/usr/local"; list="$list $m"
   done
   package_dxmt "$lib"
@@ -1116,9 +1114,10 @@ EOF
   cp "$PATCHES/LICENSE" "$pkg/wine/LICENSE-Endfield_FineWine" 2>/dev/null || true
   scrub_home "$pkg/wine"
   (cd "$pkg" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname '' --gname '' \
-    --options xz:compression-level=9 -cJf "$AWORK/out/$NAME.tar.xz" wine)
-  (cd "$AWORK/out" && sha_of "$NAME.tar.xz" > "$NAME.tar.xz.sha256")
-  echo "$AWORK/out/$NAME.tar.xz ($(du -h "$AWORK/out/$NAME.tar.xz" | cut -f1), sha256 $(cat "$AWORK/out/$NAME.tar.xz.sha256"))"
+    --options xz:compression-level=9 -cJf "$out.part" wine)
+  mv "$out.part" "$out"
+  sha_of "$out" > "$out.sha256"
+  echo "$out ($(du -h "$out" | cut -f1), sha256 $(cat "$out.sha256"))"
 }
 
 case "${1:-}" in
