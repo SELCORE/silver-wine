@@ -1,0 +1,16 @@
+ntdll: Fix the exception record offset in the ARM64EC x64 dispatcher
+from https://github.com/athei/wine b4b5be59fedfeb76586649930e59e6fdd6f0030e, lgpl-2.1-or-later. as it is. a Wow64PrepareForException hook got a record pointer 0x1a0 bytes too low, inside the ARM64 context
+---
+diff --git a/dlls/ntdll/signal_x86_64.c b/dlls/ntdll/signal_x86_64.c
+index 6d8d364988b..a48cc9c2c3f 100644
+--- a/dlls/ntdll/signal_x86_64.c
++++ b/dlls/ntdll/signal_x86_64.c
+@@ -149,7 +149,7 @@ __ASM_GLOBAL_FUNC( "EXP+#KiUserExceptionDispatcher",
+                    "test %rax,%rax\n\t"
+                    "jz 1f\n\t"
+                    "subq $0x28,%rsp\n\t"
+-                   "leaq 0x30+0x3b0+0x4d0(%rsp),%rcx\n\t" /* rec */
++                   "leaq 0x30+0x3b0+0x670(%rsp),%rcx\n\t" /* rec */
+                    "leaq 0x30(%rsp),%rdx\n\t"             /* context */
+                    "call *%rax\n"
+                    "addq $0x28,%rsp\n"

@@ -6,7 +6,9 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); GATE=${SELFTEST_GATE:-$HERE/arm64-gate.sh}
 F=$(mktemp -d "${TMPDIR:-/tmp}/arm64-gate-selftest.XXXXXX") || exit 2
-mkdir -p "$F/wine/bin" "$F/wine/share/fonts" "$F/mingw/bin"; touch "$F/wine/share/fonts/tahoma.ttf"
+export GATE_HOSTCC="$F/hostcc"   # the host compiler of unixhold.so: a fake too, so nothing is built
+export GATE_PRESSURE_CMD="$F/press"   # the Mac's memory pressure level: a fake as well, 1 unless a scenario says otherwise
+mkdir -p "$F/wine/bin" "$F/mingw/bin"
 bad=0
 
 # the fake wine answers each test program the way a good package does; switches in $F/ctl plant faults
@@ -17,7 +19,9 @@ FAKE_STARTS=$F/starts
 EOF
 cat >>"$F/wine/bin/wine" <<'EOF'
 echo "$(date +%s) $*" >>"${FAKE_STARTS:-/dev/null}"
-if [ "$1" = wineboot ]; then [ "${FAKE_NOBOOT:-}" = 1 ] && exit 1; mkdir -p "$WINEPREFIX/drive_c/windows/system32"; echo x >"$WINEPREFIX/drive_c/windows/system32/kernel32.dll"; exit 0; fi
+M=${FAKE_STARTS%/starts}   # cnt-boot and cnt-run: how far this gate run has come (the fake pressure reading looks)
+if [ "$1" = wineboot ]; then : >"$M/cnt-boot"; [ "${FAKE_NOBOOT:-}" = 1 ] && exit 1; mkdir -p "$WINEPREFIX/drive_c/windows/system32"; echo x >"$WINEPREFIX/drive_c/windows/system32/kernel32.dll"; exit 0; fi
+: >"$M/cnt-run"   # a test program is running now
 e=$1; shift; a="$*"
 case "$e $a" in
   kill-*" 9"|kill-*" 10") m=${a##* }; if [ "$m" = 9 ] && [ "${FAKE_HL_NO:-}" != 1 ]; then echo "mode 9: orphaned heap lock yes (+0xd0); exit with 42"
@@ -34,7 +38,7 @@ case "$e $a" in
       [ "${FAKE_8B_NEG:-}" = 1 ] && [ "$ri" = 0 ] && { echo "W process heap: no lock owned by the killed thread 1 in the first 4 KiB" >"$KILL2_MARKFILE"; exec sleep 60; }
       if [ "$ri" = 1 ]; then echo "W process heap: a lock at +0xd0 is owned by the killed thread 1 (recursion 1, lockcount 1)" >"$KILL2_MARKFILE"; exec sleep 60; fi
       echo "kill2 mode 8: 1 calls, wait ok, exiting"; exit 0; fi ;;
-  kill-*" 7") if [ -n "${FAKE_SCAN_NJ:-}" ]; then cf=${FAKE_STARTS%/starts}/cnt-scan; c=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo $c >"$cf"
+  kill-*" 7") if [ -n "${FAKE_SCAN_NJ:-}" ]; then cf=$M/cnt-scan; c=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo $c >"$cf"
       if [ "$FAKE_SCAN_NJ" = all ] || [ $c = 1 ]; then echo "scan: not judged: the killed thread left the process heap's lock; exit with 43"; exit 43; fi; fi
     echo "kill2 mode 6: 1 calls, wait ok, exiting"; echo "scan: thread 1 cvwait suspend 0, context ok, others ran 5"
     [ "${FAKE_STUCK:-}" = 1 ] && echo "scan: thread 2 evwait suspend 0, context STUCK, others ran 0"; exit 0 ;;
@@ -53,20 +57,33 @@ case "$e $a" in
   swrule.exe*) if [ -n "${WINE_SILVER_SHARED_WRITE:-}" ]; then echo "wrong 0 of 8"; else echo "answer off (class unknown)"; fi; exit 0 ;;
   killwake*) exit 0 ;;
   gdikill*) echo "ok 18000 kills, 30 rounds, 40 s, probe 9"; exit 0 ;;
-  tryfault*) echo "ok: server calls 5, suspends 5, faulting calls 5 (0 returned a handle)"; exit 0 ;;
+  tryfault*" 2") echo "conversion check: 16 lines, first pixel 5a5a5a"
+    [ "${FAKE_MEM_BLIND:-}" = 1 ] && { echo "memory: not measured, the working set reads 0"; echo "control: the memory check did not fire"; exit 0; }
+    echo "FAIL memory: working set 40 MB at the start, peak 810 MB (limit: 512 MB more)"; exit 5 ;;
+  tryfault*) echo "conversion check: 16 lines, first pixel 5a5a5a"
+    [ "${FAKE_TF_LEAK:-}" = 1 ] && { echo "FAIL memory: working set 40 MB at the start, peak 1100 MB after 9000 faulting calls; stopped early"; exit 5; }
+    echo "memory: working set 40 MB at the start, peak 44 MB"; echo "ok: server calls 5, suspends 5, faulting calls 5"; exit 0 ;;
   "mmguard.exe over") [ "${FAKE_NOCRASH:-}" = 1 ] && { echo ok; exit 0; }; exit 5 ;;
   mmguard.exe*) echo ok; exit 0 ;;
   "strguard.exe wrong") echo "FAIL strlen n 17 align 0 end 0"; exit 1 ;;
   strguard.exe*) exit 0 ;;
+  "unixcall.exe main-quit") [ "${FAKE_MQ_BUS:-}" = 1 ] && exit 138; echo "wine-build smoke test: aarch64 main-quit check ok"; exit 42 ;;
 esac
 echo "fake: unknown $e $a"; exit 3
 EOF
 printf '#!/bin/bash\nexit 0\n' >"$F/wine/bin/wineserver"
-for c in x86_64 i686 aarch64; do
-  # shellcheck disable=SC2016 # the $ belong to the generated script
-  printf '#!/bin/bash\n[ -f "%s/nocc-%s" ] && exit 1\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { touch "$2"; shift; }; shift; done\n' "$F" "$c" >"$F/mingw/bin/$c-w64-mingw32-clang"
-done
-chmod +x "$F/wine/bin/"* "$F/mingw/bin/"*
+# fakecc <name> <path>: a compiler that makes an empty output file, and fails while $F/nocc-<name> is there
+# shellcheck disable=SC2016 # the $ belong to the generated script
+fakecc() { printf '#!/bin/bash\n[ -f "%s/nocc-%s" ] && exit 1\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { touch "$2"; shift; }; shift; done\n' "$F" "$1" >"$2"; }
+for c in x86_64 i686 aarch64; do fakecc "$c" "$F/mingw/bin/$c-w64-mingw32-clang"; done
+fakecc host "$F/hostcc"
+# the fake pressure reading: FAKE_PRESSURE in $F/ctl is the level. Two words stand for a level that rises at a point of
+# the gate run, however many readings the gate takes before it: "boot" is 1 until the prefix was made and 4 from then
+# on (so only the reading before a run can stop it), "run" is 1 until a test program has started (only the reading
+# during a run can)
+# shellcheck disable=SC2016 # the $ belong to the generated script
+printf '#!/bin/bash\n[ -f "%s/ctl" ] && . "%s/ctl"\nl=${FAKE_PRESSURE:-1}; case $l in *[!0-9]*) if [ -f "%s/cnt-$l" ]; then l=4; else l=1; fi;; esac; echo "$l"\n' "$F" "$F" "$F" >"$F/press"
+chmod +x "$F/wine/bin/"* "$F/mingw/bin/"* "$F/hostcc" "$F/press"
 
 # scenario <name> <ctl lines> <gate env words> <expected exit> <expected table lines, as grep -E patterns, ; separated>
 sel() { [ -z "${SELFTEST_ONLY:-}" ] || [[ "$1" =~ $SELFTEST_ONLY ]]; }
@@ -81,7 +98,9 @@ scenario() {
   for pat in ${p[@]+"${p[@]}"}; do grep -qE "$pat" "$F/res-$name.txt" || { echo "selftest $name: no line matching: $pat"; ok=0; }; done
   if [ $ok = 1 ]; then echo "selftest $name: ok"; else bad=1; echo "  (output in $F/res-$name.txt)"; fi
 }
-scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^hostgrain-c +gate PASS;^hostgrain-h +gate PASS;^hostgrain-v +gate PASS;^hostgrain-t +info PASS;^kill-scan-x64 +gate PASS 2 of 2 judged, 0 not judged;^kill-8b-x64-m8 +info INFO 8 runs, 4 waited;gating failures: 0, informational failures: 0'
+# a stop is not a verdict: the run it cut short must not be kept as a failed run
+nofaillog() { ! ls "$F/out-$1/log/"*-fail-* >/dev/null 2>&1 || { echo "selftest $1: the run that was stopped is logged as a failed run"; bad=1; }; }
+scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^hostgrain-c +gate PASS;^hostgrain-h +gate PASS;^hostgrain-v +gate PASS;^hostgrain-t +info PASS;^kill-scan-x64 +gate PASS 2 of 2 judged, 0 not judged;^kill-8b-x64-m8 +info INFO 8 runs, 4 waited;^main-quit +gate PASS 2 of 2;^tryfault-x64 +gate PASS;^tryfault-memctl +gate PASS;gating failures: 0, informational failures: 0'
 scenario stale-passes-clean 'FAKE_CLEAN=1\n' 'GATE_ONLY=dualx2' 1 '^dualx2-s-off +gate FAIL;^dualx2-m-off +gate FAIL;^dualx2-rwx-l +gate FAIL;^dualx2-s-on +gate PASS;gating failures: 5'
 scenario hostgrain-hole 'FAKE_HOLE=1\n' 'GATE_ONLY=hostgrain GATE_INFO=1' 1 '^hostgrain-c +gate PASS;^hostgrain-g +gate PASS;^hostgrain-h +gate FAIL;^hostgrain-m +gate FAIL;^hostgrain-t +info FAIL;gating failures: 2, informational failures: 1'
 scenario hostgrain-ctl-stale 'FAKE_HOLE_CTL=1\n' 'GATE_ONLY=hostgrain' 1 '^hostgrain-c +gate FAIL;^hostgrain-g +gate PASS'
@@ -95,6 +114,26 @@ scenario out-no-parent '' "GATE_OUT=$F/no-such-folder/out" 2 "GATE_OUT's parent 
 scenario 8b-crash 'FAKE_8B_CRASH=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL .* exited with an error;informational failures: 1'
 scenario heaplock-missed 'FAKE_HL_NO=1\n' 'GATE_ONLY=heap' 1 '^heaplock-x64 +gate FAIL 0 of 2;^heaplock-a64 +gate FAIL;^heapnolock-x64 +gate PASS;partial run \(GATE_ONLY=heap\): 6 of [0-9]+ gating cases ran'
 scenario partial '' 'GATE_ONLY=^swrule' 3 '^swrule-on +gate PASS;partial run \(GATE_ONLY=.swrule\): 2 of [0-9]+ gating cases ran; not a gate pass'
+scenario main-quit-crash 'FAKE_MQ_BUS=1\n' 'GATE_ONLY=main-quit' 1 '^main-quit +gate FAIL 0 of 2'
+sel main-quit-no-library && touch "$F/nocc-host"
+scenario main-quit-no-library '' 'GATE_ONLY=main-quit' 1 '^main-quit +gate FAIL unixcall.exe did not build'
+# the fault test watches its own memory: a run that grew fails, and a memory check that cannot fire fails its control
+scenario tryfault-grew 'FAKE_TF_LEAK=1\n' 'GATE_ONLY=tryfault' 1 '^tryfault-x64 +gate FAIL;^tryfault-a64 +gate FAIL;^tryfault-memctl +gate PASS'
+scenario memctl-blind 'FAKE_MEM_BLIND=1\n' 'GATE_ONLY=tryfault' 1 '^tryfault-x64 +gate PASS;^tryfault-memctl +gate FAIL'
+# memory pressure of the machine: at the limit no Wine process starts (not the one that makes the prefix, not a test),
+# a rise during a run stops it at once, and each of them is a stop (exit 9), never a verdict
+scenario pressure-high 'FAKE_PRESSURE=4\n' 'GATE_ONLY=^swrule' 9 'stopped before the first prefix: memory pressure level 4, the limit is 4 '
+[ ! -e "$F/out-pressure-high/pfx0" ] || { echo "selftest pressure-high: a prefix was made under critical memory pressure"; bad=1; }
+scenario pressure-after-boot 'FAKE_PRESSURE=boot\n' 'GATE_ONLY=^swrule' 9 'stopped during swrule-on: memory pressure level 4, the limit is 4 '
+grep -qE '^swrule-o[nf]+ +gate' "$F/res-pressure-after-boot.txt" 2>/dev/null && { echo "selftest pressure-after-boot: a case was judged under critical memory pressure"; bad=1; }
+scenario pressure-rises 'FAKE_PRESSURE=run\nFAKE_8A_HANG=1\n' 'GATE_ONLY=8a-a64-m1 GATE_LANES=1 GATE_REPS=1' 9 'stopped during kill-8a-a64-m1: memory pressure level 4'
+nofaillog pressure-rises
+scenario pressure-warning 'FAKE_PRESSURE=2\n' 'GATE_ONLY=^swrule' 3 '^swrule-on +gate PASS'
+scenario pressure-limit-2 'FAKE_PRESSURE=2\n' 'GATE_ONLY=^swrule GATE_PRESSURE=2' 9 'memory pressure level 2, the limit is 2 '
+scenario pressure-off 'FAKE_PRESSURE=4\n' 'GATE_ONLY=^swrule GATE_PRESSURE=0' 3 '^swrule-on +gate PASS'
+# a stop that cannot read the level is refused, unless it is switched off by name
+scenario pressure-no-reading '' "GATE_ONLY=^swrule GATE_PRESSURE_CMD=$F/no-such-command" 2 'no memory pressure reading'
+scenario pressure-no-reading-off '' "GATE_ONLY=^swrule GATE_PRESSURE=0 GATE_PRESSURE_CMD=$F/no-such-command" 3 '^swrule-on +gate PASS'
 scenario no-match '' 'GATE_ONLY=nothing-is-called-this' 2 'no case matched GATE_ONLY'
 scenario no-prefix 'FAKE_NOBOOT=1\n' '' 1 '^prefix +gate FAIL wineboot did not make a prefix.*no case was run;gating failures: 1'
 grep -qE '^(kill|heap|dualx2)' "$F/res-no-prefix.txt" 2>/dev/null && { echo "selftest no-prefix: cases ran without a prefix"; bad=1; }
@@ -105,7 +144,7 @@ scenario no-compiler '' 'GATE_ONLY=a64' 1 '^kill-8a-a64-m1 +gate FAIL kill-a64.e
 # shellcheck disable=SC2016 # the $ belong to the generated script
 printf '#!/bin/bash\nn=$(cat %s/pc 2>/dev/null || echo 0); echo $((n+1)) >%s/pc; [ $n -lt 4 ]\n' "$F" "$F" >"$F/pre.sh"; chmod +x "$F/pre.sh"
 scenario precheck-stop '' "GATE_PRECHECK=$F/pre.sh" 9 'stopped by GATE_PRECHECK'
-ls "$F/out-precheck-stop/log/"*-fail-* >/dev/null 2>&1 && { echo "selftest precheck-stop: the run that was stopped is logged as a failed run"; bad=1; }
+nofaillog precheck-stop
 scenario out-in-checkout '' "GATE_OUT=$HERE/../../gate-out-test" 2 'GATE_OUT is inside the checkout'
 [ ! -e "$HERE/../../gate-out-test" ] || { echo "selftest: the refused GATE_OUT was created"; bad=1; }
 # a reused, non-empty GATE_OUT is refused (old results, prefixes and stop files would mix in)
@@ -141,6 +180,11 @@ arm64-kill-unixcall.c|context %s, others ran %ld\n"
 arm64-kill-unixcall.c|w==0?"ok":"STUCK"
 arm64-hostgrain.c|? "took a trap fault" :
 arm64-hostgrain.c|printf("done\n");
+try-fault-suspend.c|printf("ok: server calls %ld, suspends %ld, faulting calls %ld\n",ns,nm,nb);
+try-fault-suspend.c|printf("FAIL memory: working set %lu MB at the start, peak %lu MB (limit: %d MB more)\n"
+try-fault-suspend.c|puts("control: the memory check did not fire");
+mach9-unixcall.c|#define PREFIX "wine-build smoke test: aarch64 "
+mach9-unixcall.c|printf(PREFIX "%s check ok\n", name);
 EOT
   if [ $ok = 1 ]; then echo "selftest source-lines: ok"; else bad=1; fi
 fi
