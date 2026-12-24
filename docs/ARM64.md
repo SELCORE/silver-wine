@@ -478,14 +478,33 @@ athei/wine and nothing else.
   fixes), under our name and with exit 0. i had told the mac to skip the failed step because i believed the folder
   still held the FEX that a6-beta14 built. that package is deleted and was never run
 - so `package` no longer treats a part as optional. our DXMT, FEX and driver must each be built, and built from the
-  source the script makes now: the step's source function runs again (a local checkout plus the patches, as one
-  commit with fixed dates, so the same source always has the same id) and its id must be the one the build
-  recorded. it runs in a throwaway clone of the step's clone, so the clones the build steps use, and anything
-  tried by hand in them, stay as they are (the first form reset them; the code review found that). missing, or
-  left from other patches: `package` stops before it stages anything and names the step to run. the driver's pin
-  note is checked there too. `runtime/test/arm64-package-selftest.sh` tests exactly those lines of the script on
-  three tiny local repositories (no build, no network): 18 scenarios, and 17 planted breaks in the script all
-  caught, among them "a part packaged under a condition again"
+  source the script makes now: the step's source function runs again (a local checkout of the pin plus the
+  patches, as one commit with fixed names and dates, so the same source always has the same id) and its id must be
+  the one the build recorded. it runs in a throwaway clone of the step's clone, so the clones the build steps use,
+  and anything tried by hand in them, stay as they are (the first form reset them; the code review found that).
+  missing, or left from other patches or another pin: `package` stops before it stages anything and names the step
+  to run
+- cleanup pass on that check (four reviewers), what changed:
+  - a hole: the id was read in `x="$(set -e; ...)" || die`, and bash ignores `set -e` in a command that is tested
+    by `||` (MEASURED, bash 5.2: the lines after a failing one ran and the id came out). the throwaway clone also
+    starts with the build's own `silver` branch, so a source function that failed half way without a word would
+    have given the build's own id: "same source". now the line is not under `||` and its exit code is read after it
+  - one rule for the three parts: a pin the clone has never seen is refused before anything is made (no download
+    in the middle of `package`). that was a special case for the driver with a note file written by the mesa step
+    (`mesa-build.pin`); the note is gone, the mesa step only removes its old `COMMIT` before it builds, as the
+    DXMT and FEX steps do in their way
+  - the three source functions end in one helper for the commit with the fixed names and dates
+  - `package` checks the sha256 of the mach9 bundle again before it unpacks it (it was only checked at `fetch`)
+  - `runtime/test/arm64-package-selftest.sh` tests those lines of the script, taken from it as text, on three tiny
+    local repositories (no build, no network): 25 scenarios, among them a source step that fails without a word,
+    another pin with no network, the same source made under another clock, patches swapped between the two
+    folders, and another file in place of the bundle. 28 planted breaks in the script, 28 caught (the two forms
+    of the hole above among them, and "a part packaged under a condition again"). MEASURED in the cloud on bash
+    5.2; the mac's bash 3.2 run is in the step after this one
+  - looked at and left open, none of them new: the wine part has no such check (`package` does not compare the
+    tree with the patches the script has now; the stamp compares names, not content), a module form the build
+    lacks is skipped without a word when the bundle has it, modules outside `dlls/` and `server/` are not looked
+    at when the changed ones are listed, and an install folder older than the build is not noticed
 - the same compare showed that bytes depend on the build folder's name: wine's PE files carry the path (same sizes,
   other bytes) and DXMT's winemetal.so differs in 24014 bytes of code at the same size when built in the copy
   (same source commit; it looks like addresses that moved, nobody took it apart). so a package is

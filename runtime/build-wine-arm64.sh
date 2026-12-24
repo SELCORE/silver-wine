@@ -51,8 +51,7 @@
 #            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust (see tools)
 #   dxmt     Mach9's DXMT commit + ARM64_DXMT_EDITS, built with Mach9's bin/build-dxmt.sh against the Wine
 #            that build made (the first run also builds LLVM 15's static libraries). export-dxmt <dir>
-#            writes those edits as
-#            <dir>/arm64/dxmt/NNNN-name.patch (source only, no build)
+#            writes those edits as <dir>/arm64/dxmt/NNNN-name.patch (source only, no build)
 #   fex      FEX at FEX_REF + patches/arm64/fex, built with Mach9's bin/build-fex.sh
 #   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at MESA_KK_REV + patches/arm64/mesa (none now), built with Mach9's bin/build-mesa.sh in folders of its own
 #   install  `make install-lib` of the built Wine into $AWORK/inst
@@ -647,8 +646,14 @@ cmd_build() {
 # runs with a PATH of its own.
 DXMT_SILVER="$AWORK/dxmt-silver"
 DXMT_OUT="$ROOT/build/dxmt/dist"
-# DXMT_REF with the dxmt patches and edits as one commit in a local clone, with fixed dates (the same source always
-# gets the same commit id, which is how a build is told from one of another source), for build-dxmt.sh.
+# The commit a source function ends with: fixed names and dates, so the same source always gets the same commit id.
+# That id is what a build records (COMMIT) and how package tells a build of another source (part_current).
+silver_commit() { # <clone> [-a]
+  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
+  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+    git -C "$1" -c commit.gpgsign=false commit -q ${2:+"$2"} -m "silver-wine edits"
+}
+# DXMT_REF with the dxmt patches and edits as one commit in a local clone, for build-dxmt.sh.
 dxmt_source() {
   local f
   [ -d "$DXMT_SILVER/.git" ] || git clone -q --no-checkout https://github.com/athei/dxmt "$DXMT_SILVER"
@@ -660,9 +665,7 @@ dxmt_source() {
     edit "$f" "$DXMT_SILVER"
   done <<< "$ARM64_DXMT_EDITS"
   apply_own dxmt "$DXMT_SILVER"
-  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
-  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
-    git -C "$DXMT_SILVER" -c commit.gpgsign=false commit -q -a -m "silver-wine edits"
+  silver_commit "$DXMT_SILVER" -a
 }
 cmd_dxmt() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "dxmt runs on an Apple silicon Mac"
@@ -736,9 +739,7 @@ fex_source() {
     git -C "$FEX_SRC_SILVER" apply --index "$p" || die "${p##*/} does not fit"
     echo "applied fex/${p##*/}"
   done
-  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
-  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
-    git -C "$FEX_SRC_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
+  silver_commit "$FEX_SRC_SILVER"
 }
 cmd_fex() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "fex runs on an Apple silicon Mac"
@@ -778,7 +779,6 @@ package_fex() { # <lib/wine of the package>
 # built against stays as it is.
 MESA_SILVER="$AWORK/mesa-silver"
 MESA_OUT="$AWORK/mesa-build/dist"
-MESA_PIN_NOTE="$AWORK/mesa-build.pin"   # the MESA_KK_REV that $MESA_OUT was built from, written once the build is checked
 MESA_DRIVER=libvulkan_kosmickrisp.dylib
 mesa_source() {
   local p from="$MESA_REPO"
@@ -792,10 +792,7 @@ mesa_source() {
     git -C "$MESA_SILVER" apply --index "$p" || die "${p##*/} does not fit"
     echo "applied ${p##*/}"
   done
-  git -C "$MESA_SILVER" diff --cached --quiet ||
-    GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
-    GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
-      git -C "$MESA_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
+  git -C "$MESA_SILVER" diff --cached --quiet || silver_commit "$MESA_SILVER"
 }
 cmd_mesa() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "mesa runs on an Apple silicon Mac"
@@ -804,7 +801,7 @@ cmd_mesa() {
   say "Mesa source ($MESA_KK_REV) + patches/arm64/mesa"
   mesa_source
   say "Mach9's Mesa build; log: $log"
-  rm -f "$MESA_OUT/COMMIT" "$MESA_PIN_NOTE"
+  rm -f "$MESA_OUT/COMMIT"
   # Homebrew's bison first: this Mesa's host tools have a grammar (vtn_asm.y) that macOS's bison 2.3 cannot build,
   # and the Mesa script of MACH9_REV names a bison only for the driver's stage (Mach9 fixed that later, in 3dadff0)
   [ -x /opt/homebrew/opt/bison/bin/bison ] || die "no bison at /opt/homebrew/opt/bison/bin (run tools)"
@@ -812,7 +809,6 @@ cmd_mesa() {
     MESA_SRC="$AWORK/mesa-src" MESA_BUILD_DIR="$AWORK/mesa-build" "$ROOT/scripts/bin/build-mesa.sh" > "$log" 2>&1 ||
     { tail -n 30 "$log"; die "the Mesa build failed (see $log)"; }
   [ "$(cat "$MESA_OUT/COMMIT")" = "$(git -C "$MESA_SILVER" rev-parse silver)" ] || die "$MESA_OUT is not this Mesa"
-  echo "$MESA_KK_REV" > "$MESA_PIN_NOTE"
   echo "KosmicKrisp in $MESA_OUT/lib/$MESA_DRIVER"
 }
 
@@ -923,32 +919,36 @@ wine_patch() { # <file>
 # A package carries our DXMT, FEX and driver, each built from the source this script makes now. A part whose step
 # failed or never ran, or that is left from other patches, stops the package here: up to a6-beta15 a missing part
 # stayed Mach9's own file without a word (after a fex step that failed, a package with none of our FEX patches).
-part_current() { # <step> <the COMMIT file of its build> <the name of the variable that holds its source clone>
-  local have want tmp="$AWORK/part-check"
+part_current() { # <step> <the COMMIT file of its build> <the name of the variable with its source clone> <its pinned commit>
+  local have want rc tmp="$AWORK/part-check" other="the $1 build in ${2%/*} is of another source than this script makes (run $1 again)"
   have="$(cat "$2" 2>/dev/null)" || die "no $1 build in ${2%/*} (run $1)"
+  # a pin the clone has never seen: no build there is of it, and making the source would begin with a download
+  git -C "${!3}" cat-file -e "$4^{commit}" 2>/dev/null || die "$other"
   # the source is made again in a clone of the clone: what the build steps use, and anything tried by hand in it,
-  # stays as it is. set -e: bash turns it off inside $( ), and a source half made must not give an id
+  # stays as it is
   rm -rf "$tmp"
   git clone -q --shared --no-checkout "${!3}" "$tmp" || die "no clone of ${!3} could be made"
-  want="$(set -e; eval "$3=\$tmp"; "$1_source" >/dev/null; git -C "$tmp" rev-parse silver)" ||
-    die "the $1 source could not be made again"
+  # a source half made must not give an id (the clone even starts with the build's own silver): set -e again
+  # inside $( ), and no "|| die" on that line, where bash would ignore it
+  set +e
+  want="$(set -e; eval "$3=\$tmp"; "$1_source" >/dev/null; git -C "$tmp" rev-parse silver)"; rc=$?
+  set -e
+  [ "$rc" = 0 ] || die "the $1 source could not be made again"
   rm -rf "$tmp"
-  [ "$have" = "$want" ] || die "the $1 build in ${2%/*} is of another source than this script makes (run $1 again)"
+  [ "$have" = "$want" ] || die "$other"
 }
 cmd_package() {
   local pkg="$AWORK/pkg" tree lib from m f n copied list=""
   [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
-  part_current dxmt "$DXMT_OUT/COMMIT" DXMT_SILVER
-  part_current fex "$FEX_SILVER/COMMIT" FEX_SRC_SILVER
-  # the note first: with another pin the driver's source would have to be downloaded only to say no
-  [ "$(cat "$MESA_PIN_NOTE" 2>/dev/null)" = "$MESA_KK_REV" ] ||
-    die "the driver in $MESA_OUT is not built from Mesa $MESA_KK_REV (run mesa again)"
-  part_current mesa "$MESA_OUT/COMMIT" MESA_SILVER
+  part_current dxmt "$DXMT_OUT/COMMIT" DXMT_SILVER "$DXMT_REF"
+  part_current fex "$FEX_SILVER/COMMIT" FEX_SRC_SILVER "$FEX_REF"
+  part_current mesa "$MESA_OUT/COMMIT" MESA_SILVER "$MESA_KK_REV"
   # A changed server protocol would need every module replaced (checked here: a die inside
   # $(changed_modules) would only end that subshell).
   ! git -C "$SRC" diff --name-only "$WINE_REV" | grep -qx -e include/wine/server_protocol.h -e server/protocol.def ||
     die "the patches change the server protocol: every module would have to be replaced"
   say "Mach9 bundle + the changed modules"
+  [ "$(sha_of "$AWORK/cache/${BASE_URL##*/}")" = "$BASE_SHA256" ] || die "the Mach9 bundle in $AWORK/cache is not the pinned file (run fetch)"
   rm -rf "$pkg"; mkdir -p "$pkg" "$AWORK/out"
   tar -xJf "$AWORK/cache/${BASE_URL##*/}" -C "$pkg"
   tree="$pkg/wine/wine.app/Contents/SharedSupport/wine"
