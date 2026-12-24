@@ -454,8 +454,8 @@ only binary that differs.
   is the same file as v0.8.0's), which d3dversion's no-rule d3d8 leg and hello's default-tree lines want. neither
   is the driver and neither is new; this game uses d3d11 and d3d12
 
-a6-beta16 candidate (2026-12-25, source only so far: not built, not run): a6-beta15 with one more wine fix from
-athei/wine and nothing else.
+a6-beta16 candidate (2026-12-25, built and checked without the game, not uploaded, never started with the game):
+a6-beta15 with one more wine fix from athei/wine and nothing else.
 
 - `upstream/wine/0010` (f4e66b8, 2026-12-23, as it is): macos can show the arrow while appkit still records the
   blank cursor, also with the pointer at rest and no event that tells wine (pad play), so the mac cursor stayed
@@ -495,22 +495,51 @@ athei/wine and nothing else.
     DXMT and FEX steps do in their way
   - the three source functions end in one helper for the commit with the fixed names and dates
   - `package` checks the sha256 of the mach9 bundle again before it unpacks it (it was only checked at `fetch`)
-  - `runtime/test/arm64-package-selftest.sh` tests those lines of the script, taken from it as text, on three tiny
-    local repositories (no build, no network): 25 scenarios, among them a source step that fails without a word,
-    another pin with no network, the same source made under another clock, patches swapped between the two
-    folders, and another file in place of the bundle. 28 planted breaks in the script, 28 caught (the two forms
-    of the hole above among them, and "a part packaged under a condition again"). MEASURED in the cloud on bash
-    5.2; the mac's bash 3.2 run is in the step after this one
+  - `runtime/test/arm64-package-selftest.sh` tests those lines of the script, taken from it as text, on tiny
+    local repositories (no build, no network): a source step that fails without a word, another pin with no
+    network, the same source made under another clock, patches swapped between the two folders, another file in
+    place of the bundle, and the rest (counts below)
   - looked at and left open, none of them new: the wine part has no such check (`package` does not compare the
-    tree with the patches the script has now; the stamp compares names, not content), a module form the build
-    lacks is skipped without a word when the bundle has it, modules outside `dlls/` and `server/` are not looked
-    at when the changed ones are listed, and an install folder older than the build is not noticed
+    tree with the patches the script has now; `patch` is skipped whenever its record is there, whatever it
+    says), a module form the build lacks is skipped without a word when the bundle has it, and an install folder
+    older than the build is not noticed
+- one of the open points closed: a change outside a module's own folder was packaged in no module, without a word.
+  `changed_modules` names a module for a file in `dlls/<module>/` and the server for `server/`, and that was all:
+  a shared header (three are changed now: wdm.h, unixlib.h, winternl.h) named nothing, and it only came out right
+  because the modules that use the changed lines are changed themselves. the one case that was known, ucrtbase
+  being built from msvcrt's sources, was a line of awk. now `ARM64_ALSO_BUILT` lists each such path with the
+  modules built from it, those modules are packaged, and `patch` (at its end) and `package` (before staging) stop
+  at a changed path that needs a line and has none: a file outside `dlls/` and `server/`, or the folder of a
+  module that others take sources from (PARENTSRC, read from the tree's Makefile.in files). MEASURED in the cloud
+  on the patched tree: the module list is the same 14 as before, and with any of the four lines taken out the
+  check stops and names the path. what it does not see: a new file that git does not track yet, and whether the
+  modules named in a line are the right ones (that is read by a person once, when the line is written)
+- the selftest now: 36 scenarios, 42 planted breaks in the script, 42 caught (MEASURED in the cloud on bash 5.2;
+  the mac's bash 3.2 run is in the step after this one)
+- built again in the one folder all packages come from, and checked (MEASURED on the mac, step 19, from a clone at
+  fafaacb): `package` in the copy folder now stops with "no fex build"; build 987 s with no error; the driver
+  built here is the same file as the one built in the copy folder (9,546,176 bytes, same Mach-O UUID), so the
+  folder's name is not in the driver; package 104,070,944 bytes, sha256
+  6e3734a32d08773de2a3726c1973e420892809d536ea06a6f8264df66eb594cf
+  - against a6-beta15: 2044 files for 2044, 37 differ. code in one: winemac.so (712,368 -> 713,040 bytes, the
+    patch's two strings are in it and in a6-beta15's not). link stamps in 33: five more mach-o files (wineserver,
+    ntdll.so, win32u.so, winebus.so, winecoreaudio.so) with __text, __cstring and __const the same and every
+    other byte in LC_UUID, __LINKEDIT or the signature, and 28 PE files with exactly 4 bytes each (link time and
+    checksum). three notes. FEX's four dlls differ in the stamp only, DXMT's d3d10core, d3d11, dxgi and
+    winemetal.so are the same files, the driver is the same file
+  - full gate with the informational rows: exit 0, 614 s, 50 of 50, no informational failure. mach9's smoke set
+    and the 21-program sweep: line for line as on a6-beta15 (the same known fex alias_view_rx line, the same
+    three checks newer than our base)
+  - shader store: a store filled with a6-beta15's driver (160 misses, 81 files) is read whole with a6-beta16's
+    (80 hits, 0 misses). there is no control for it, the two drivers being one file
+  - not measured: anything in the game, and the cursor fix itself (see above)
 - the same compare showed that bytes depend on the build folder's name: wine's PE files carry the path (same sizes,
   other bytes) and DXMT's winemetal.so differs in 24014 bytes of code at the same size when built in the copy
   (same source commit; it looks like addresses that moved, nobody took it apart). so a package is
-  built in the one folder all packages were built in, and the driver, whose Mach-O UUID is what its shader cache
-  is keyed on (READ in kk_instance.c and kk_physical_device.c: LC_UUID, the options, the gpu family, the macos
-  build), has to be the same file as a6-beta15's or every install would build its shader store once more
+  built in the one folder all packages were built in. the driver's Mach-O UUID is what its shader cache is keyed
+  on (READ in kk_instance.c and kk_physical_device.c: LC_UUID, the options, the gpu family, the macos build), so
+  a driver file with other bytes would make every install build its shader store once more; the driver turned
+  out not to depend on the folder (step 19 above)
 
 ## todo
 

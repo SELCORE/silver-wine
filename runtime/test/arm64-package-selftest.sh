@@ -4,7 +4,8 @@
 # the fex step had failed and package took that for "no FEX of ours wanted").
 # The functions and the lines of cmd_package that call them are taken from the script as text, and run on three
 # tiny local repositories in place of DXMT, FEX and Mesa: no build, no network, any OS with git and patch.
-# The line that hashes the Mach9 bundle again before it is unpacked is tested the same way, on a small file.
+# The line that hashes the Mach9 bundle again before it is unpacked is tested the same way, on a small file, and
+# the list of changed modules with its check (ARM64_ALSO_BUILT) on a tiny repository in place of Wine.
 # usage: runtime/test/arm64-package-selftest.sh      exit 0: every scenario ok, 1: one failed, 2: cannot run
 # shellcheck disable=SC2034  # the names set here are read by the script's functions, which run through eval
 set -u
@@ -28,11 +29,13 @@ fn() { sed -n "/^$1() {/,/^}/p" "$S"; }   # a function of the script, as text, u
 run() { # <function> [args]: in the script's shell mode, with the script's functions; output in $T/out
   ( set -euo pipefail
     # die is one line; apply_upstream is too, and what fn gives for it goes on through apply_own and apply_files
-    eval "$(grep -e '^die() {' -e '^sha_of() {' "$S"; fn apply_upstream; fn silver_commit; fn dxmt_source; fn fex_source; fn mesa_source; fn part_current)"
+    eval "$(grep -e '^die() {' -e '^sha_of() {' "$S"; fn apply_upstream; fn silver_commit; fn dxmt_source; fn fex_source; fn mesa_source; fn part_current
+            fn changed_modules; fn also_built_listed)"
     edit() { [ "$1" != broken ]; }   # the script's edit runs functions of build-wine.sh; here one name fails
     # cmd_package's lines from its first part check to its last
     parts() { eval "$(fn cmd_package | sed -n '/^  part_current dxmt /,/^  part_current mesa /p')"; }
     bundle() { eval "$(fn cmd_package | grep -F 'is not the pinned file')"; }   # and its line about the bundle
+    modules() { also_built_listed; changed_modules | tr '\n' ' '; }              # the check, then the list on one line
     "$@" ) >"$T/out" 2>&1
 }
 change() { # <file of the patch> <a|b|c>: a patch that sets one file of the tiny source to 2, for patch and git apply
@@ -65,10 +68,11 @@ build() { # <part>...: what a good run of the part's step leaves behind
     mkdir -p "$d"; git -C "$r" rev-parse silver >"$d/COMMIT"
   done
 }
-want() { # <scenario> <exit wanted> [<text wanted>]: runs the part checks (or what $check names)
-  local rc
+want() { # <scenario> <exit wanted> [<text wanted> | =<the whole output wanted>]: runs the part checks (or what $check names)
+  local rc t="${3:-}"
   run "$check"; rc=$?
-  if [ "$rc" = "$2" ] && { [ -z "${3:-}" ] || grep -qF -- "$3" "$T/out"; }; then echo "selftest $1: ok"
+  if [ "$rc" = "$2" ] && case "$t" in "") true ;; =*) [ "$(cat "$T/out")" = "${t#=}" ] ;; *) grep -qF -- "$t" "$T/out" ;; esac
+  then echo "selftest $1: ok"
   else echo "selftest $1: exit $rc, wanted $2${3:+ and \"$3\"}; the output:"; sed 's/^/    /' "$T/out"; bad=1; fi
 }
 also() { # <scenario> <what is wrong otherwise> <command...>: one more thing that must hold
@@ -140,15 +144,50 @@ want bundle-other 1 "the Mach9 bundle in $AWORK/cache is not the pinned file (ru
 rm "$AWORK/cache/base.tar.xz"
 want bundle-missing 1 "the Mach9 bundle in $AWORK/cache is not the pinned file (run fetch)"
 
+# the modules to package: a tiny Wine with a module (a) whose sources another one (b) is built from too, a
+# module of its own (c), the server, two headers and a file right under dlls/
+check=modules; SRC="$T/wine"; mkdir -p "$SRC/dlls/a" "$SRC/dlls/b" "$SRC/dlls/c" "$SRC/server" "$SRC/include"
+( cd "$SRC" && $G init -q . && for f in dlls/a/x.c dlls/b/y.c dlls/c/w.c dlls/c/z.c server/s.c include/h.h include/hxh include/k.h dlls/top.txt h.h; do echo 1 >"$f"; done &&
+  printf 'MODULE = b.dll\nPARENTSRC    = ../a\n' >dlls/b/Makefile.in && $G add . && $G commit -q -m first ) || exit 2
+WINE_REV="$(git -C "$SRC" rev-parse HEAD)"
+touched() { git -C "$SRC" checkout -q -f "$WINE_REV" && for f in "$@"; do echo 2 >"$SRC/$f"; done; }   # only these differ now
+unlisted() { echo "$1 is changed and ARM64_ALSO_BUILT does not say which modules built from it are packaged"; }
+ARM64_ALSO_BUILT="dlls/a b"$'\n'"include/h.h c wineserver"
+touched server/s.c dlls/c/z.c dlls/c/w.c
+want modules-own-folders 0 "=c wineserver "
+touched include/h.h
+want modules-of-a-header 0 "=c wineserver "
+touched dlls/a/x.c
+want modules-of-shared-sources 0 "=a b "
+touched dlls/c/z.c include/k.h
+want header-unlisted 1 "$(unlisted include/k.h)"
+touched include/hxh   # "include/h.h" read as a pattern would take this for listed
+want header-like-a-listed-one 1 "$(unlisted include/hxh)"
+touched h.h   # the end of a listed path
+want header-ending-like-a-listed-one 1 "$(unlisted h.h)"
+touched dlls/top.txt
+want file-in-no-module 1 "$(unlisted dlls/top.txt)"
+ARM64_ALSO_BUILT="include/h.h c"
+touched dlls/c/z.c
+want shared-sources-untouched 0 "=c "
+touched dlls/a/x.c
+want shared-sources-unlisted 1 "$(unlisted dlls/a)"
+ARM64_ALSO_BUILT="dlls/ab b"   # a line for another folder that begins the same
+want shared-sources-like-a-listed-one 1 "$(unlisted dlls/a)"
+
 # in the script's text: the three parts go in without a condition, and the checks come before anything is staged
 p="$(fn cmd_package)"
 n=0; for l in '  package_dxmt "$lib"' '  package_fex "$lib"' '  package_mesa "$tree/lib/external"'; do
   [ "$(printf '%s\n' "$p" | grep -cxF -- "$l")" = 1 ] && n=$((n + 1))
 done
 line() { printf '%s\n' "$p" | grep -n -- "$1" | cut -d: -f1; }
-a="$(line '^  part_current mesa ')"; h="$(line 'is not the pinned file')"; b="$(line '^  rm -rf "\$pkg"')"
-if [ "$n" = 3 ] && [ -n "$a" ] && [ -n "$h" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && [ "$h" -lt "$b" ]; then echo "selftest script-lines: ok"
+a="$(line '^  part_current mesa ')"; h="$(line 'is not the pinned file')"; m="$(line '^  also_built_listed$')"; b="$(line '^  rm -rf "\$pkg"')"
+if [ "$n" = 3 ] && [ -n "$a" ] && [ -n "$h" ] && [ -n "$m" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && [ "$h" -lt "$b" ] && [ "$m" -lt "$b" ]
+then echo "selftest script-lines: ok"
 else echo "selftest script-lines: a part is packaged under a condition ($n of 3 plain lines), or the checks are not before the staging"; bad=1; fi
+# and the patch step ends with the check of the list, so a path without a line stops before the build
+if fn cmd_patch | grep -q '^  also_built_listed '; then echo "selftest patch-checks-the-list: ok"
+else echo "selftest patch-checks-the-list: cmd_patch does not call also_built_listed"; bad=1; fi
 
 if [ "$bad" = 0 ]; then echo "selftest: all ok"; else echo "selftest: FAILED"; fi
 exit "$bad"

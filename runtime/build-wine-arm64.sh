@@ -611,6 +611,7 @@ cmd_patch() {
   rm -f "$AWORK/export.index"
   apply_own wine "$SRC"
   echo "$ENDFIELD_REV $SILVER_ARM64_REV" > "$record"
+  also_built_listed   # here already: package would only say it after the build
 }
 
 cmd_build() {
@@ -831,18 +832,48 @@ cmd_install() {
   [ -d "$INST/usr/local/lib/wine/aarch64-unix" ] || die "no lib/wine/aarch64-unix in $INST/usr/local"
 }
 
+# What else is built from a path the patches change, as "<path> <module>...": for a file outside dlls/ and server/
+# (a shared header) the modules that use the changed lines, for the folder of a module whose sources other modules
+# are built from too (PARENTSRC) the ones of them the package replaces as well. A module's own folder names only
+# that module, so a path that should be here and is not would leave its change out of the package without a word:
+# also_built_listed stops patch and package there, until somebody has looked at what is built from it.
+# dlls/msvcrt: ucrtbase is the C runtime x86 programs use (vcruntime140 forwards to it). The change is a faster
+# strlen and its like, no fix, so the older msvcr* made from the same sources stay Mach9's.
+ARM64_ALSO_BUILT="dlls/msvcrt ucrtbase
+include/ddk/wdm.h ntoskrnl.exe
+include/wine/unixlib.h ntdll win32u
+include/winternl.h ntdll"
+
 # The Wine modules the patches touch, from the files that differ from the pinned commit:
-# dlls/<module>/... -> <module>, server/... -> wineserver. ucrtbase is built from dlls/msvcrt's sources
-# (PARENTSRC) and is the C runtime x86 programs use (vcruntime140 forwards to it), so a change to msvcrt
-# replaces it too; the older msvcr* made the same way stay Mach9's.
+# dlls/<module>/... -> <module>, server/... -> wineserver, and what ARM64_ALSO_BUILT names for the path.
 changed_modules() {
-  local f
+  local f line
   while IFS= read -r f; do
     case "$f" in
-      dlls/*/*) f="${f#dlls/}"; echo "${f%%/*}" ;;
+      dlls/*/*) f="${f#dlls/}"; f="${f%%/*}"; echo "$f"; f="dlls/$f" ;;
       server/*) echo wineserver ;;
     esac
-  done < <(git -C "$SRC" diff --name-only "$WINE_REV") | awk '{ print } $0 == "msvcrt" { print "ucrtbase" }' | sort -u
+    while IFS= read -r line; do
+      # shellcheck disable=SC2086  # one line for each module after the path
+      [ "${line%% *}" != "$f" ] || printf '%s\n' ${line#* }
+    done <<< "$ARM64_ALSO_BUILT"
+  done < <(git -C "$SRC" diff --name-only "$WINE_REV") | sort -u
+}
+also_built_listed() { # dies at a changed path that needs a line in ARM64_ALSO_BUILT and has none
+  local f parents
+  # the folders other modules take sources from
+  parents="$(sed -n 's|^PARENTSRC[[:space:]]*=[[:space:]]*\.\./\([^[:space:]]*\)[[:space:]]*$|\1|p' "$SRC"/dlls/*/Makefile.in | sort -u)"
+  while IFS= read -r f; do
+    case "$f" in
+      dlls/*/*) f="${f#dlls/}"; f="${f%%/*}"
+        case $'\n'"$parents"$'\n' in *$'\n'"$f"$'\n'*) f="dlls/$f" ;; *) continue ;; esac ;;
+      server/*) continue ;;
+    esac
+    case $'\n'"$ARM64_ALSO_BUILT" in
+      *$'\n'"$f "*) ;;
+      *) die "$f is changed and ARM64_ALSO_BUILT does not say which modules built from it are packaged" ;;
+    esac
+  done < <(git -C "$SRC" diff --name-only "$WINE_REV")
 }
 
 # A build leaves the home folder's path in debug information, __FILE__ strings and C++ names made from
@@ -947,6 +978,7 @@ cmd_package() {
   # $(changed_modules) would only end that subshell).
   ! git -C "$SRC" diff --name-only "$WINE_REV" | grep -qx -e include/wine/server_protocol.h -e server/protocol.def ||
     die "the patches change the server protocol: every module would have to be replaced"
+  also_built_listed
   say "Mach9 bundle + the changed modules"
   [ "$(sha_of "$AWORK/cache/${BASE_URL##*/}")" = "$BASE_SHA256" ] || die "the Mach9 bundle in $AWORK/cache is not the pinned file (run fetch)"
   rm -rf "$pkg"; mkdir -p "$pkg" "$AWORK/out"
