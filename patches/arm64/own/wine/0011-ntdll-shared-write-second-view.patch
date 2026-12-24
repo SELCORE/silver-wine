@@ -1,5 +1,5 @@
 ntdll: MemoryWineSharedWrite only for views another mapping can really write, and off unless WINE_SILVER_SHARED_WRITE=1
-the class tells fex that writes to a view's code can come through another mapping without a fault, so fex checks every instruction compiled from such a view before it runs it. measured in a copy of the game (counters in fex): 181 host bytes per checked x86 instruction against 11 unchecked, 86-88% of the start's instructions checked, 1.2 GB of unique code for the title against a 128 MB buffer, 2-5 fps at the title. the same start with the answer ignored: 19 bytes per instruction, one buffer, the title at the display limit (117-118 fps on a 120 Hz screen). every answer in that start was for one 230 MB view with one full writable alias, so no narrower rule helps the game; the answer is off by default until fex has a cheap way to catch writes through the alias. off means the class is unknown, as in wine before this patch (a5 to a6-beta10): fex stops asking and traps the view like any other writable code, so writes through the view itself are still caught, and code changed only through the other mapping can run stale (arm64-dualx2 s, t, l, m fail with it off). with WINE_SILVER_SHARED_WRITE=1 the rule is narrower than the first version of this patch (and athei/wine 3991fef, which answered for every view of a writable file): another mapping of the same file has to overlap the view's file range and be able to write those pages itself; pieces of the same mapping, other parts of the file, read-only and copy-on-write mappings don't count. arm64-swrule: wrong 4 of 8 -> 0 of 8 expected (to be run). WINE_SILVER_SHARED_WRITE=all answers for every view of a writable file. lgpl-2.1-or-later
+the class tells fex that writes to a view's code can come through another mapping without a fault, so fex checks every instruction compiled from such a view before it runs it. measured in a copy of the game (counters in fex): 181 host bytes per checked x86 instruction against 11 unchecked, 86-88% of the start's instructions checked, 1.2 GB of unique code for the title against a 128 MB buffer, 2-5 fps at the title. the same start with the answer ignored: 19 bytes per instruction, one buffer, the title at the display limit (117-118 fps on a 120 Hz screen). every answer in that start was for one 230 MB view with one full writable alias, so no narrower rule helps the game; the answer is off by default until fex has a cheap way to catch writes through the alias. off means the class is unknown, as in wine before this patch (a5 to a6-beta10): fex stops asking and traps the view like any other writable code, so writes through the view itself are still caught, and code changed only through the other mapping can run stale (arm64-dualx2 s, t, l, m fail with it off). with WINE_SILVER_SHARED_WRITE=1 the rule is narrower than the first version of this patch (and athei/wine 3991fef, which answered for every view of a writable file): another mapping of the same file has to overlap the view's file range and be able to write those pages itself; pieces of the same mapping, other parts of the file, read-only and copy-on-write mappings don't count. arm64-swrule: wrong 4 of 8 with the first version, 0 of 8 with this one and WINE_SILVER_SHARED_WRITE=1 (measured); unset, it reports "answer off". off also skips the tagging at map time, so nothing of this patch runs. WINE_SILVER_SHARED_WRITE=all answers for every view of a writable file. lgpl-2.1-or-later
 ---
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
@@ -14,15 +14,28 @@ the class tells fex that writes to a view's code can come through another mappin
  };
  
  /* per-page protection flags */
-@@ -137,6 +141,7 @@
+@@ -137,6 +141,20 @@
  #define VPROT_PLACEHOLDER      0x0400
  #define VPROT_FREE_PLACEHOLDER 0x0800
  #define VPROT_JIT              0x1000  /* W^X hosts: view backed by MAP_JIT memory */
 +#define VPROT_SHARED_WRITE     0x2000  /* view of a file a mapping can write, see get_shared_write */
++
++/* WINE_SILVER_SHARED_WRITE, read once: 0 (unset or anything else) = off, Wine without MemoryWineSharedWrite at map
++ * time and on query; 1 = the narrow rule of get_shared_write; 2 ("all") = every view of a writable file. */
++static int shared_write_mode(void)
++{
++    static int mode = -1;
++    if (mode == -1)
++    {
++        const char *env = getenv( "WINE_SILVER_SHARED_WRITE" );
++        mode = !env ? 0 : !strcmp( env, "all" ) ? 2 : !strcmp( env, "1" ) ? 1 : 0;
++    }
++    return mode;
++}
  
  /* Conversion from VPROT_* to Win32 flags */
  static const BYTE VIRTUAL_Win32Flags[16] =
-@@ -2639,6 +2644,10 @@
+@@ -2639,6 +2657,10 @@
          new_view->base    = base + size;
          new_view->size    = (char *)view->base + view->size - (char *)new_view->base;
          new_view->protect = view->protect;
@@ -33,7 +46,7 @@ the class tells fex that writes to a view's code can come through another mappin
  
          unregister_view( view );
          view->size = base - (char *)view->base;
-@@ -2655,6 +2664,7 @@
+@@ -2655,6 +2677,7 @@
          {
              view->base = base + size;
              view->size -= size;
@@ -41,13 +54,14 @@ the class tells fex that writes to a view's code can come through another mappin
          }
          else view->size = base - (char *)view->base;
  
-@@ -3740,6 +3750,21 @@
+@@ -3740,6 +3763,22 @@
  
      res = map_view( &view, base, size, alloc_type, vprot, limit_low, limit_high, 0 );
      if (res) goto done;
 +    /* The server opens a section's file for writing only when the handle the section was made from
 +     * can write it, and every view of the section maps that file, as one of a section without a
 +     * file always can. Its identity tells views of the same section apart, see get_shared_write. */
++    if (shared_write_mode())
 +    {
 +        struct stat st;
 +        if ((fcntl( unix_handle, F_GETFL ) & O_ACCMODE) != O_RDONLY && !fstat( unix_handle, &st ))
@@ -63,11 +77,10 @@ the class tells fex that writes to a view's code can come through another mappin
  
      TRACE( "handle=%p size=%lx offset=%s\n", handle, size, wine_dbgstr_longlong(offset.QuadPart) );
      res = map_file_into_view( view, unix_handle, 0, size, offset.QuadPart, vprot, needs_close );
-@@ -6604,7 +6629,70 @@
-     return status;
+@@ -6605,6 +6644,67 @@
  }
  
-+
+ 
 +/* MemoryWineSharedWrite: whether another view in this process can write the file pages that the view
 + * at addr maps. An x86 emulator then can't find writes to the code it compiled from the view by
 + * write-protecting it, and checks the code before it runs instead, which is slow. So only a view is
@@ -79,12 +92,15 @@ the class tells fex that writes to a view's code can come through another mappin
 + * to the file through a handle. 0 for private memory or an image.
 + * Off unless WINE_SILVER_SHARED_WRITE=1: the emulator's check of such code costs too much for now,
 + * so by default the class is unknown, as in Wine without it. WINE_SILVER_SHARED_WRITE=all reports
-+ * every view of a writable file (the emulator's full checks). */
++ * every view of a writable file (the emulator's full checks). Off also skips the tagging at map time.
++ * Cost with it on: when the other mapping wasn't mapped writable, a query walks every overlapping page
++ * of it under the virtual mutex, and the emulator asks once per protection region (about 17k times for
++ * one large game view). */
 +static BOOL view_writes_range( struct file_view *view, ULONGLONG start, ULONGLONG end )
 +{
 +    char *addr = (char *)view->base + (start - view->sw_offset);
 +    char *last = (char *)view->base + (end - view->sw_offset);
- 
++
 +    if (view->protect & VPROT_WRITE) return TRUE;  /* mapped with write access to the file */
 +    for (; addr < last; addr += page_size)
 +        if ((get_page_vprot( addr ) & (VPROT_WRITE | VPROT_WRITECOPY)) == VPROT_WRITE) return TRUE;
@@ -93,22 +109,17 @@ the class tells fex that writes to a view's code can come through another mappin
 +
 +static NTSTATUS get_shared_write( const void *addr, ULONG *ret )
 +{
-+    static int mode = -1;
++    int mode = shared_write_mode();
 +    struct file_view *view, *other;
 +    unsigned int status = STATUS_SUCCESS;
 +    ULONG shared = 0;
 +    sigset_t sigset;
 +
-+    if (mode == -1)
-+    {
-+        const char *env = getenv( "WINE_SILVER_SHARED_WRITE" );
-+        mode = !env ? 0 : !strcmp( env, "all" ) ? 2 : !strcmp( env, "1" ) ? 1 : 0;
-+    }
 +    if (!mode) return STATUS_INVALID_INFO_CLASS;  /* the emulator then stops asking */
 +
 +    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
 +    if (!(view = find_view( addr, 0 ))) status = STATUS_INVALID_ADDRESS;
-+    else if (mode && (view->protect & VPROT_SHARED_WRITE))
++    else if (view->protect & VPROT_SHARED_WRITE)
 +    {
 +        if (mode == 2) shared = 1;
 +        else WINE_RB_FOR_EACH_ENTRY( other, &views_tree, struct file_view, entry )
@@ -134,7 +145,7 @@ the class tells fex that writes to a view's code can come through another mappin
  /***********************************************************************
   *             NtQueryVirtualMemory   (NTDLL.@)
   *             ZwQueryVirtualMemory   (NTDLL.@)
-@@ -6682,6 +6770,11 @@
+@@ -6682,6 +6782,11 @@
              }
              return STATUS_INVALID_HANDLE;
  

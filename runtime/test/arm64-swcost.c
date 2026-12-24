@@ -12,8 +12,10 @@
  *   where  alias  the code runs from a view that can write too (as a game's JIT does), with a second writable view
  *          ro     the code runs from a read-only executable view, with a second writable view
  *          priv   private executable memory (no second view)
- * Run each shape and where with the FEX switches to compare (unchecked: FEX_SILVER_NO_SHARED_CHECK=1, today's check
- * before every instruction: none, a check at every block start: FEX_SILVER_BLOCK_CHECK=1), interleaved. */
+ * With this repo alone, compare WINE_SILVER_SHARED_WRITE=1 (fex checks the alias view's code before every instruction)
+ * against unset (not checked), and alias against priv, interleaved. The numbers in docs/ARM64.md also have a check at
+ * every block start and the check off with the class on: those were switches of a local counter build of fex
+ * (FEX_SILVER_BLOCK_CHECK, FEX_SILVER_NO_SHARED_CHECK) and are not part of the patches here. */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
