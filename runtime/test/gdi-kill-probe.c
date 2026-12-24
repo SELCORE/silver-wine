@@ -12,8 +12,8 @@
    The run also counts in which step each thread was when it was killed, and fails if the kills did not spread over
    the work.
    A killed thread leaves the objects it had made (about 4 per kill), and the handle table holds 65536: left alone, it
-   is full after some 14000 kills, every later call fails at once, and the threads then spend their time in the heap
-   instead of in GDI. So each thread notes what it has made, a thread made before the first kill deletes what the
+   is full after some 17000 kills, and from then on every call fails at once and the kills test nothing. So each
+   thread notes what it has made, a thread made before the first kill deletes what the
    killed ones left after every round (if that stops, it is a hang like the probe's), and the probe fails the run if
    one of its own calls fails.
    Controls: kstyle 2 kills a thread that holds the heap's lock (the run must say not judged), kstyle 3 leaves that

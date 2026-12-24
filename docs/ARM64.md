@@ -382,15 +382,25 @@ only binary that differs.
   gdi steps stuck, which is the fault 0014 and 0017 fix; the two controls come out as meant; 8 planted breaks in the
   program are all caught by one of the controls, 15 in the gate's rule by its selftest (45 scenarios). not yet run
   on the mac, so how often a real run is "not judged" and whether the 1 in 12 was the heap's lock is still open
-- a likely cause, INFERRED and not shown on the mac yet: the test never deleted what a killed thread had made, about
-  4 objects per kill by the step list, and the gdi handle table holds 65536 (`GDI_MAX_HANDLE_COUNT`; on debian's wine
-  9.0 a program gets 65468 objects, then every create returns NULL with error 0 and the calls return at once,
-  MEASURED). 65468 / 4.5 is about 14500 kills, and the two failures came after 14238 and 14718. past that point
-  every call fails at once, the threads spend their time in string conversion on the process heap instead of in gdi,
-  and a kill inside the heap's lock becomes likely; the runs that passed would have tested nothing in their last
-  fifth. so (g9) each thread notes what it has made, a thread made before the first kill deletes what the killed
-  ones left after every round, and the probe fails the run when a call of its own fails. third control row,
-  `gdikill-fullctl`: without the deleting the probe must see the table fill up. 50 gating rows, 46 selftest scenarios
+- g8 on the mac (MEASURED, a6-beta14): the controls come out as meant on both arches (the heap lock's owner is found
+  at +0xe0 and +0x84); a6-beta11, the last package without 0014 and 0017, fails in the first round in 6 of 6 runs
+  with the heap's lock free and the gdi steps stuck, never "not judged"; a planted break of the spread check is
+  caught; the plain mode passes 40 of 40 i686 runs and 10 of 10 x64, none not judged, kills in 25 of the 25 steps
+  every time. with the old test's rate (2 of 24) 40 clean runs would be a 3% chance, so the old failures most likely
+  were kills of threads that had not begun (the loader's lock or the heap, as on windows); that is INFERRED, the old
+  test's output can't show it, and it doesn't explain why both came late in the run
+- full gate on the candidate with g8, `GATE_INFO=1` (MEASURED): 49 of 49 gating rows, no informational failure, 598 s,
+  memory pressure normal in all samples
+- one thing i had wrong for an hour: i took the handle table for the cause (65536 entries, the test never deleted
+  what a killed thread had made, and i guessed 4.5 objects per kill, which put the table's end at 14500 kills, right
+  where the two failures were). the counted steps of the g8 runs give 3.7 to 4.0 objects per kill, so the table
+  fills around kill 16400 to 17700: after both failures, so not their cause. it is still a weakness of the test:
+  the last few hundred to 1600 kills of every run met a full table, where every create returns NULL at once (on
+  debian's wine 9.0 a program gets 65468 objects, then NULL with error 0, MEASURED). so g9: each thread notes what
+  it has made, a thread made before the first kill deletes what the killed ones left after every round, and the
+  probe fails the run when a call of its own fails. third control row, `gdikill-fullctl`: without the deleting the
+  probe must see the table fill up (40000 kills allowed). 50 gating rows, 46 selftest scenarios. g9 has not run on
+  the mac yet
 
 ## todo
 
