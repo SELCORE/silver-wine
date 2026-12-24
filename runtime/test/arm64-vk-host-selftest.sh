@@ -1,0 +1,64 @@
+#!/bin/bash
+# arm64-vk-host-selftest.sh: tests arm64-vk-host.sh itself with a fake compiler whose "programs" are scripts. No
+# Vulkan, no GPU, nothing outside a temporary folder; about 15 seconds. Run it after every change to arm64-vk-host.sh.
+# SELFTEST_VKHOST=<path> tests another copy.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd); T=${SELFTEST_VKHOST:-$HERE/arm64-vk-host.sh}
+F=$(mktemp -d "${TMPDIR:-/tmp}/arm64-vk-host-selftest.XXXXXX") || exit 2
+mkdir -p "$F/wine/lib/external" "$F/wine/share/vulkan/icd.d" "$F/hdr/vulkan" "$F/m9/smoke"
+: >"$F/wine/lib/external/libvulkan.1.dylib"; : >"$F/hdr/vulkan/vulkan_core.h"
+for n in vkclipcache vkcoherent vkwaveloop vkpassorder vkendbarrier vkunusedatt vkaspectcopy vkmsaspectcopy vkmiplod vkstoreorder \
+  vkmemtypes vksparse vksparsebc vksparsealias vkalias vkinvariance vkr64view vkatomic64 vktimestamp vkupdate vkoffset vknest vkhang; do
+  : >"$F/m9/smoke/$n.c"; done
+# the fake compiler: its output is a script that says what it was given and ends the way $F/ctl tells it to
+cat >"$F/cc" <<EOF
+#!/bin/bash
+[ -f "$F/ctl" ] && . "$F/ctl"
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && { o=\$2; shift; }; shift; done
+case " \${FAKE_NOBUILD:-} " in *" \$(basename "\$o") "*) echo "error: no such header"; exit 1;; esac
+cat >"\$o" <<'PROG'
+#!/bin/bash
+[ -f "$F/ctl" ] && . "$F/ctl"
+n=\$(basename "\$0"); echo "\$n \$*" >>"$F/runs"
+echo "args: \$*"; echo "cache: \${MESA_SHADER_CACHE_DISABLE:-unset} home: \${HOME:-unset} icd: \${VK_DRIVER_FILES:-unset}"
+case " \${FAKE_WRONG:-} " in *" \$n "*) echo "\$n: depth 0.5, wanted 1.0"; exit 1;; esac
+case " \${FAKE_HANG:-} " in *" \$n "*) exec sleep 60;; esac
+case " \${FAKE_NORUN:-} " in *" \$n "*) echo "\$n: no device"; exit 2;; esac
+echo "\$n: case a: ok"; echo "\$n: case b: ok"; exit 0
+PROG
+chmod +x "\$o"
+EOF
+chmod +x "$F/cc"
+bad=0
+# check <name> <ctl lines> <env words> <names> <expected exit> <expected lines, grep -E patterns, ; separated>
+check() {
+  local name=$1 ctl=$2 env=$3 names=$4 want=$5 pats=$6 rc p ev nm ok=1
+  printf '%b' "$ctl" >"$F/ctl"; : >"$F/runs"; read -ra ev <<<"$env"; read -ra nm <<<"$names"
+  env HOME="$F/home" VK_HEADERS="$F/hdr" VKHOST_OUT="$F/out-$name" VKHOST_CC="$F/cc" ${ev[@]+"${ev[@]}"} /bin/bash "$T" "$F/wine" "$F/m9" ${nm[@]+"${nm[@]}"} >"$F/res-$name.txt" 2>&1; rc=$?
+  cp "$F/runs" "$F/runs-$name"; rm -f "$F/ctl"
+  [ "$rc" = "$want" ] || { echo "selftest $name: exit $rc, wanted $want"; ok=0; }
+  IFS=';' read -ra p <<<"$pats"
+  for pat in ${p[@]+"${p[@]}"}; do grep -qE "$pat" "$F/res-$name.txt" || { echo "selftest $name: no line matching: $pat"; ok=0; }; done
+  if [ $ok = 1 ]; then echo "selftest $name: ok"; else bad=1; echo "  (output in $F/res-$name.txt)"; fi
+}
+runs() { grep -c "$2" "$F/runs-$1"; }
+check clean '' '' '' 0 '^vkclipcache +PASS +2 ok lines;^vktimestamp +PASS;^vkupdate +SKIP;^vkoffset +SKIP;^vknest +SKIP;^vk-host: 19 runs'
+[ "$(runs clean 'vkoffset\|vkupdate\|vknest')" = 0 ] || { echo "selftest clean: a wait-kind program ran without VKHOST_GPUWAIT"; bad=1; }
+grep -q 'cache: true home: unset icd: .*/share/vulkan/icd.d' "$F/out-clean/vkclipcache.log" || { echo "selftest clean: the program's environment is not the cleared one with the disk cache off"; bad=1; }
+grep -q "args: $F/wine/lib/external/libvulkan.1.dylib\$" "$F/out-clean/vkclipcache.log" || { echo "selftest clean: the program did not get the package's loader as its only argument"; bad=1; }
+check wrong 'FAKE_WRONG="vkclipcache vkcoherent"\n' '' '' 1 '^vkclipcache +WRONG +rc 1: vkclipcache: depth 0.5;^vkcoherent +WRONG;^vkwaveloop +PASS'
+check norun 'FAKE_NORUN="vkmiplod"\n' '' 'vkmiplod vkalias' 1 '^vkmiplod +NORUN +rc 2: vkmiplod: no device;^vkalias +PASS;^vk-host: 2 runs'
+check hang 'FAKE_HANG="vksparse"\n' '' 'vksparse' 1 '^vksparse +TIMEOUT +no exit in 6 s'
+check gpuwait '' 'VKHOST_GPUWAIT=1' 'vkoffset vknest vkupdate' 0 '^vkoffset-plain +PASS;^vkoffset-robust +PASS;^vknest +PASS;^vkupdate +PASS;^vk-host: 4 runs'
+grep -q "args: $F/wine/lib/external/libvulkan.1.dylib robust\$" "$F/out-gpuwait/vkoffset-robust.log" || { echo "selftest gpuwait: vkoffset did not get its case as an argument"; bad=1; }
+check not-in-table '' 'VKHOST_GPUWAIT=1' 'vkcoherent vkhang' 2 'vkhang is not in the table'
+[ "$(runs not-in-table vk)" = 0 ] || { echo "selftest not-in-table: something ran although a name was refused"; bad=1; }
+check no-headers '' "VK_HEADERS=$F/none" '' 2 'VK_HEADERS has no vulkan/vulkan_core.h'
+check no-build 'FAKE_NOBUILD="vkpassorder"\n' '' 'vkpassorder vkendbarrier' 1 '^vkpassorder +NOBUILD;^vkendbarrier +PASS'
+# shellcheck disable=SC2016 # the $ belong to the generated script
+printf '#!/bin/bash\nn=$(cat %s/pc 2>/dev/null || echo 0); echo $((n+1)) >%s/pc; [ $n -lt 2 ]\n' "$F" "$F" >"$F/pre.sh"; chmod +x "$F/pre.sh"
+check precheck-stop '' "GATE_PRECHECK=$F/pre.sh" '' 9 '^vkclipcache +PASS;^vkcoherent +PASS;GATE_PRECHECK said stop before vkwaveloop'
+[ "$(runs precheck-stop vk)" = 2 ] || { echo "selftest precheck-stop: $(runs precheck-stop vk) programs ran, wanted 2"; bad=1; }
+check nothing '' '' 'vkupdate' 2 '^vkupdate +SKIP;nothing ran'
+if [ $bad = 0 ]; then echo "selftest: all ok"; rm -rf "$F"; else echo "selftest: FAILED (kept $F)"; fi
+exit $bad
