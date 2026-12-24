@@ -8,7 +8,8 @@
 //  9 no unix call: the thread takes the process heap's lock (HeapLock) and waits; it is killed holding it. The scan must
 //    say yes, then ExitProcess(42) must still work: the exit duty, met in every run (positive control of the scan)
 // 10 as 9 without HeapLock: the scan must say no (negative control); also ExitProcess(42)
-// KILL2_SCAN=1: after the kill, suspend each other thread and wait for its context (STUCK = the suspend never arrived)
+// KILL2_SCAN=1: after the kill, suspend each other thread and wait for its context (STUCK = the suspend never arrived);
+//   if the kill left the process heap's lock owned, it prints "scan: not judged" with a raw write and exits with 43
 // KILL2_SRV=1: the condition-variable waiter makes a server call each wakeup; KILL2_SPIN=1 adds a thread that only
 // makes server calls; KILL2_SUSP=1/2: suspend (and resume) the thread before the kill.
 // A hang at exit (x86_64) or STUCK threads (both) is the bug of own/wine 0015.
@@ -98,6 +99,7 @@ static DWORD WINAPI heap_watch(void *x){ mnote("W ready\n"); watch_ready=1; char
   return 0; }
 int main(int c,char **v){ MARK=GetEnvironmentVariableA("KILL2_MARK",0,0)>0; if(MARK) mark_init(); mode=c>1?atoi(v[1]):0; srand(GetTickCount()^GetCurrentProcessId());
  int A8=GetEnvironmentVariableA("KILL2_8A",0,0)>0; /* read now: the A variant allocates from the process heap */
+ int SCAN=GetEnvironmentVariableA("KILL2_SCAN",0,0)>0; /* the same: getenv after the kill can wait on the heap lock */
  if(mode==9||mode==10){ char b[120]; int off=0; hl_locked=CreateEventA(0,1,0,0); hl_never=CreateEventA(0,1,0,0);
    HANDLE T=CreateThread(0,0,heaplocker,0,0,0); DWORD tid=GetThreadId(T); WaitForSingleObject(hl_locked,INFINITE);
    TerminateThread(T,1); WaitForSingleObject(T,5000);
@@ -119,7 +121,10 @@ int main(int c,char **v){ MARK=GetEnvironmentVariableA("KILL2_MARK",0,0)>0; if(M
  mark("M1 before terminate\n"); TerminateThread(T,1); if(MARK) SetEvent(watch_killed); mark("M2 after terminate\n"); DWORD w=WaitForSingleObject(T,5000); mark(w?"M3 wait TIMEOUT\n":"M3 wait ok\n");
  if(A8){ /* the case this exists for: is the process heap's lock left owned by the killed thread? (read only, no heap call) */
    out_raw(heap_owner_scan(killed_tid,0,0,0)?"8a: orphaned heap lock yes; exit with 42\n":"8a: orphaned heap lock no; exit with 42\n"); ExitProcess(42); }
+ /* the scan's printf and thread snapshot use the process heap; with its lock left by the killed thread (Windows does the
+    same) they would wait forever, so such a run says so with a raw write, before any heap use, and is not judged */
+ if(SCAN && heap_owner_scan(killed_tid,0,0,0)){ out_raw("scan: not judged: the killed thread left the process heap's lock; exit with 43\n"); ExitProcess(43); }
  if(MARK){ mark("M4a heap start\n"); void *hp=HeapAlloc(GetProcessHeap(),0,100); HeapFree(GetProcessHeap(),0,hp); heap_done=1; SetEvent(watch_done); mark("M4 heap ok\n");
    { char b2[120]; wsprintfA(b2,"M5 healthy: heap fields owned by the killed tid: %d\n",heap_owner_scan(killed_tid,0,0,0)); mark(b2); } }
  printf("kill2 mode %d: %ld calls, wait %s, exiting\n",mode,n,w?"TIMEOUT":"ok"); fflush(stdout); if(tmo!=INFINITE){ LONG a=cnt[0],b=cnt[1],c2=cnt[2]; Sleep(200); LONG g=gt[0]; Sleep(1); printf("waiters after kill: %ld %ld %ld wakeups in 200 ms, server calls %ld\n",cnt[0]-a,cnt[1]-b,cnt[2]-c2,gt[0]); fflush(stdout); }
- if(getenv("KILL2_SCAN")) scan_threads(); ExitProcess(0); }
+ if(SCAN) scan_threads(); ExitProcess(0); }

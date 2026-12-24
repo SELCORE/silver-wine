@@ -26,13 +26,17 @@ case "$e $a" in
     if [ -n "${KILL2_8A:-}" ]; then
       [ "${FAKE_8A_HANG:-}" = 1 ] && exec sleep 60
       [ "${FAKE_SLOW:-}" = 1 ] && sleep 1
-      if [ $((RANDOM % 3)) = 0 ]; then echo "8a: orphaned heap lock yes; exit with 42"; else echo "8a: orphaned heap lock no; exit with 42"; fi; exit 42; fi
+      if [ $(($(wc -l <"$FAKE_STARTS") % 3)) = 0 ]; then echo "8a: orphaned heap lock yes; exit with 42"; else echo "8a: orphaned heap lock no; exit with 42"; fi; exit 42; fi
     if [ -n "${KILL2_MARK:-}" ]; then
-      [ "${FAKE_OTHER:-}" = 1 ] && [ $((RANDOM % 2)) = 0 ] && exec sleep 60
-      [ "${FAKE_8B_CRASH:-}" = 1 ] && [ $((RANDOM % 2)) = 0 ] && exit 5
-      if [ $((RANDOM % 3)) = 0 ]; then echo "W process heap: a lock at +0xd0 is owned by the killed thread 1 (recursion 1, lockcount 1)" >"$KILL2_MARKFILE"; exec sleep 60; fi
+      ri=${KILL2_MARKFILE##*-}   # this lane's run number: faults go in by run, never by chance
+      [ "${FAKE_OTHER:-}" = 1 ] && [ "$ri" = 0 ] && exec sleep 60
+      [ "${FAKE_8B_CRASH:-}" = 1 ] && [ "$ri" = 0 ] && exit 5
+      [ "${FAKE_8B_NEG:-}" = 1 ] && [ "$ri" = 0 ] && { echo "W process heap: no lock owned by the killed thread 1 in the first 4 KiB" >"$KILL2_MARKFILE"; exec sleep 60; }
+      if [ "$ri" = 1 ]; then echo "W process heap: a lock at +0xd0 is owned by the killed thread 1 (recursion 1, lockcount 1)" >"$KILL2_MARKFILE"; exec sleep 60; fi
       echo "kill2 mode 8: 1 calls, wait ok, exiting"; exit 0; fi ;;
-  kill-*" 7") echo "scan: thread 1 cvwait suspend 0, context ok, others ran 5"
+  kill-*" 7") if [ -n "${FAKE_SCAN_NJ:-}" ]; then cf=${FAKE_STARTS%/starts}/cnt-scan; c=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo $c >"$cf"
+      if [ "$FAKE_SCAN_NJ" = all ] || [ $c = 1 ]; then echo "scan: not judged: the killed thread left the process heap's lock; exit with 43"; exit 43; fi; fi
+    echo "scan: thread 1 cvwait suspend 0, context ok, others ran 5"
     [ "${FAKE_STUCK:-}" = 1 ] && echo "scan: thread 2 evwait suspend 0, context STUCK, others ran 0"; echo "kill2 mode 7: exiting"; exit 0 ;;
   "dualx2.exe L") [ "${FAKE_CLEAN:-}" = 1 ] && { echo "mode L stuck 0 of 40"; echo done; exit 0; }; echo "mode L stuck 40 of 40"; exit 1 ;;
   "dualx2.exe "[stlm]) if [ -n "${WINE_SILVER_SHARED_WRITE:-}" ] || [ "${FAKE_CLEAN:-}" = 1 ]; then echo "mode $a stale 0 of 20000"; echo done; exit 0; fi
@@ -69,19 +73,23 @@ scenario() {
   local name=$1 ctl=$2 env=$3 want=$4 pats=$5 out=$F/out-$1 rc p ev
   printf '%b' "$ctl" >"$F/ctl"; read -ra ev <<<"$env"
   env LLVM_MINGW="$F/mingw" GATE_OUT="$out" GATE_REPS=2 ${ev[@]+"${ev[@]}"} /bin/bash "$GATE" "$F/wine" >"$F/res-$name.txt" 2>&1; rc=$?
-  rm -f "$F/ctl" "$F"/nocc-*
+  rm -f "$F/ctl" "$F"/nocc-* "$F"/cnt-*
   local ok=1; [ "$rc" = "$want" ] || { echo "selftest $name: gate exit $rc, wanted $want"; ok=0; }
   IFS=';' read -ra p <<<"$pats"
   for pat in ${p[@]+"${p[@]}"}; do grep -qE "$pat" "$F/res-$name.txt" || { echo "selftest $name: no line matching: $pat"; ok=0; }; done
   if [ $ok = 1 ]; then echo "selftest $name: ok"; else bad=1; echo "  (output in $F/res-$name.txt)"; fi
 }
-scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^hostgrain-c +gate PASS;^hostgrain-h +gate PASS;^hostgrain-t +info PASS;^kill-8b-x64-m8 +info INFO 8 runs;gating failures: 0, informational failures: 0'
+scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^hostgrain-c +gate PASS;^hostgrain-h +gate PASS;^hostgrain-v +gate PASS;^hostgrain-t +info PASS;^kill-scan-x64 +gate PASS 2 of 2 judged, 0 not judged;^kill-8b-x64-m8 +info INFO 8 runs, 4 waited;gating failures: 0, informational failures: 0'
 scenario stale-passes-clean 'FAKE_CLEAN=1\n' 'GATE_ONLY=dualx2' 1 '^dualx2-s-off +gate FAIL;^dualx2-m-off +gate FAIL;^dualx2-rwx-l +gate FAIL;^dualx2-s-on +gate PASS;gating failures: 5'
 scenario hostgrain-hole 'FAKE_HOLE=1\n' 'GATE_ONLY=hostgrain GATE_INFO=1' 1 '^hostgrain-c +gate PASS;^hostgrain-g +gate PASS;^hostgrain-h +gate FAIL;^hostgrain-m +gate FAIL;^hostgrain-t +info FAIL;gating failures: 2, informational failures: 1'
 scenario hostgrain-ctl-stale 'FAKE_HOLE_CTL=1\n' 'GATE_ONLY=hostgrain' 1 '^hostgrain-c +gate FAIL;^hostgrain-g +gate PASS'
 scenario stuck-suspend 'FAKE_STUCK=1\n' 'GATE_ONLY=scan-x64' 1 '^kill-scan-x64 +gate FAIL 0 of 2'
 scenario control-no-crash 'FAKE_NOCRASH=1\n' 'GATE_ONLY=mmguard' 1 '^mmguard +gate PASS;^mmguard-control +gate FAIL'
 scenario 8b-other 'FAKE_OTHER=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL .* hung WITHOUT an orphaned heap lock;informational failures: 1'
+scenario 8b-no-lock 'FAKE_8B_NEG=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL 4 runs, 2 hung WITHOUT an orphaned heap lock.*, 2 on the orphaned lock;informational failures: 1'
+scenario scan-not-judged 'FAKE_SCAN_NJ=1\n' 'GATE_ONLY=scan-x64' 3 '^kill-scan-x64 +gate PASS 1 of 1 judged, 1 not judged'
+scenario scan-none-judged 'FAKE_SCAN_NJ=all\n' 'GATE_ONLY=scan-x64' 1 '^kill-scan-x64 +gate FAIL no judged run: 2 not judged'
+scenario out-no-parent '' "GATE_OUT=$F/no-such-folder/out" 2 "GATE_OUT's parent folder is missing"
 scenario 8b-crash 'FAKE_8B_CRASH=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL .* exited with an error;informational failures: 1'
 scenario heaplock-missed 'FAKE_HL_NO=1\n' 'GATE_ONLY=heap' 1 '^heaplock-x64 +gate FAIL 0 of 2;^heaplock-a64 +gate FAIL;^heapnolock-x64 +gate PASS;partial run \(GATE_ONLY=heap\): 6 of [0-9]+ gating cases ran'
 scenario partial 'FAKE_X=1\n' 'GATE_ONLY=^swrule' 3 '^swrule-on +gate PASS;partial run \(GATE_ONLY=.swrule\): 2 of [0-9]+ gating cases ran; not a gate pass'

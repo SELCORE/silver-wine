@@ -29,7 +29,9 @@ W=${1:?usage: arm64-gate.sh <wine dir>}; W=$(cd "$W" && pwd) || exit 2
 [ -x "$W/bin/wine" ] || { echo "gate: no bin/wine in $W" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ -n "${GATE_OUT:-}" ]; then   # checked before anything is made there
-  OUT=$(cd "$(dirname "$GATE_OUT")" 2>/dev/null && pwd)/$(basename "$GATE_OUT") || { echo "gate: GATE_OUT's parent folder is missing" >&2; exit 2; }
+  # the parent in its own assignment: in "a=$(x)/$(y) || ..." the status is basename's, and a missing parent made /name
+  OUTP=$(cd "$(dirname "$GATE_OUT")" 2>/dev/null && pwd) || { echo "gate: GATE_OUT's parent folder is missing" >&2; exit 2; }
+  OUT=$OUTP/$(basename "$GATE_OUT")
   REPO=$(cd "$HERE/../.." && pwd)
   case "$OUT/" in "$REPO/"*) echo "gate: GATE_OUT is inside the checkout" >&2; exit 2;; esac
   [ "$OUT" != "$(cd ~ && pwd)" ] || { echo "gate: GATE_OUT is the home folder" >&2; exit 2; }
@@ -51,6 +53,8 @@ fails=0; infofails=0; summary=(); ran=0; total=0; lanepids=()
 #          stale        the run must report stale code (exit 1): the known limit with the shared-write answer off
 #          crash        a control that must not exit cleanly
 #          8b           see the case
+#          scan         re:exiting, but a run that says "scan: not judged" and exits with 43 (the killed thread left the
+#                       process heap's lock, so the scan's own output could not run) is not judged; at least one run must be
 # Each block says where its expectation comes from: "a6-beta13" = measured on that package (2026-12-24); "by design" =
 # what the test is for, not yet run on a6-beta13. A real run that disagrees is a finding to report, not a new expectation.
 # The expected-stale cases fail on a clean pass too: that would mean the default changed or the test stopped testing.
@@ -77,8 +81,10 @@ kill-8a-i686-m6 |gate|L|R|20|KILL2_8A=1|kill-i686.exe 6|rc:42
 kill-8a-a64-m1  |gate|L|R|20|KILL2_8A=1|kill-a64.exe 1|rc:42
 kill-8a-a64-m6  |gate|L|R|20|KILL2_8A=1|kill-a64.exe 6|rc:42
 # after a kill in a unix call every other thread must still take a suspend (own/wine 0015). a6-beta13: 0 of 16 stuck.
-kill-scan-x64   |gate|1|R|40|KILL2_SCAN=1|kill-x64.exe 7|re:exiting
-kill-scan-a64   |gate|1|R|40|KILL2_SCAN=1|kill-a64.exe 7|re:exiting
+# The kill can leave the process heap's lock owned, as Windows does; the scan then could not print. Such a run says so with
+# a raw write right after the kill and exits with 43 before any heap use: not judged, and counted in the table.
+kill-scan-x64   |gate|1|R|40|KILL2_SCAN=1|kill-x64.exe 7|scan
+kill-scan-a64   |gate|1|R|40|KILL2_SCAN=1|kill-a64.exe 7|scan
 # code changed through a second view (own/wine 0011 v2). With WINE_SILVER_SHARED_WRITE unset (the default) s, t, l, m run
 # stale code: the known limit, expected. With the variable on they must pass. x and y pass either way (y prints its
 # known-limit line and passes): a6-beta13. rwx-* are modes S, M, X and L, the same on one RWX page, the plain write-trap
@@ -105,11 +111,13 @@ dualx2-rwx-l    |gate|1|1|200||dualx2.exe L|stale
 # +virtual trace says "host page size: 4k"), so the union of page protections never spans two Windows pages. All four
 # must stay clean: a loader or Wine change that brings a coarser host page would make c itself stale (only the code page
 # is trapped, so its neighbours would open it). t is informational: it times each write (a trap fault costs about 20 us,
-# a plain write under 1 us) and says whether the code page's write still took its fault.
+# a plain write under 1 us) and says whether the code page's write still took its fault; v checks t's verdict rule on
+# fixed timings, a lost trap included (by design).
 hostgrain-c     |gate|1|1|60||hostgrain.exe c|re:^done$
 hostgrain-h     |gate|1|1|60||hostgrain.exe h|re:^done$
 hostgrain-g     |gate|1|1|60||hostgrain.exe g|re:^done$
 hostgrain-m     |gate|1|1|60||hostgrain.exe m|re:^done$
+hostgrain-v     |gate|1|1|60||hostgrain.exe v|re:^done$
 hostgrain-t     |info|1|1|60||hostgrain.exe t|re:took a trap fault
 swrule-on       |gate|1|1|60|WINE_SILVER_SHARED_WRITE=1|swrule.exe|re:^wrong 0 of
 swrule-off      |gate|1|1|60||swrule.exe|re:^answer off
@@ -205,6 +213,7 @@ judge() { # <pass rule> <output>: exit 0 when this run passed
     re:*) [ "$last" = "rc 0" ] && printf '%s\n' "$o" | grep -qE "${rule#re:}" && ! printf '%s\n' "$o" | grep -qE 'FAIL|STUCK' ;;
     stale) [ "$last" = "rc 1" ] && printf '%s\n' "$o" | grep -qE '(stale|stuck) [1-9]' ;;  # a clean "done" fails here
     crash) [ "$last" != "rc 0" ] ;;
+    scan) judge re:exiting "$o" ;;
     *) return 1 ;;
   esac
 }
@@ -234,8 +243,10 @@ while IFS='|' read -r id kind lanes runs lim ev cmd rule; do
         [ "$last" = STOPPED ] && break
         if [ "$rule" = 8b ]; then
           if [ "$last" = "rc 0" ]; then v=pass
-          elif [ "$last" = HANG ] && grep -q 'owned by the killed thread' "$mk" 2>/dev/null; then v=windows
+          # the positive line only: the negative one reads "no lock owned by the killed thread"
+          elif [ "$last" = HANG ] && grep -qE '^W process heap: a lock at \+0x[0-9a-f]+ is owned by the killed thread' "$mk" 2>/dev/null; then v=windows
           else v=other; { printf '%s\n' "$o"; echo "-- marker file"; cat "$mk" 2>/dev/null; } >"$OUT/log/$id-other-$j-$i.txt"; fi
+        elif [ "$rule" = scan ] && [ "$last" = "rc 43" ] && printf '%s\n' "$o" | grep -q '^scan: not judged'; then v=nojudge
         elif judge "$rule" "$o"; then v=pass
         else v=fail; printf '%s\n' "$o" >"$OUT/log/$id-fail-$j-$i.txt"; fi
         printf '%s\n' "$o" | grep -q 'orphaned heap lock yes' && v="$v orphan"
@@ -255,6 +266,11 @@ while IFS='|' read -r id kind lanes runs lim ev cmd rule; do
     elif [ "$oth" = 0 ]; then result "$id" "$kind" INFO "$n runs, $win waited on the heap lock the killed thread left (Windows does the same)"
     else result "$id" "$kind" FAIL "$n runs, $oth hung WITHOUT an orphaned heap lock or exited with an error (log/$id-other-*.txt), $win on the orphaned lock"; fi
   elif [ "$n" = 0 ]; then result "$id" "$kind" FAIL "no run finished"
+  elif [ "$rule" = scan ]; then
+    nj=$(cat "$OUT/log/$id".*.v | grep -c '^nojudge'); jd=$((n - nj)); x="$nj not judged (runs whose kill left the heap lock owned)"
+    if [ "$jd" = 0 ]; then result "$id" "$kind" FAIL "no judged run: $x"
+    elif [ "$ok" = "$jd" ]; then result "$id" "$kind" PASS "$ok of $jd judged, $x"
+    else result "$id" "$kind" FAIL "$ok of $jd judged runs passed (log/$id-fail-*.txt), $x"; fi
   elif [ "$ok" = "$n" ]; then
     x=""; [ "$rule" = rc:42 ] && { x=", $orph with an orphaned heap lock"; [ "$orph" = 0 ] && x="$x (the case was not met in this run)"; }
     result "$id" "$kind" PASS "$n of $n$x"
