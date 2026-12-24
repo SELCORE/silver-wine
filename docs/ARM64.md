@@ -287,6 +287,8 @@ second full run, after those fixes: a6-beta13 again, fresh clone of commit 97ff1
 
 a cleanup pass after that changed no verdict: the rules that hid behind a value got names (`8a` was `rc:42` with an extra count, `caught` was `re:FAIL` meaning the opposite of `re:`), the per-run verdict moved into one function, a run cut short by `GATE_PRECHECK` is no longer logged as a failed run, and the selftest got faster. the selftest also checks now that every program line the gate matches by text (the heap lock lines, `scan: not judged`, `STUCK`, `exiting`, `took a trap fault`, `done`) is still in the program's source: its fake wine prints hand copies of those lines, three of which had drifted, and a reworded printf would otherwise leave the selftest green while the real gate goes quiet.
 
+third full run, after the cleanup: a6-beta13, fresh clone of commit 3e5d823: 45 of 45 gating cases, no informational failure, 586 s, and the selftest passed on macOS's bash 3.2 in 158 s (MEASURED). kill-8a x86_64 mode 8 met its case once (1 of 40 runs exited with the lock left, in this run and in the run of the changed rows just before it), the other five 8a rows didn't; kill-8b waited on the lock 3 of 40 times; kill-scan was again 10 of 10 judged on both rows, so the `not judged` path is still only seen against the fake wine.
+
 ## trying a package
 
 never point it at the prefix you actually play in. make a copy of the launcher's data folder (`cp -cR` = apfs clone, cheap) and `SILVER_HOME=<copy> silverctl.sh install-runtime --from <tar.xz>`, engine `dxmt`.
