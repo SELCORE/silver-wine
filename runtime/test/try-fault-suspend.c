@@ -15,14 +15,16 @@
 #include <stdio.h>
 #define GROW_MAX_MB 512
 static volatile LONG quit, ns, nm, nb, nbok; static HANDLE hs;
-static volatile LONG nbad; static char badmsg[200];
+static volatile LONG nbad, bfail; static char badmsg[200];
 typedef struct { NTSTATUS s; PVOID teb; CLIENT_ID cid; ULONG_PTR aff; LONG pri, bpri; } TBI;
 static const BITMAPINFO bi24={{sizeof(BITMAPINFOHEADER),16,16,1,24,BI_RGB,0,0,0,0,0},{{0,0,0,0}}};
 static DWORD WINAPI srv(void *x){ (void)x; DWORD me=GetCurrentThreadId(); while(!quit){ TBI b; ULONG len=0; NTSTATUS st=NtQueryInformationThread(GetCurrentThread(),0,&b,sizeof b,&len);
   if(st||len!=sizeof b||(DWORD)(ULONG_PTR)b.cid.UniqueThread!=me||(DWORD)(ULONG_PTR)b.cid.UniqueProcess!=GetCurrentProcessId()){ if(!nbad++) sprintf(badmsg,"status %lx len %lu tid %lu",(unsigned long)st,len,(unsigned long)(ULONG_PTR)b.cid.UniqueThread); }
   InterlockedIncrement(&ns); } return 0; }
 static DWORD WINAPI sus(void *x){ (void)x; while(!quit){ CONTEXT c; c.ContextFlags=CONTEXT_CONTROL; SuspendThread(hs); GetThreadContext(hs,&c); ResumeThread(hs); InterlockedIncrement(&nm); } return 0; }
-static DWORD WINAPI bad(void *x){ (void)x; HDC dc=CreateCompatibleDC(0); HBITMAP bm=CreateBitmap(16,16,1,32,0);
+static DWORD WINAPI bad(void *x){ (void)x; static BYTE src[16*16*3]; HDC dc=CreateCompatibleDC(0); HBITMAP bm=CreateBitmap(16,16,1,32,0);
+  // this thread's own bitmap must take a 24-bit source too, or the calls below return 0 without any fault
+  if(!dc||!bm||SetDIBits(dc,bm,0,16,src,&bi24,DIB_RGB_COLORS)!=16){ bfail=1; return 0; }
   while(!quit){ if(SetDIBits(dc,bm,0,16,(void*)16,&bi24,DIB_RGB_COLORS)) InterlockedIncrement(&nbok); InterlockedIncrement(&nb); } return 0; }
 // working set now and its peak, in MB; 0 when Wine gives no numbers
 static void mem(SIZE_T *now, SIZE_T *peak){ PROCESS_MEMORY_COUNTERS m; memset(&m,0,sizeof m); m.cb=sizeof m; GetProcessMemoryInfo(GetCurrentProcess(),&m,sizeof m); *now=m.WorkingSetSize>>20; *peak=m.PeakWorkingSetSize>>20; }
@@ -40,6 +42,7 @@ int main(int c,char**v){ setvbuf(stdout,0,_IONBF,0); double sec=c>1?atof(v[1]):1
     mem(&m1,&p1); if(m0&&p1>m0+2*GROW_MAX_MB){ printf("FAIL memory: working set %lu MB at the start, peak %lu MB after %ld faulting calls; stopped early\n",(unsigned long)m0,(unsigned long)p1,nb); TerminateProcess(GetCurrentProcess(),5); } }
   quit=1; Sleep(300); if(nbad){ printf("FAIL: %ld wrong server replies, first: %s\n",nbad,badmsg); TerminateProcess(GetCurrentProcess(),4); }
   if(nbok){ printf("FAIL: %ld of %ld calls with an unreadable source returned success\n",nbok,nb); TerminateProcess(GetCurrentProcess(),6); }
+  if(mode==1&&(bfail||!nb)){ printf("FAIL: the faulting thread made %ld calls%s\n",nb,bfail?": its own bitmap did not take a 24-bit source":""); TerminateProcess(GetCurrentProcess(),7); }
   mem(&m1,&p1); if(p1<m1) p1=m1;
   if(!m0) puts("memory: not measured, the working set reads 0");
   else if(p1>m0+GROW_MAX_MB){ printf("FAIL memory: working set %lu MB at the start, peak %lu MB (limit: %d MB more)\n",(unsigned long)m0,(unsigned long)p1,GROW_MAX_MB); TerminateProcess(GetCurrentProcess(),5); }

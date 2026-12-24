@@ -1,29 +1,47 @@
-ntdll: the macOS main thread, which has no TEB, is never put off by the kill deferral
+ntdll: the kill deferral no longer reads the wait-queue mark of a thread without a TEB
 own/wine 0010 moved the deferral check of quit_handler to the top, before the unix call and syscall checks. the macOS
 main thread runs the Cocoa run loop with thread data but no TEB, and silver_futex_kill_deferred() read the mark byte
 at teb->ReservedForCodeCoverage of a NULL teb. so a SIGQUIT to that thread, as the server sends at the end of a
 process, killed the whole unix process with SIGBUS instead of letting the main thread run on. mach9 smoke/unixcall.c
 main-quit: a6-beta9 and stock mach9 v0.8.0 exit 42, a6-beta10 to a6-beta13 die with SIGBUS (rc 138) every run.
-a thread without a TEB now takes the normal path, as before 0010.
+three cases now:
+- the macOS main thread is never put off. it is never ended by a kill: it keeps running when the server drops it
+  (server_ended_thread) and parks itself on a SIGQUIT, as in mach9 without our patches.
+- any other thread without a TEB is still put off while it is inside an ntdll mutex or malloc/free, as 0010 does for
+  every thread: that count sits in the thread data and needs no TEB.
+- only the wait-queue mark, which lives in the TEB, is skipped for a thread without one: it runs no windows code and
+  so is in no wait-queue lock.
 the check sits in silver_futex_kill_deferred() itself, so it covers its other caller too: server_ended_thread()
 passes NtCurrentTeb(), and one crash report of 2026-12-23 (a test run, not the launcher) shows SIGBUS in
 silver_futex_kill_deferred < read_reply_data < server_call_unlocked on a thread that was not the main thread.
+tested: main-quit, the first case. no test meets the second case (a thread without a TEB killed inside malloc): that
+part is by reading. the first form of this patch returned for every NULL teb before the mutex and malloc count, which
+would have ended such a thread with the lock taken; found in review, before any build with it was given out.
 ---
 diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
 --- a/dlls/ntdll/unix/thread.c
 +++ b/dlls/ntdll/unix/thread.c
-@@ -1745,9 +1745,13 @@
+@@ -1745,16 +1745,22 @@
   * wait fails, so it would never get back to its unlock. */
  BOOL silver_futex_kill_deferred( TEB *teb )
  {
 -    volatile UCHAR *mark = (volatile UCHAR *)&teb->ReservedForCodeCoverage;
 +    volatile UCHAR *mark;
      struct thread_data *data = get_thread_data();
- 
-+    /* the macOS main thread runs the Cocoa run loop without a TEB (is_macos_main_thread) and is never
-+     * ended by a kill, so there is nothing to defer: it takes the normal path */
-+    if (!teb) return FALSE;
-+    mark = (volatile UCHAR *)&teb->ReservedForCodeCoverage;
+
++    /* the macOS main thread runs the Cocoa run loop without a TEB and is never ended by a kill: it keeps
++     * running when the server drops it and parks itself on a SIGQUIT. nothing to defer */
++    if (is_macos_main_thread()) return FALSE;
      /* in an ntdll mutex or in malloc/free: ends when it leaves the last one (silver_held_leave) */
      if (data && data->silver_held > 0 && !data->silver_doomed)
      {
+         data->silver_doomed = 1;
+         return TRUE;
+     }
++    /* any other thread without a TEB runs no windows code, so it is in no wait-queue lock */
++    if (!teb) return FALSE;
++    mark = (volatile UCHAR *)&teb->ReservedForCodeCoverage;
+     if (!mark[0]) return FALSE;
+     mark[1] = 1;
+     return TRUE;
+ }
