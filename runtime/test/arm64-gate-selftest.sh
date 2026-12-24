@@ -19,8 +19,9 @@ FAKE_STARTS=$F/starts
 EOF
 cat >>"$F/wine/bin/wine" <<'EOF'
 echo "$(date +%s) $*" >>"${FAKE_STARTS:-/dev/null}"
-if [ "$1" = wineboot ]; then [ "${FAKE_NOBOOT:-}" = 1 ] && exit 1; mkdir -p "$WINEPREFIX/drive_c/windows/system32"; echo x >"$WINEPREFIX/drive_c/windows/system32/kernel32.dll"; exit 0; fi
-[ "${FAKE_PRESSURE:-}" = rise ] && : >"${FAKE_STARTS%/starts}/cnt-rise"   # a test program is running now
+M=${FAKE_STARTS%/starts}   # cnt-boot and cnt-run: how far this gate run has come (the fake pressure reading looks)
+if [ "$1" = wineboot ]; then : >"$M/cnt-boot"; [ "${FAKE_NOBOOT:-}" = 1 ] && exit 1; mkdir -p "$WINEPREFIX/drive_c/windows/system32"; echo x >"$WINEPREFIX/drive_c/windows/system32/kernel32.dll"; exit 0; fi
+: >"$M/cnt-run"   # a test program is running now
 e=$1; shift; a="$*"
 case "$e $a" in
   kill-*" 9"|kill-*" 10") m=${a##* }; if [ "$m" = 9 ] && [ "${FAKE_HL_NO:-}" != 1 ]; then echo "mode 9: orphaned heap lock yes (+0xd0); exit with 42"
@@ -37,7 +38,7 @@ case "$e $a" in
       [ "${FAKE_8B_NEG:-}" = 1 ] && [ "$ri" = 0 ] && { echo "W process heap: no lock owned by the killed thread 1 in the first 4 KiB" >"$KILL2_MARKFILE"; exec sleep 60; }
       if [ "$ri" = 1 ]; then echo "W process heap: a lock at +0xd0 is owned by the killed thread 1 (recursion 1, lockcount 1)" >"$KILL2_MARKFILE"; exec sleep 60; fi
       echo "kill2 mode 8: 1 calls, wait ok, exiting"; exit 0; fi ;;
-  kill-*" 7") if [ -n "${FAKE_SCAN_NJ:-}" ]; then cf=${FAKE_STARTS%/starts}/cnt-scan; c=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo $c >"$cf"
+  kill-*" 7") if [ -n "${FAKE_SCAN_NJ:-}" ]; then cf=$M/cnt-scan; c=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo $c >"$cf"
       if [ "$FAKE_SCAN_NJ" = all ] || [ $c = 1 ]; then echo "scan: not judged: the killed thread left the process heap's lock; exit with 43"; exit 43; fi; fi
     echo "kill2 mode 6: 1 calls, wait ok, exiting"; echo "scan: thread 1 cvwait suspend 0, context ok, others ran 5"
     [ "${FAKE_STUCK:-}" = 1 ] && echo "scan: thread 2 evwait suspend 0, context STUCK, others ran 0"; exit 0 ;;
@@ -76,10 +77,12 @@ printf '#!/bin/bash\nexit 0\n' >"$F/wine/bin/wineserver"
 fakecc() { printf '#!/bin/bash\n[ -f "%s/nocc-%s" ] && exit 1\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { touch "$2"; shift; }; shift; done\n' "$F" "$1" >"$2"; }
 for c in x86_64 i686 aarch64; do fakecc "$c" "$F/mingw/bin/$c-w64-mingw32-clang"; done
 fakecc host "$F/hostcc"
-# the fake pressure reading: FAKE_PRESSURE in $F/ctl is the level; "rise" is 1 until a test program has started and 4
-# from then on, however many readings the gate takes before it (so only the reading during a run can stop it)
+# the fake pressure reading: FAKE_PRESSURE in $F/ctl is the level. Two words stand for a level that rises at a point of
+# the gate run, however many readings the gate takes before it: "boot" is 1 until the prefix was made and 4 from then
+# on (so only the reading before a run can stop it), "run" is 1 until a test program has started (only the reading
+# during a run can)
 # shellcheck disable=SC2016 # the $ belong to the generated script
-printf '#!/bin/bash\n[ -f "%s/ctl" ] && . "%s/ctl"\nif [ "${FAKE_PRESSURE:-1}" != rise ]; then echo "${FAKE_PRESSURE:-1}"; elif [ -f "%s/cnt-rise" ]; then echo 4; else echo 1; fi\n' "$F" "$F" "$F" >"$F/press"
+printf '#!/bin/bash\n[ -f "%s/ctl" ] && . "%s/ctl"\nl=${FAKE_PRESSURE:-1}; case $l in *[!0-9]*) if [ -f "%s/cnt-$l" ]; then l=4; else l=1; fi;; esac; echo "$l"\n' "$F" "$F" "$F" >"$F/press"
 chmod +x "$F/wine/bin/"* "$F/mingw/bin/"* "$F/hostcc" "$F/press"
 
 # scenario <name> <ctl lines> <gate env words> <expected exit> <expected table lines, as grep -E patterns, ; separated>
@@ -117,11 +120,13 @@ scenario main-quit-no-library '' 'GATE_ONLY=main-quit' 1 '^main-quit +gate FAIL 
 # the fault test watches its own memory: a run that grew fails, and a memory check that cannot fire fails its control
 scenario tryfault-grew 'FAKE_TF_LEAK=1\n' 'GATE_ONLY=tryfault' 1 '^tryfault-x64 +gate FAIL;^tryfault-a64 +gate FAIL;^tryfault-memctl +gate PASS'
 scenario memctl-blind 'FAKE_MEM_BLIND=1\n' 'GATE_ONLY=tryfault' 1 '^tryfault-x64 +gate PASS;^tryfault-memctl +gate FAIL'
-# memory pressure of the machine: at the limit nothing starts, a rise during a run stops it at once, and both are a stop
-# (exit 9), never a verdict
-scenario pressure-high 'FAKE_PRESSURE=4\n' 'GATE_ONLY=^swrule' 9 'stopped during swrule-on: memory pressure level 4, the limit is 4 '
-grep -qE '^swrule-o[nf]+ +gate' "$F/res-pressure-high.txt" 2>/dev/null && { echo "selftest pressure-high: a case was judged under critical memory pressure"; bad=1; }
-scenario pressure-rises 'FAKE_PRESSURE=rise\nFAKE_8A_HANG=1\n' 'GATE_ONLY=8a-a64-m1 GATE_LANES=1 GATE_REPS=1' 9 'stopped during kill-8a-a64-m1: memory pressure level 4'
+# memory pressure of the machine: at the limit no Wine process starts (not the one that makes the prefix, not a test),
+# a rise during a run stops it at once, and each of them is a stop (exit 9), never a verdict
+scenario pressure-high 'FAKE_PRESSURE=4\n' 'GATE_ONLY=^swrule' 9 'stopped before the first prefix: memory pressure level 4, the limit is 4 '
+[ ! -e "$F/out-pressure-high/pfx0" ] || { echo "selftest pressure-high: a prefix was made under critical memory pressure"; bad=1; }
+scenario pressure-after-boot 'FAKE_PRESSURE=boot\n' 'GATE_ONLY=^swrule' 9 'stopped during swrule-on: memory pressure level 4, the limit is 4 '
+grep -qE '^swrule-o[nf]+ +gate' "$F/res-pressure-after-boot.txt" 2>/dev/null && { echo "selftest pressure-after-boot: a case was judged under critical memory pressure"; bad=1; }
+scenario pressure-rises 'FAKE_PRESSURE=run\nFAKE_8A_HANG=1\n' 'GATE_ONLY=8a-a64-m1 GATE_LANES=1 GATE_REPS=1' 9 'stopped during kill-8a-a64-m1: memory pressure level 4'
 nofaillog pressure-rises
 scenario pressure-warning 'FAKE_PRESSURE=2\n' 'GATE_ONLY=^swrule' 3 '^swrule-on +gate PASS'
 scenario pressure-limit-2 'FAKE_PRESSURE=2\n' 'GATE_ONLY=^swrule GATE_PRESSURE=2' 9 'memory pressure level 2, the limit is 2 '

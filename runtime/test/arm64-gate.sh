@@ -8,8 +8,9 @@
 #   GATE_REPS       runs per lane for the cases marked R (default 10)
 #   GATE_PRECHECK   command run before every Wine start; non-zero stops the gate with exit 9 (a "may I use the Mac" check)
 #   GATE_PRESSURE   memory pressure level of the Mac at which the gate stops with exit 9 (1 normal, 2 warning, 4 critical;
-#                   default 4, 0 = never). Read once a second during every run: a test that eats memory must not take
-#                   the machine down with it. Without a reading the gate refuses to start (exit 2), unless the limit
+#                   default 4, 0 = never). Read before the first prefix is made, before every run and once a second
+#                   during it: a test that eats memory must not take the machine down with it, and at the limit no
+#                   Wine process is started at all. Without a reading the gate refuses to start (exit 2), unless the limit
 #                   is 0. GATE_PRESSURE_CMD replaces the command that prints the level (selftest)
 #   GATE_HOSTCC     the host compiler for unixcall.exe's unix library (default: xcrun clang)
 #   GATE_ONLY       regular expression: run only the cases whose id matches. A partial run never counts as a gate pass:
@@ -265,6 +266,7 @@ verdict() {
 
 # ---- prefixes: one wineboot, the lanes are copies. Without a prefix nothing below can mean anything: stop here ----
 P0=$OUT/pfx0; precheck
+pressure && { note "gate: stopped before the first prefix: memory $(cat "$OUT/STOP"), the limit is $PRESSURE (GATE_PRESSURE)"; exit 9; }
 ( cd "$OUT/x" && env -i PATH=/usr/bin:/bin HOME="$OUT/home" WINEPREFIX="$P0" WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' \
     "$W/bin/wine" wineboot -i </dev/null >"$OUT/log/wineboot.txt" 2>&1 ); server "$P0" -w
 if [ ! -s "$P0/drive_c/windows/system32/kernel32.dll" ]; then
