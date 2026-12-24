@@ -839,12 +839,15 @@ cmd_install() {
   [ -d "$INST/usr/local/lib/wine/aarch64-unix" ] || die "no lib/wine/aarch64-unix in $INST/usr/local"
 }
 
-# What else is built from a path the patches change, as "<path> <id> <module>...": for a file outside dlls/ and
+# What else is built from a path the patches change, as "<path> <id> [<module>...]": for a file outside dlls/ and
 # server/ (a shared header) the modules that use the changed lines, for the folder of a module whose sources other
 # modules are built from too (PARENTSRC) the ones of them the package replaces as well. A module's own folder
 # names only that module, so a path that should be here and is not would leave its change out of the package
-# without a word. <id> is git's id of the file or folder as it was read when the line was written: after a later
-# change to it the line counts as missing, until somebody has read the change and put in the id the stop names.
+# without a word. <id> is git's id of the file or folder as it was read when the line was written (the word
+# deleted for one the patches remove): after a later change to it the line counts as missing, until somebody has
+# read the change and put in the id the stop names. No module after the id: the change was read and only modules
+# that are changed themselves are built from it. One line for a path, and every line is for a path that is changed
+# (a module's folder may have one too): a line nothing reads stops the run.
 # dlls/msvcrt: ucrtbase is the C runtime x86 programs use (vcruntime140 forwards to it). The change is a faster
 # strlen and its like, no fix, so the older msvcr* made from the same sources stay Mach9's.
 ARM64_ALSO_BUILT="dlls/msvcrt bc1e29aca46baa10dc4ceac1292317de5788a465 ucrtbase
@@ -855,31 +858,51 @@ include/winternl.h 399484089594a58c68c40fea9fc807972d3cdaba ntdll"
 # The Wine modules to package, one a line, from the paths that differ from the pinned commit in the tree as it is
 # (new files too): dlls/<module>/... -> <module>, server/... -> wineserver, and what ARM64_ALSO_BUILT names for the
 # path. It prints them all or dies: at a path that needs a line there and has none for what it holds now, at a
-# changed server protocol (every module would have to be replaced), at a tree with no change. So it is called on a
-# line of its own or as x="$(changed_modules)", where the die ends the run, never as "for m in $(changed_modules)".
+# line that is there twice or that nothing reads, at a changed server protocol (every module would have to be
+# replaced), at a tree with no change. So it is called on a line of its own or as x="$(changed_modules)", where
+# the die ends the run, never as "for m in $(changed_modules)".
 changed_modules() {
-  local tree paths parents f m l line id out=""
+  local tree paths parents f m need keys="" used="" n lp lid lmods has mods id out=""
   tree="$(wine_tree_id "$SRC")" || die "no id of the Wine tree in $SRC"
   paths="$(git -C "$SRC" diff-tree -r --name-only "$WINE_REV" "$tree")" || die "no list of the changed files in $SRC"
   [ -n "$paths" ] || die "the Wine tree in $SRC has no change"
   # the folders other modules take sources from
   parents="$(sed -n 's|^PARENTSRC[[:space:]]*=[[:space:]]*\.\./\([^[:space:]]*\)[[:space:]]*$|\1|p' "$SRC"/dlls/*/Makefile.in | sort -u)"
+  # what a line of the table can be for, as "<1 when it must have one> <path>": a module's folder (it must when
+  # others take sources from it) and a file that is in no module's folder and not the server's
   while IFS= read -r f; do
+    need=1
     case "$f" in
       include/wine/server_protocol.h|server/protocol.def)
         die "the patches change the server protocol: every module would have to be replaced" ;;
-      dlls/*/*) m="${f#dlls/}"; m="${m%%/*}"; out="$out$m"$'\n'
-        case $'\n'"$parents"$'\n' in *$'\n'"$m"$'\n'*) f="dlls/$m" ;; *) continue ;; esac ;;
+      dlls/*/*) m="${f#dlls/}"; m="${m%%/*}"; out="$out$m"$'\n'; f="dlls/$m"
+        case $'\n'"$parents"$'\n' in *$'\n'"$m"$'\n'*) ;; *) need=0 ;; esac ;;
       server/*) out="${out}wineserver"$'\n'; continue ;;
     esac
-    id="$(git -C "$SRC" rev-parse "$tree:$f")" || die "no id of $f"
-    line=""
-    while IFS= read -r l; do case "$l" in "$f "*) line="${l#* }" ;; esac; done <<< "$ARM64_ALSO_BUILT"
-    [ "${line%% *}" = "$id" ] ||
-      die "$f is changed and ARM64_ALSO_BUILT does not say which modules built from it are packaged (its id now: $id)"
-    # shellcheck disable=SC2086  # one line for each module after the id
-    out="$out$(printf '%s\n' ${line#* })"$'\n'
+    keys="$keys$need $f"$'\n'
   done <<< "$paths"
+  keys="$(printf '%s' "$keys" | sort -u)"
+  while read -r need f; do
+    [ -n "$f" ] || continue   # no such path at all: only the server is changed
+    n=0; has=""; mods=""
+    while read -r lp lid lmods; do
+      case "$lp" in "$f") n=$((n+1)); has="$lid"; mods="$lmods" ;; esac
+    done <<< "$ARM64_ALSO_BUILT"
+    [ "$n" -le 1 ] || die "ARM64_ALSO_BUILT has $n lines for $f"
+    [ "$n$need" != 00 ] || continue   # a module's own folder with no line: that module, named above
+    id="$(git -C "$SRC" rev-parse -q --verify "$tree:$f" 2>/dev/null)" || id=deleted
+    [ "$has" = "$id" ] ||
+      die "$f is changed and ARM64_ALSO_BUILT does not say which modules built from it are packaged (its id now: $id)"
+    used="$used$f"$'\n'
+    # shellcheck disable=SC2086  # one line for each module after the id
+    [ -z "$mods" ] || out="$out$(printf '%s\n' $mods)"$'\n'
+  done <<< "$keys"
+  while read -r lp lid lmods; do
+    [ -n "$lp" ] || continue
+    case $'\n'"$used" in *$'\n'"$lp"$'\n'*) ;;
+      *) die "ARM64_ALSO_BUILT has a line for $lp, which nothing reads (no changed module folder, no changed file outside the modules and the server)" ;;
+    esac
+  done <<< "$ARM64_ALSO_BUILT"
   printf '%s' "$out" | sort -u
 }
 

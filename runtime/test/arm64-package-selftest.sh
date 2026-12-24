@@ -193,7 +193,7 @@ touched include/new.h
 want header-new-and-unlisted 1 "$(unlisted include/new.h)"
 touched dlls/top.txt
 want file-in-no-module 1 "$(unlisted dlls/top.txt)"
-touched dlls/c/z.c
+touched dlls/c/z.c; ARM64_ALSO_BUILT=""
 want shared-sources-untouched 0 "=c"
 touched dlls/a/x.c
 want shared-sources-unlisted 1 "$(unlisted dlls/a)"
@@ -204,6 +204,24 @@ want shared-sources-changed-since-their-line 1 "$(unlisted dlls/a)"
 ARM64_ALSO_BUILT="dlls/ab ${ARM64_ALSO_BUILT#* }"   # the same line for another folder that begins the same
 touched dlls/a/x.c
 want shared-sources-like-a-listed-one 1 "$(unlisted dlls/a)"
+# the table itself: a line for a module's own folder, one that names no module, one for a path that is gone, and
+# lines that are there twice or that nothing reads
+ARM64_ALSO_BUILT=""; touched server/s.c
+want modules-of-the-server-alone 0 "=wineserver"
+touched dlls/c/z.c; ARM64_ALSO_BUILT="$(listed dlls/c extra)"
+want line-for-a-module-folder 0 "=c extra"
+touched include/h.h dlls/c/z.c; ARM64_ALSO_BUILT="$(listed include/h.h)"; ARM64_ALSO_BUILT="${ARM64_ALSO_BUILT% }"
+want line-with-no-module 0 "=c"
+ARM64_ALSO_BUILT="$(listed include/h.h c)"$'\n'"$(listed include/h.h wineserver)"
+want line-twice 1 "ARM64_ALSO_BUILT has 2 lines for include/h.h"
+touched dlls/c/z.c server/s.c; ARM64_ALSO_BUILT="$(listed server/s.c extra)"
+want line-nothing-reads 1 "ARM64_ALSO_BUILT has a line for server/s.c, which nothing reads"
+ARM64_ALSO_BUILT="$(listed include/h.h extra)"   # a header no patch changes
+want line-for-an-unchanged-path 1 "ARM64_ALSO_BUILT has a line for include/h.h, which nothing reads"
+touched dlls/c/z.c; rm "$SRC/include/k.h"; ARM64_ALSO_BUILT=""
+want header-gone-and-unlisted 1 "$(unlisted include/k.h)deleted)"
+ARM64_ALSO_BUILT="include/k.h deleted extra"
+want header-gone 0 "=c extra"
 
 # the Wine tree against what the patch step makes now. the step itself runs: a patch of each kind, an edit, a fixup
 onefile() { # <file of the patch> <path in the tree> <new content>: a patch for patch -p1 that sets a file of one line

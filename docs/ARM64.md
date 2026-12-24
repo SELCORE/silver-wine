@@ -577,6 +577,20 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
     patch is byte for byte the one the old lines made (177,872 bytes); a header and msvcrt's folder changed after
     their line and a new header each stop with the id, a new file in advapi32 adds advapi32 to the list, and the
     tree is as before after each. the selftest: 81 scenarios, 87 planted breaks in the script, 87 caught (bash 5.2)
+- the code review of that pass found four things, all in how the table is read, each with a scenario that fails on
+  the form before:
+  - a line for a module's own folder, or for anything under `server/`, was read by nothing and nobody was told
+    (the list function before the pass read the table for every changed path). now a module's folder may have a
+    line, and a line that nothing reads stops the run: one for a path no patch changes, a file inside a module's
+    folder, the server
+  - two lines for one path: the last one counted and the modules of the other were gone. now it stops
+  - a line with an id and no module made the id a module's name. such a line is allowed now and means "read, and
+    only modules that are changed themselves are built from it"
+  - a header that a patch removes had no id to write, so no line could get it past the stop. its id is the word
+    `deleted`
+  - MEASURED in the cloud on the real patched tree: the same 14 modules; a header changed after its line, msvcrt
+    changed after its line, a new header and a header of the commit removed each stop (the last with
+    "its id now: deleted"); the tree as before after each. the selftest: 89 scenarios
 - built again in the one folder all packages come from, and checked (MEASURED on the mac, step 19, from a clone at
   fafaacb): `package` in the copy folder now stops with "no fex build"; build 987 s with no error; the driver
   built here is the same file as the one built in the copy folder (9,546,176 bytes, same Mach-O UUID), so the
