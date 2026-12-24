@@ -20,7 +20,7 @@ cat >"\$o" <<'PROG'
 #!/bin/bash
 [ -f "$F/ctl" ] && . "$F/ctl"
 n=\$(basename "\$0"); echo "\$n \$*" >>"$F/runs"
-echo "args: \$*"; echo "cache: \${MESA_SHADER_CACHE_DISABLE:-unset} home: \${HOME:-unset} icd: \${VK_DRIVER_FILES:-unset}"
+echo "args: \$*"; echo "cache: \${MESA_SHADER_CACHE_DISABLE:-unset} home: \${HOME:-unset} icd: \${VK_DRIVER_FILES:-unset} msl: \${MESA_KK_DEBUG:-unset} \${MESA_LOG_FILE:-unset}"
 case " \${FAKE_WRONG:-} " in *" \$n "*) echo "\$n: depth 0.5, wanted 1.0"; exit 1;; esac
 case " \${FAKE_HANG:-} " in *" \$n "*) exec sleep 60;; esac
 case " \${FAKE_NORUN:-} " in *" \$n "*) echo "\$n: no device"; exit 2;; esac
@@ -45,6 +45,8 @@ runs() { grep -c "$2" "$F/runs-$1"; }
 check clean '' '' '' 0 '^vkclipcache +PASS +2 ok lines;^vktimestamp +PASS;^vkupdate +SKIP;^vkoffset +SKIP;^vknest +SKIP;^vk-host: 19 runs'
 [ "$(runs clean 'vkoffset\|vkupdate\|vknest')" = 0 ] || { echo "selftest clean: a wait-kind program ran without VKHOST_GPUWAIT"; bad=1; }
 grep -q 'cache: true home: unset icd: .*/share/vulkan/icd.d' "$F/out-clean/vkclipcache.log" || { echo "selftest clean: the program's environment is not the cleared one with the disk cache off"; bad=1; }
+grep -q "msl: unset unset\$" "$F/out-clean/vkclipcache.log" || { echo "selftest clean: a program that does not ask for it got the shader text settings"; bad=1; }
+grep -q "msl: msl $F/out-clean/vkstoreorder.msl\$" "$F/out-clean/vkstoreorder.log" || { echo "selftest clean: vkstoreorder ran without the shader text settings"; bad=1; }
 grep -q "args: $F/wine/lib/external/libvulkan.1.dylib\$" "$F/out-clean/vkclipcache.log" || { echo "selftest clean: the program did not get the package's loader as its only argument"; bad=1; }
 check wrong 'FAKE_WRONG="vkclipcache vkcoherent"\n' '' '' 1 '^vkclipcache +WRONG +rc 1: vkclipcache: depth 0.5;^vkcoherent +WRONG;^vkwaveloop +PASS'
 check norun 'FAKE_NORUN="vkmiplod"\n' '' 'vkmiplod vkalias' 1 '^vkmiplod +NORUN +rc 2: vkmiplod: no device;^vkalias +PASS;^vk-host: 2 runs'

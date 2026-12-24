@@ -29,6 +29,8 @@ mkdir -p "$OUT" || exit 2
 
 # name | limit s | cases (program arguments, one run each; - = one run without) | kind | the fault it checks
 #   kind  result = a faulty driver gives a wrong result and the program ends at once
+#         msl    = result, and the program counts things in the driver's Metal shader text: it runs with
+#                  MESA_KK_DEBUG=msl and MESA_LOG_FILE (a file beside its log)
 #         wait   = a faulty driver leaves GPU work that does not end (VKHOST_GPUWAIT=1)
 # The limits are those of Mach9's bin/bundle-wine.sh (check_vk*_host) at 23e0ec8.
 rows() {
@@ -42,7 +44,7 @@ vkunusedatt   |10|-            |result|draws with unused attachments write wrong
 vkaspectcopy  |10|-            |result|a depth-only or stencil-only copy loses the other aspect
 vkmsaspectcopy|10|-            |result|single-aspect copies of multisampled images
 vkmiplod      |10|-            |result|a sample halfway between two mips reads the wrong one
-vkstoreorder  |22|-            |result|an invocation's last store to a texel is not the one that stays
+vkstoreorder  |22|-            |msl   |an invocation's last store to a texel is not the one that stays
 vkmemtypes    |10|-            |result|the memory types reported per engine
 vksparse      |6 |-            |result|sparse reads and split passes
 vksparsebc    |10|-            |result|sparse and reserved BC textures
@@ -63,8 +65,8 @@ want() { [ $# = 1 ] && return 0; local n=$1 x; shift; for x in "$@"; do [ "$x" =
 
 bad=0; ran=0
 line() { printf '%-22s %-7s %s\n' "$1" "$2" "$3"; }
-one() { # <name> <limit> <case or -> <the fault it checks>: builds once, runs, prints the row
-  local name=$1 lim=$2 arg=$3 what=$4 id log pid t=0 rc
+one() { # <name> <limit> <case or -> <kind> <the fault it checks>: builds once, runs, prints the row
+  local name=$1 lim=$2 arg=$3 kind=$4 what=$5 id log pid t=0 rc msl
   id=$name; [ "$arg" = - ] || id=$name-$arg; log=$OUT/$id.log
   if [ ! -x "$OUT/$name" ]; then
     [ -f "$M9/smoke/$name.c" ] || { line "$id" NOFILE "no smoke/$name.c in $M9"; bad=1; return; }
@@ -73,7 +75,8 @@ one() { # <name> <limit> <case or -> <the fault it checks>: builds once, runs, p
   fi
   if [ -n "${GATE_PRECHECK:-}" ] && ! $GATE_PRECHECK >/dev/null 2>&1 </dev/null; then echo "vk-host: GATE_PRECHECK said stop before $id"; exit 9; fi
   if [ "$arg" = - ]; then set -- "$LIB"; else set -- "$LIB" "$arg"; fi
-  env -i PATH=/usr/bin:/bin VK_DRIVER_FILES="$ICD" MESA_SHADER_CACHE_DISABLE=true "$OUT/$name" "$@" </dev/null >"$log" 2>&1 &
+  msl=(); [ "$kind" != msl ] || msl=(MESA_KK_DEBUG=msl MESA_LOG_FILE="$OUT/$id.msl")
+  env -i PATH=/usr/bin:/bin VK_DRIVER_FILES="$ICD" MESA_SHADER_CACHE_DISABLE=true ${msl[@]+"${msl[@]}"} "$OUT/$name" "$@" </dev/null >"$log" 2>&1 &
   pid=$!
   while kill -0 $pid 2>/dev/null && [ $t -lt $((lim * 10)) ]; do sleep 0.1; t=$((t + 1)); done
   ran=$((ran + 1))
@@ -89,7 +92,7 @@ while IFS='|' read -r name lim cases kind what; do
   name=${name%% *}; lim=${lim%% *}; kind=${kind%% *}
   want "$name" "$@" || continue
   if [ "$kind" = wait ] && [ "${VKHOST_GPUWAIT:-0}" != 1 ]; then line "$name" SKIP "GPU work that may not end on a faulty driver (VKHOST_GPUWAIT=1)"; continue; fi
-  for c in $cases; do one "$name" "$lim" "$c" "$what"; done
+  for c in $cases; do one "$name" "$lim" "$c" "$kind" "$what"; done
 done < <(rows)
 echo "vk-host: $ran runs, logs in $OUT"
 [ $ran -gt 0 ] || { echo "vk-host: nothing ran" >&2; exit 2; }
