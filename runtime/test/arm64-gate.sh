@@ -51,6 +51,7 @@ fails=0; infofails=0; summary=(); ran=0; total=0; lanepids=()
 #          8a           rc:42, and the runs that say the killed thread left the heap's lock owned are counted (see the case)
 #          orphan:yes   exits with 42 and says the killed thread left the process heap's lock owned (orphan:no: says not)
 #          re:<re>      a line matches <re>, no FAIL or STUCK line, and the process exits with 0 inside the limit
+#          rcre:<n>:<re> a line matches <re> and the process exits with n inside the limit
 #          stale        the run must report stale code (exit 1): the known limit with the shared-write answer off
 #          crash        a control that must not exit cleanly
 #          caught       a control whose wrong result must be reported: a FAIL line, any exit code
@@ -140,6 +141,12 @@ mmguard         |gate|1|1|60||mmguard.exe|re:^ok$
 mmguard-control |gate|1|1|60||mmguard.exe over|crash
 strguard        |gate|1|1|60||strguard.exe|rc:0
 strguard-control|gate|1|1|60||strguard.exe wrong|caught
+# the macOS main thread runs the Cocoa run loop without a TEB and must outlive its end on the server side: after
+# NtTerminateProcess(NULL) a SIGQUIT to it neither ends the unix process nor moves the main queue, and the program exits
+# with 42 (Mach9's smoke/unixcall.c main-quit, copied as mach9-unixcall.c and mach9-unixhold.c). own/wine 0010 read the
+# kill mark of that NULL teb, and a6-beta10 to a6-beta13 died with SIGBUS (rc 138) in every run; stock Mach9 v0.8.0 and
+# a6-beta9 exit 42 (own/wine 0018).
+main-quit       |gate|1|R|20||unixcall.exe main-quit|rcre:42:aarch64 main-quit check ok
 # 8b: the same kill as kill-8a-x64-m8, then main uses the process heap. When the killed thread owned the heap's lock, main
 # waits forever, as on Windows: counted, not failed. A hang where the test's watcher found NO lock owned by the killed
 # thread, or an exit with any code but 0, is something else and is reported as a failure (informational: the exit code
@@ -188,6 +195,12 @@ build x86_64-w64-mingw32-clang tryfault-x64.exe try-fault-suspend.c -lgdi32 -lnt
 build aarch64-w64-mingw32-clang tryfault-a64.exe try-fault-suspend.c -lgdi32 -lntdll
 build x86_64-w64-mingw32-clang mmguard.exe arm64-mmguard.c
 build x86_64-w64-mingw32-clang strguard.exe arm64-strguard.c
+build aarch64-w64-mingw32-clang unixcall.exe mach9-unixcall.c
+# unixcall.exe loads its unix library from beside it by its path: host code, built with the host compiler. Without the
+# library the program cannot test anything, so its rows fail as "did not build" then.
+HOSTCC=${GATE_HOSTCC:-xcrun clang}
+if ! $HOSTCC -O2 -shared -o "$OUT/x/unixhold.so" "$HERE/mach9-unixhold.c" -framework CoreFoundation >"$OUT/log/build-unixhold.so.txt" 2>&1; then
+  rm -f "$OUT/x/unixcall.exe"; echo "unixhold.so did not build (log/build-unixhold.so.txt)" >>"$OUT/log/build-unixcall.exe.txt"; fi
 # try-fault-suspend loads any truetype font from its folder: take one of Wine's own
 f=$(find "$W" -name 'tahoma.ttf' | head -1); [ -n "$f" ] || f=$(find "$W" -name '*.ttf' | head -1)
 [ -n "$f" ] && cp "$f" "$OUT/x/tryfont.ttf"
@@ -212,6 +225,7 @@ judge() { # <pass rule> <output>: exit 0 when this run passed (8b and scan have 
   case $last in "rc "*) ;; *) return 1;; esac   # HANG or STOPPED
   case $rule in
     rc:*) [ "$last" = "rc ${rule#rc:}" ] ;;
+    rcre:*) local n=${rule#rcre:}; [ "$last" = "rc ${n%%:*}" ] && printf '%s\n' "$o" | grep -qE "${n#*:}" ;;
     8a) [ "$last" = "rc 42" ] ;;
     orphan:*) [ "$last" = "rc 42" ] && printf '%s\n' "$o" | grep -q "orphaned heap lock ${rule#orphan:}" ;;
     caught) printf '%s\n' "$o" | grep -q FAIL ;;

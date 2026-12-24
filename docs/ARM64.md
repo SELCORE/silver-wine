@@ -271,6 +271,43 @@ starts 7, 8, 11 and 13 got this through switches on a counter build of fex (answ
 - first start on a fresh pipeline store (start 16): the title is up in well under a minute and runs at the display limit, while the mac compiles pipelines in the background for about 15 minutes at high cpu (fans, heat). the next start finds them on disk. the built package also passes the package checks and the regression set; `dual` with the variable unset is expected to run stale and is counted that way
 - not done: a cheap way to catch writes through the alias, so the protection can come back on by default. measuring a check once per block (`runtime/test/arm64-swcost.c`) first
 
+a6-beta14 candidate (a6-beta14-c1, 2026-12-24, source on this branch, not uploaded, not played): a6-beta13 + three
+fixes from athei/wine's newer arm64 branch, each with a check that failed on a6-beta13 first, + own/wine 0018.
+
+- `upstream/wine/0007` (b4b5be59): the ARM64EC x64 dispatcher gave a Wow64PrepareForException hook a record pointer
+  0x1a0 bytes too low. mach9 smoke `exceptflags` x86_64: hook-rec-code 0 instead of 0xc0000005 on a6-beta13, passes now
+- `upstream/wine/0008` (c372eee2): a cross-process work entry pushed onto an empty list linked to the bare flush flag.
+  mach9 smoke `ntdll` work-list on aarch64 and x86_64: "entry 0 is at offset 0, wanted 0x8" on a6-beta13, passes now
+- `upstream/wine/0009` (df1277f6, the virtual.c part): a write through PAGE_WRITECOPY on a read-only view went to the
+  file and the section's other views. `runtime/test/arm64-writecopy.c` (wine's test_view_writecopy and its race test,
+  plus our "ro" cases): 40 of 52 on a6-beta13, cases 0-3 leaked into the other view and the file, case 5's
+  VirtualProtect was refused; 69 of 69 now on aarch64, x86_64 and i686. **a behaviour change, on purpose**: on a view
+  of a section that is read-only on disk, two writes that failed before now go into a private copy
+  (before: `ro 1 WriteProcessMemory failed (error 5)`, `ro 2 VirtualProtect(PAGE_WRITECOPY) failed (error 5)`;
+  after: `ro 1 WriteProcessMemory ok (error 0), view now has view`, `ro 2 VirtualProtect(PAGE_WRITECOPY) ok (error 0),
+  view now has view`). ro 0 (error 998) and ro 3 (private) are unchanged, and the file is never written. the patch
+  header has the same lines
+- own/wine 0018: own/wine 0010 put the kill deferral check at the top of quit_handler, and it read the mark byte of a
+  NULL TEB on the macOS main thread (which runs the Cocoa run loop without one). a SIGQUIT to that thread then killed
+  the whole process with SIGBUS (rc 138) instead of letting it run on. mach9 smoke `unixcall main-quit`: stock mach9
+  v0.8.0, a6-beta3, a6-beta6 and a6-beta9 exit 42; a6-beta10, 11, 12 and 13 die every run (0 of 13 on a6-beta13); 11
+  of 11 exit 42 on the candidate. each failing run leaves a `wine-*.ips` crash report, and the launcher counts those
+  of its own processes as a game crash. the check is inside `silver_futex_kill_deferred()`, so it also covers its
+  other caller (server_ended_thread), which one crash report of a 2026-12-23 test run shows on a non-main thread.
+  whether a normal game quit sends SIGQUIT to the main thread is not known; the gate has a `main-quit` row now
+  (Mach9's smoke/unixcall.c and unixhold.c, zlib, copied as `runtime/test/mach9-unixcall.c` and `mach9-unixhold.c`)
+- the rest of the mach9 smoke set on the candidate: ntdll-all, terminate, tls and all 11 unixcall modes pass on every
+  arch; fex fails only alias_view_rx (the shared-write answer is off by default, as on a6-beta13 and stock mach9) and
+  passes without the alias cases
+- package: 103,917,576 bytes (a6-beta13: 103,914,620), 2045 files in both, none added or removed. 38 differ: the
+  three source notes (`.silver-wine`, `SOURCES-SILVER.patch`, `SOURCES-SILVER.txt`), `ntdll.so` (code), aarch64
+  `ntdll.dll` (code) and i386 `ntdll.dll` (142 bytes), and 32 more of the same size whose only differences are build
+  stamps: a PE timestamp pair in each `.dll`/`.sys`/`.exe` (fex's dlls and dxmt's winemetal.dll included), and in the
+  host files symbol data with every code and data section identical, except dxmt's `winemetal.so`, whose `__stubs` and
+  `__objc_stubs` differ at the same size (link order; its code is otherwise the same). the kosmickrisp driver and
+  vkd3d-proton are byte-identical, so the launcher keeps the pipeline store
+- gate: full run on a6-beta14-c1 (2026-12-24, `GATE_INFO=1`, with the new `main-quit` row): 46 of 46 gating cases, no informational failure, 585 s (MEASURED). four earlier runs stopped through `GATE_PRECHECK` (the owner on the mac twice, low disk twice) with every row before the stop passing. the low disk came from the gate itself: a sampler beside it (one line every 10 s) shows each tryfault row (one wine process, 20 s) driving swap from about 3 GB to 17-26 GB and macos memory pressure to critical (level 4), back to normal when the process ends; the swap files are the dip in free disk. try-fault-suspend adds a 144 KB font with a bad count pointer in a tight loop, so every call leaves an added font behind: the test's shape, not something a game does (READ, not measured per call). gdikill grows to 1.2 GB (x64) and 2.9 GB (i686) without swap moving. open: bound the faulting adds in the test, or stop a row at critical pressure; not changed yet
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core

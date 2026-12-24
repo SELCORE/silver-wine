@@ -6,6 +6,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); GATE=${SELFTEST_GATE:-$HERE/arm64-gate.sh}
 F=$(mktemp -d "${TMPDIR:-/tmp}/arm64-gate-selftest.XXXXXX") || exit 2
+export GATE_HOSTCC="$F/hostcc"   # the host compiler of unixhold.so: a fake too, so nothing is built
 mkdir -p "$F/wine/bin" "$F/wine/share/fonts" "$F/mingw/bin"; touch "$F/wine/share/fonts/tahoma.ttf"
 bad=0
 
@@ -58,6 +59,7 @@ case "$e $a" in
   mmguard.exe*) echo ok; exit 0 ;;
   "strguard.exe wrong") echo "FAIL strlen n 17 align 0 end 0"; exit 1 ;;
   strguard.exe*) exit 0 ;;
+  "unixcall.exe main-quit") [ "${FAKE_MQ_BUS:-}" = 1 ] && exit 138; echo "wine-build smoke test: aarch64 main-quit check ok"; exit 42 ;;
 esac
 echo "fake: unknown $e $a"; exit 3
 EOF
@@ -66,7 +68,9 @@ for c in x86_64 i686 aarch64; do
   # shellcheck disable=SC2016 # the $ belong to the generated script
   printf '#!/bin/bash\n[ -f "%s/nocc-%s" ] && exit 1\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { touch "$2"; shift; }; shift; done\n' "$F" "$c" >"$F/mingw/bin/$c-w64-mingw32-clang"
 done
-chmod +x "$F/wine/bin/"* "$F/mingw/bin/"*
+# shellcheck disable=SC2016 # the $ belong to the generated script
+printf '#!/bin/bash\n[ -f "%s/nohostcc" ] && exit 1\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { touch "$2"; shift; }; shift; done\n' "$F" >"$F/hostcc"
+chmod +x "$F/wine/bin/"* "$F/mingw/bin/"* "$F/hostcc"
 
 # scenario <name> <ctl lines> <gate env words> <expected exit> <expected table lines, as grep -E patterns, ; separated>
 sel() { [ -z "${SELFTEST_ONLY:-}" ] || [[ "$1" =~ $SELFTEST_ONLY ]]; }
@@ -75,13 +79,13 @@ scenario() {
   local name=$1 ctl=$2 env=$3 want=$4 pats=$5 out=$F/out-$1 rc p ev
   printf '%b' "$ctl" >"$F/ctl"; read -ra ev <<<"$env"
   env LLVM_MINGW="$F/mingw" GATE_OUT="$out" GATE_REPS=2 ${ev[@]+"${ev[@]}"} /bin/bash "$GATE" "$F/wine" >"$F/res-$name.txt" 2>&1; rc=$?
-  rm -f "$F/ctl" "$F"/nocc-* "$F"/cnt-*
+  rm -f "$F/ctl" "$F"/nocc-* "$F"/cnt-* "$F/nohostcc"
   local ok=1; [ "$rc" = "$want" ] || { echo "selftest $name: gate exit $rc, wanted $want"; ok=0; }
   IFS=';' read -ra p <<<"$pats"
   for pat in ${p[@]+"${p[@]}"}; do grep -qE "$pat" "$F/res-$name.txt" || { echo "selftest $name: no line matching: $pat"; ok=0; }; done
   if [ $ok = 1 ]; then echo "selftest $name: ok"; else bad=1; echo "  (output in $F/res-$name.txt)"; fi
 }
-scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^hostgrain-c +gate PASS;^hostgrain-h +gate PASS;^hostgrain-v +gate PASS;^hostgrain-t +info PASS;^kill-scan-x64 +gate PASS 2 of 2 judged, 0 not judged;^kill-8b-x64-m8 +info INFO 8 runs, 4 waited;gating failures: 0, informational failures: 0'
+scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^hostgrain-c +gate PASS;^hostgrain-h +gate PASS;^hostgrain-v +gate PASS;^hostgrain-t +info PASS;^kill-scan-x64 +gate PASS 2 of 2 judged, 0 not judged;^kill-8b-x64-m8 +info INFO 8 runs, 4 waited;^main-quit +gate PASS 2 of 2;gating failures: 0, informational failures: 0'
 scenario stale-passes-clean 'FAKE_CLEAN=1\n' 'GATE_ONLY=dualx2' 1 '^dualx2-s-off +gate FAIL;^dualx2-m-off +gate FAIL;^dualx2-rwx-l +gate FAIL;^dualx2-s-on +gate PASS;gating failures: 5'
 scenario hostgrain-hole 'FAKE_HOLE=1\n' 'GATE_ONLY=hostgrain GATE_INFO=1' 1 '^hostgrain-c +gate PASS;^hostgrain-g +gate PASS;^hostgrain-h +gate FAIL;^hostgrain-m +gate FAIL;^hostgrain-t +info FAIL;gating failures: 2, informational failures: 1'
 scenario hostgrain-ctl-stale 'FAKE_HOLE_CTL=1\n' 'GATE_ONLY=hostgrain' 1 '^hostgrain-c +gate FAIL;^hostgrain-g +gate PASS'
@@ -95,6 +99,9 @@ scenario out-no-parent '' "GATE_OUT=$F/no-such-folder/out" 2 "GATE_OUT's parent 
 scenario 8b-crash 'FAKE_8B_CRASH=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL .* exited with an error;informational failures: 1'
 scenario heaplock-missed 'FAKE_HL_NO=1\n' 'GATE_ONLY=heap' 1 '^heaplock-x64 +gate FAIL 0 of 2;^heaplock-a64 +gate FAIL;^heapnolock-x64 +gate PASS;partial run \(GATE_ONLY=heap\): 6 of [0-9]+ gating cases ran'
 scenario partial '' 'GATE_ONLY=^swrule' 3 '^swrule-on +gate PASS;partial run \(GATE_ONLY=.swrule\): 2 of [0-9]+ gating cases ran; not a gate pass'
+scenario main-quit-crash 'FAKE_MQ_BUS=1\n' 'GATE_ONLY=main-quit' 1 '^main-quit +gate FAIL 0 of 2'
+sel main-quit-no-library && touch "$F/nohostcc"
+scenario main-quit-no-library '' 'GATE_ONLY=main-quit' 1 '^main-quit +gate FAIL unixcall.exe did not build'
 scenario no-match '' 'GATE_ONLY=nothing-is-called-this' 2 'no case matched GATE_ONLY'
 scenario no-prefix 'FAKE_NOBOOT=1\n' '' 1 '^prefix +gate FAIL wineboot did not make a prefix.*no case was run;gating failures: 1'
 grep -qE '^(kill|heap|dualx2)' "$F/res-no-prefix.txt" 2>/dev/null && { echo "selftest no-prefix: cases ran without a prefix"; bad=1; }
@@ -141,6 +148,8 @@ arm64-kill-unixcall.c|context %s, others ran %ld\n"
 arm64-kill-unixcall.c|w==0?"ok":"STUCK"
 arm64-hostgrain.c|? "took a trap fault" :
 arm64-hostgrain.c|printf("done\n");
+mach9-unixcall.c|#define PREFIX "wine-build smoke test: aarch64 "
+mach9-unixcall.c|printf(PREFIX "%s check ok\n", name);
 EOT
   if [ $ok = 1 ]; then echo "selftest source-lines: ok"; else bad=1; fi
 fi
