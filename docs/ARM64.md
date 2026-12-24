@@ -70,7 +70,7 @@ a4 (2026-12-20): a3 + our own kosmickrisp (`patches/arm64/mesa`). published. the
 
 it's off unless `MESA_SHADER_CACHE_DIR` is set. the launcher (0.4.3+) sets:
 
-    MESA_SHADER_CACHE_DIR=<data folder>/cache/kosmickrisp    # made if missing; the files go into mesa_shader_cache in it
+    MESA_SHADER_CACHE_DIR=<data folder>/cache/kosmickrisp    # made if missing; the files go into mesa_shader_cache in it (mach9_shader_cache from a6-beta15 on)
     MESA_SHADER_CACHE_MAX_SIZE=1024G                         # so no real limit. mesa's default is 1G, the test clone was past that
 
 clearing = the launcher's clear button, or delete that folder while the game is closed. worth doing when the wine version changes, the old driver's files are never read again.
@@ -322,13 +322,32 @@ fresh clone at 4546029: `silver-wine-arm64-mach9-0.8.0-a6-beta14.tar.xz`, 103,89
 - cleanup pass on the four test files (four separate reads: reuse, simplification, efficiency, altitude; no verdict changed): the fault test's `SetDIBits` call is one `put()` so the setup check and the faulting call cannot drift apart, its `mem()` gives one number, writecopy got `make_file()` and `check4()` instead of the same lines twice and ten times, the memory control row no longer spins its two threads for 2 s (`0 2`). the programs print the same lines before and after on linux wine 9.0 (MEASURED; that old wine fails 12 of writecopy's 64 checks there, the same leak into the file, so the failing paths were compared too)
 - the a6-beta14 that counts (fresh clone at 4546029, 2026-12-25 00:20 to 00:38, all MEASURED on the mac): gate selftest all ok on bash 3.2.57 (170 s). `GATE_PRESSURE=1` ends in 10 s with "stopped before the first prefix: memory pressure level 1, the limit is 1", exit 9, no prefix folder; the default limit passes. the mach9 smoke set as before (only fex alias_view_rx fails, the known answer-off limit). writecopy from the refactored source prints line for line what the first a6-beta14 printed, 69 of 69 on three arches. main-quit 30 of 30 exit 42. full gate with `GATE_INFO=1`: 47 of 47 gating rows, no informational failure, 582 s, 101 build warnings, kill-8b waited 2 of 40; memory pressure normal in all 57 samples of the sampler beside it, swap at most 1.6 GB (the old fault test took it to 17-26 GB), free disk never under 36 GB. the fault test in that prefix: 5,750,771 faulting calls in 20 s on x86_64 (working set 30 to 37 MB), 7,123,745 on arm64 (26 to 29 MB), control caught at 802 MB. file compare against the first a6-beta14: 2045 files each, 36 differ: `ntdll.so` (code, same size: the second form of 0018), `SOURCES-SILVER.patch` (the new hunk) and `SOURCES-SILVER.txt`, and 33 with build stamps only. the kosmickrisp driver and vkd3d-proton are byte-identical to a6-beta13's, so the shader caches carry over
 
+a6-beta15 candidate (source only; not built, nothing below is measured yet): a6-beta14 with a newer vulkan driver and
+nothing else. wine, fex, dxmt and vkd3d-proton stay as they are, so the driver is the only binary that differs.
+
+- the driver is athei/mesa macos-patched of 2026-12-24 (`MESA_KK_REV` 446b875) instead of the 12/19 pin + our disk
+  cache patch. upstream has a disk cache of its own now (the same idea, plus the macos build, gpu family and driver
+  options in the key), so `patches/arm64/mesa` is empty. wine is still built against `MESA_REV`
+- why: the 15 WRONG rows in "host vulkan checks" below are faults upstream fixed after our pin. they are the
+  fail-before list: the candidate has to turn them into PASS, and the rows that wait on the gpu can only run on it
+- for an install: same settings (`MESA_SHADER_CACHE_DIR`, `MESA_SHADER_CACHE_MAX_SIZE`), the files go into
+  `mach9_shader_cache` in that folder instead of `mesa_shader_cache`. the launcher sizes, clears and (when a wine
+  with another driver file is installed) throws away the folder as a whole (READ in launcher main 5cd5c6d), so it
+  needs no change, but every install builds its shader store again once after this update
+- without `MESA_SHADER_CACHE_DIR` the new driver keeps a cache in `~/.cache/mach9_shader_cache` (ours was off then).
+  the gate runs wine with a home folder inside its own output folder and the vk runner turns the cache off
+- build: this mesa's host tools have a bison grammar that macos's bison 2.3 can't build and the mesa script of
+  `MACH9_REV` names a bison only for the driver stage, so the `mesa` step puts homebrew's bison first on PATH (mach9
+  fixed its script the same day, 3dadff0). `package` refuses a driver left in the build folder from another pin.
+  checked with a fake build script in the cloud: 9 cases, and 8 planted breaks all caught
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
 - port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata, vram, encoder_hold edits)
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
 - next wine-only candidate: athei/wine f4e66b8 (2026-12-23), winemac checks the cursor on the screen every 0.25 s while the game hides it and sets the blank one again. macos can show the arrow while appkit still records the blank cursor, also with the pointer at rest, which is the "mac cursor shows during pad play" report. applies to `WINE_REV` with offsets (READ, dry run on the two plain files; not built)
-- the driver step (kosmickrisp from the 12/19 pin to athei/mesa's head, rebased twice since): upstream now has its own disk cache (the idea of our mesa/0001, plus the macos build, gpu family and driver options in the key, and a directory of its own, `mach9_shader_cache`), so mesa/0001 goes and the launcher's cache folder code has to follow. it also has "kk: Hash all the graphics state the shaders are built from", which our pin lacks: two pipelines that differ only in depth clip/clamp, attachment maps, alpha to coverage or lines get one cache key, and one is built from the other's shaders. stock mach9 only looks up when the app passes a pipeline cache; with mesa/0001 on (the launcher sets `MESA_SHADER_CACHE_DIR`) every pipeline is looked up, so our builds are more exposed (READ; whether the game has such a pair is not known). mach9's `smoke/vkclipcache.c` is the test, `runtime/test/arm64-vk-host.sh` runs it and 21 more of mach9's host checks on a package
+- the driver step is the a6-beta15 candidate above. one thing it fixes that our own patch made worse: the 12/19 pin lacks "kk: Hash all the graphics state the shaders are built from", so two pipelines that differ only in depth clip/clamp, attachment maps, alpha to coverage or lines get one cache key and one is built from the other's shaders. stock mach9 only looks up when the app passes a pipeline cache; with our disk cache patch on (the launcher sets `MESA_SHADER_CACHE_DIR`) every pipeline is looked up, so a4 to a6-beta14 are more exposed (READ; whether the game has such a pair is not known). mach9's `smoke/vkclipcache.c` is the test and it fails on a6-beta14 (MEASURED, below)
 
 ## the gate
 

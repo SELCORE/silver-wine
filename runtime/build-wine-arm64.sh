@@ -55,7 +55,7 @@
 #            <dir>/arm64/dxmt/NNNN-name.patch (source only, no build)
 #   fex      FEX at FEX_REF, built with Mach9's bin/build-fex.sh. Optional: without it the package keeps
 #            Mach9's FEX
-#   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at MESA_REV + patches/arm64/mesa, built with Mach9's bin/build-mesa.sh in folders of its own. Optional:
+#   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at MESA_KK_REV + patches/arm64/mesa (none now), built with Mach9's bin/build-mesa.sh in folders of its own. Optional:
 #            without it the package keeps Mach9's driver
 #   install  `make install-lib` of the built Wine into $AWORK/inst
 #   package  Mach9's bundle + the changed modules (+ DXMT and the driver when their steps ran) + wine/.silver-wine and
@@ -71,7 +71,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta14}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung); a6-beta5 adds wine's own fix for a wineserver that hangs when many processes start at once; a6-beta6 what a stress test on purpose found: patches/arm64/fex, patches/arm64/own; a6-beta7 the next round of it (32-bit DX11 readbacks, memory of killed threads, debug registers, a suspend crash) and a newer MESA_REV (less memory per DX12 pipeline); a6-beta8 three wait fixes (msync WaitAll on an abandoned mutex, WaitAny on two handles of one object, wait entries of killed threads); a6-beta9 drops the MemoryWineSharedWrite answer from a6-beta6 (fex then checked code in shared sections on every block entry and the game crawled at 1-2 fps from its first frame); a6-beta10 killed threads no longer leave locks taken (wait-on-address queues, ntdll mutexes, malloc), names too long for macos fail like windows, timed waits end on time and a low fragmentation heap for small blocks; a6-beta11 fex reports only views with a second view of their section, faster memcpy for x86 programs, hardware tso stays on during short syscalls, and checked code compiles in linear time; a6-beta12 threads killed in win32u or winemac locks no longer hang drawing, a thread killed in a unix call or a fault caught by __TRY no longer changes the signal mask of every thread (macos longjmp), and FEX_PROFILESTATS works past 40 threads; a6-beta13 no crawl after the title: wine answers MemoryWineSharedWrite only with WINE_SILVER_SHARED_WRITE=1, fex 0011 one 512 MB code buffer for 64-bit programs, fex 0012 threads share one new buffer when it fills; a6-beta14 three ntdll fixes from athei/wine (arm64ec exception record, cross-process flush flag, private copy-on-write of read-only views) and own/wine 0018 (the macos main thread, which has no TEB, no longer dies of SIGBUS when a quit signal reaches it)
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta15}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung); a6-beta5 adds wine's own fix for a wineserver that hangs when many processes start at once; a6-beta6 what a stress test on purpose found: patches/arm64/fex, patches/arm64/own; a6-beta7 the next round of it (32-bit DX11 readbacks, memory of killed threads, debug registers, a suspend crash) and a newer MESA_REV (less memory per DX12 pipeline); a6-beta8 three wait fixes (msync WaitAll on an abandoned mutex, WaitAny on two handles of one object, wait entries of killed threads); a6-beta9 drops the MemoryWineSharedWrite answer from a6-beta6 (fex then checked code in shared sections on every block entry and the game crawled at 1-2 fps from its first frame); a6-beta10 killed threads no longer leave locks taken (wait-on-address queues, ntdll mutexes, malloc), names too long for macos fail like windows, timed waits end on time and a low fragmentation heap for small blocks; a6-beta11 fex reports only views with a second view of their section, faster memcpy for x86 programs, hardware tso stays on during short syscalls, and checked code compiles in linear time; a6-beta12 threads killed in win32u or winemac locks no longer hang drawing, a thread killed in a unix call or a fault caught by __TRY no longer changes the signal mask of every thread (macos longjmp), and FEX_PROFILESTATS works past 40 threads; a6-beta13 no crawl after the title: wine answers MemoryWineSharedWrite only with WINE_SILVER_SHARED_WRITE=1, fex 0011 one 512 MB code buffer for 64-bit programs, fex 0012 threads share one new buffer when it fills; a6-beta14 three ntdll fixes from athei/wine (arm64ec exception record, cross-process flush flag, private copy-on-write of read-only views) and own/wine 0018 (the macos main thread, which has no TEB, no longer dies of SIGBUS when a quit signal reaches it); a6-beta15 the vulkan driver from athei/mesa of 2026-12-24 (MESA_KK_REV: its own disk cache, the fixes arm64-vk-host.sh checks), no mesa patch of ours left
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -91,8 +91,13 @@ DXMT_REF="${DXMT_REF:-34473a5e3e3b1bec8b478b5a5fbb22f041e14adb}"
 # The commit Mach9's bundle has its Vulkan driver from ("Mesa 27.0.0-devel (git-ec4684d478)" in it).
 MESA_REPO=https://github.com/athei/mesa
 MESA_BUNDLE_REV=ec4684d47860553b33891d8fe37675d36ad808d1
-# Ours since a6: one commit newer (a GPU command buffer that never ends loses the device after 10 s).
+# What Mach9's build of the Wine tree takes for its own Mesa since a6: one commit newer (a GPU command buffer that
+# never ends loses the device after 10 s). Not moved with the driver, so Wine is built against the same Mesa as before.
 MESA_REV=6ecb972258d9f4806e4f360c1e1cc7940013a05e
+# The driver in the package (the mesa step). Up to a6-beta14: MESA_REV + our disk cache patch. Since a6-beta15:
+# athei/mesa macos-patched of 2026-12-24, which has a disk cache of its own (ours is gone) and the fixes that
+# runtime/test/arm64-vk-host.sh checks (docs/ARM64.md "host vulkan checks").
+MESA_KK_REV="${MESA_KK_REV:-446b8757b418984e0cac5f322532127d8206c526}"
 
 # Endfield_FineWine at build-wine.sh's pin; ARM64_PATCHES is the part that fits this Wine.
 ENDFIELD_REV="$(sed -n 's/^ENDFIELD_REV="\${ENDFIELD_REV:-\([0-9a-f]*\)}"$/\1/p' "$HERE/build-wine.sh")"
@@ -763,8 +768,9 @@ package_fex() { # <lib/wine of the package>
   echo "replaced FEX (4 files)"
 }
 
-# KosmicKrisp with patches/arm64/mesa, the same way as DXMT: one commit with fixed dates in a local
-# clone. MESA_BUILD_DIR is not Mach9's, so the Mesa that Wine was built against stays as it is.
+# KosmicKrisp at MESA_KK_REV with patches/arm64/mesa, the same way as DXMT: one commit with fixed dates in a
+# local clone, or no commit while the folder has no patch. MESA_BUILD_DIR is not Mach9's, so the Mesa that Wine was
+# built against stays as it is.
 MESA_SILVER="$AWORK/mesa-silver"
 MESA_OUT="$AWORK/mesa-build/dist"
 MESA_DRIVER=libvulkan_kosmickrisp.dylib
@@ -772,22 +778,27 @@ cmd_mesa() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "mesa runs on an Apple silicon Mac"
   [ -x "$ROOT/scripts/bin/build-mesa.sh" ] || die "run fetch first"
   local p from="$MESA_REPO" log="$AWORK/build-mesa.log"
-  say "Mesa source ($MESA_REV) + patches/arm64/mesa"
+  say "Mesa source ($MESA_KK_REV) + patches/arm64/mesa"
   # the Wine build left a clone of the same repository: saves the download
-  git -C "$ROOT/src-mesa" cat-file -e "$MESA_REV^{commit}" 2>/dev/null && from="$ROOT/src-mesa"
+  [ -d "$ROOT/src-mesa/.git" ] && from="$ROOT/src-mesa"
   [ -d "$MESA_SILVER/.git" ] || git clone -q --no-checkout "$from" "$MESA_SILVER"
-  git -C "$MESA_SILVER" cat-file -e "$MESA_REV^{commit}" 2>/dev/null || git -C "$MESA_SILVER" fetch -q "$MESA_REPO" "$MESA_REV"
-  git -C "$MESA_SILVER" checkout -q -f -B silver "$MESA_REV"
+  git -C "$MESA_SILVER" cat-file -e "$MESA_KK_REV^{commit}" 2>/dev/null || git -C "$MESA_SILVER" fetch -q "$MESA_REPO" "$MESA_KK_REV"
+  git -C "$MESA_SILVER" checkout -q -f -B silver "$MESA_KK_REV"
   for p in "$HERE"/../patches/arm64/mesa/*.patch; do
+    [ -e "$p" ] || continue   # no patch in the folder: the pattern itself
     git -C "$MESA_SILVER" apply --index "$p" || die "${p##*/} does not fit"
     echo "applied ${p##*/}"
   done
-  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
-  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
-    git -C "$MESA_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
+  git -C "$MESA_SILVER" diff --cached --quiet ||
+    GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
+    GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+      git -C "$MESA_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
   say "Mach9's Mesa build; log: $log"
   rm -f "$MESA_OUT/COMMIT"
-  PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" MESA_REPO="$MESA_SILVER" MESA_REF=silver \
+  # Homebrew's bison first: this Mesa's host tools have a grammar (vtn_asm.y) that macOS's bison 2.3 cannot build,
+  # and the Mesa script of MACH9_REV names a bison only for the driver's stage (Mach9 fixed that later, in 3dadff0)
+  [ -x /opt/homebrew/opt/bison/bin/bison ] || die "no bison at /opt/homebrew/opt/bison/bin (run tools)"
+  PATH="/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" MESA_REPO="$MESA_SILVER" MESA_REF=silver \
     MESA_SRC="$AWORK/mesa-src" MESA_BUILD_DIR="$AWORK/mesa-build" "$ROOT/scripts/bin/build-mesa.sh" > "$log" 2>&1 ||
     { tail -n 30 "$log"; die "the Mesa build failed (see $log)"; }
   [ "$(cat "$MESA_OUT/COMMIT")" = "$(git -C "$MESA_SILVER" rev-parse silver)" ] || die "$MESA_OUT is not this Mesa"
@@ -797,6 +808,9 @@ cmd_mesa() {
 # Only the driver: Zink and the Vulkan loader of the bundle stay Mach9's.
 package_mesa() { # <lib/external of the package>
   [ -f "$1/$MESA_DRIVER" ] || die "the bundle has no lib/external/$MESA_DRIVER"
+  # a driver left in the build folder from another MESA_KK_REV must not go into this package under this name
+  git -C "$MESA_SILVER" merge-base --is-ancestor "$MESA_KK_REV" "$(cat "$MESA_OUT/COMMIT")" 2>/dev/null ||
+    die "the driver in $MESA_OUT is not built from Mesa $MESA_KK_REV (run mesa again)"
   # the bundle must be the one MESA_REV was chosen for, or the package would differ in more than we know
   grep -qa "git-${MESA_BUNDLE_REV:0:10}" "$1/$MESA_DRIVER" || die "the bundle's driver is not from Mesa $MESA_BUNDLE_REV"
   cp "$MESA_OUT/lib/$MESA_DRIVER" "$1/$MESA_DRIVER"
@@ -976,11 +990,18 @@ EOF
       echo "with FEX_REPO=<the clone> FEX_REF=<the commit>. License: MIT (share/licenses/fex)."
     fi
     if [ "$mesa" = 1 ]; then
-      git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"
+      git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_KK_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"
       echo "Replaced Vulkan driver: lib/external/$MESA_DRIVER (KosmicKrisp), built from"
-      echo "$MESA_REPO at $MESA_REV with SOURCES-SILVER-MESA.patch."
-      echo "To build it: commit that patch on top of that commit in a clone and run Mach9's bin/build-mesa.sh"
-      echo "with MESA_REPO=<the clone> MESA_REF=<the commit>. License: MIT, as Mesa (share/licenses/mesa)."
+      if [ -s "$pkg/wine/SOURCES-SILVER-MESA.patch" ]; then
+        echo "$MESA_REPO at $MESA_KK_REV with SOURCES-SILVER-MESA.patch."
+        echo "To build it: commit that patch on top of that commit in a clone and run Mach9's bin/build-mesa.sh"
+        echo "with MESA_REPO=<the clone> MESA_REF=<the commit>. License: MIT, as Mesa (share/licenses/mesa)."
+      else
+        rm -f "$pkg/wine/SOURCES-SILVER-MESA.patch"
+        echo "$MESA_REPO at $MESA_KK_REV, unchanged."
+        echo "To build it: run Mach9's bin/build-mesa.sh with MESA_REF=<that commit> and Homebrew's bison first"
+        echo "on PATH. License: MIT, as Mesa (share/licenses/mesa)."
+      fi
     fi
     echo "After the build the home folder name in debug paths was replaced and the changed files signed ad hoc."
     echo "License: the Endfield_FineWine patches are under the GNU GPL version 3, so this package as a"
