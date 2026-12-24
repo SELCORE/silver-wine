@@ -50,15 +50,14 @@
 #            Mach9's docs/internals.md "Requirements" lists: Xcode's Metal toolchain, Homebrew at
 #            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust (see tools)
 #   dxmt     Mach9's DXMT commit + ARM64_DXMT_EDITS, built with Mach9's bin/build-dxmt.sh against the Wine
-#            that build made (the first run also builds LLVM 15's static libraries). Optional: without it
-#            the package keeps Mach9's DXMT. export-dxmt <dir> writes those edits as
+#            that build made (the first run also builds LLVM 15's static libraries). export-dxmt <dir>
+#            writes those edits as
 #            <dir>/arm64/dxmt/NNNN-name.patch (source only, no build)
-#   fex      FEX at FEX_REF, built with Mach9's bin/build-fex.sh. Optional: without it the package keeps
-#            Mach9's FEX
-#   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at MESA_KK_REV + patches/arm64/mesa (none now), built with Mach9's bin/build-mesa.sh in folders of its own. Optional:
-#            without it the package keeps Mach9's driver
+#   fex      FEX at FEX_REF + patches/arm64/fex, built with Mach9's bin/build-fex.sh
+#   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at MESA_KK_REV + patches/arm64/mesa (none now), built with Mach9's bin/build-mesa.sh in folders of its own
 #   install  `make install-lib` of the built Wine into $AWORK/inst
-#   package  Mach9's bundle + the changed modules (+ DXMT and the driver when their steps ran) + wine/.silver-wine and
+#   package  Mach9's bundle + the changed modules + our DXMT, FEX and driver (stops when one of the three is not
+#            built, or built from another source than this script makes now) + wine/.silver-wine and
 #            the source notes and patches -> $AWORK/out/<name>.tar.xz, ready to release: the home folder's
 #            name is replaced in every file (package stops if any is left), changed Mach-O files are
 #            signed ad hoc again, and the archive names no owner
@@ -648,17 +647,10 @@ cmd_build() {
 # runs with a PATH of its own.
 DXMT_SILVER="$AWORK/dxmt-silver"
 DXMT_OUT="$ROOT/build/dxmt/dist"
-cmd_dxmt() {
-  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "dxmt runs on an Apple silicon Mac"
-  [ -f "$ROOT/build/sdk/WINE_COMMIT" ] || die "run build first (DXMT links against that Wine)"
-  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" t f log="$AWORK/build-dxmt.log" tools="$AWORK/dxmt-tools"
-  xcrun -f metal >/dev/null 2>&1 || die "no Metal compiler (xcodebuild -downloadComponent MetalToolchain; with the command line tools selected, set DEVELOPER_DIR to Xcode)"
-  mkdir -p "$tools"
-  for t in meson ninja cmake; do
-    [ -x "/opt/homebrew/bin/$t" ] || die "$t is missing (run tools)"
-    ln -sfn "/opt/homebrew/bin/$t" "$tools/$t"
-  done
-  say "DXMT source ($DXMT_REF) + Silver edits"
+# DXMT_REF with the dxmt patches and edits as one commit in a local clone, with fixed dates (the same source always
+# gets the same commit id, which is how a build is told from one of another source), for build-dxmt.sh.
+dxmt_source() {
+  local f
   [ -d "$DXMT_SILVER/.git" ] || git clone -q --no-checkout https://github.com/athei/dxmt "$DXMT_SILVER"
   git -C "$DXMT_SILVER" cat-file -e "$DXMT_REF^{commit}" 2>/dev/null || git -C "$DXMT_SILVER" fetch -q --tags origin
   git -C "$DXMT_SILVER" checkout -q -f -B silver "$DXMT_REF"
@@ -671,6 +663,19 @@ cmd_dxmt() {
   GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
   GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
     git -C "$DXMT_SILVER" -c commit.gpgsign=false commit -q -a -m "silver-wine edits"
+}
+cmd_dxmt() {
+  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "dxmt runs on an Apple silicon Mac"
+  [ -f "$ROOT/build/sdk/WINE_COMMIT" ] || die "run build first (DXMT links against that Wine)"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" t log="$AWORK/build-dxmt.log" tools="$AWORK/dxmt-tools"
+  xcrun -f metal >/dev/null 2>&1 || die "no Metal compiler (xcodebuild -downloadComponent MetalToolchain; with the command line tools selected, set DEVELOPER_DIR to Xcode)"
+  mkdir -p "$tools"
+  for t in meson ninja cmake; do
+    [ -x "/opt/homebrew/bin/$t" ] || die "$t is missing (run tools)"
+    ln -sfn "/opt/homebrew/bin/$t" "$tools/$t"
+  done
+  say "DXMT source ($DXMT_REF) + Silver edits"
+  dxmt_source
   say "Mach9's DXMT build; log: $log"
   rm -f "$DXMT_OUT/COMMIT"
   PATH="$tools:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" \
@@ -775,11 +780,8 @@ MESA_SILVER="$AWORK/mesa-silver"
 MESA_OUT="$AWORK/mesa-build/dist"
 MESA_PIN_NOTE="$AWORK/mesa-build.pin"   # the MESA_KK_REV that $MESA_OUT was built from, written once the build is checked
 MESA_DRIVER=libvulkan_kosmickrisp.dylib
-cmd_mesa() {
-  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "mesa runs on an Apple silicon Mac"
-  [ -x "$ROOT/scripts/bin/build-mesa.sh" ] || die "run fetch first"
-  local p from="$MESA_REPO" log="$AWORK/build-mesa.log"
-  say "Mesa source ($MESA_KK_REV) + patches/arm64/mesa"
+mesa_source() {
+  local p from="$MESA_REPO"
   # the Wine build left a clone of the same repository: saves the download
   [ -d "$ROOT/src-mesa/.git" ] && from="$ROOT/src-mesa"
   [ -d "$MESA_SILVER/.git" ] || git clone -q --no-checkout "$from" "$MESA_SILVER"
@@ -794,6 +796,13 @@ cmd_mesa() {
     GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
     GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
       git -C "$MESA_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
+}
+cmd_mesa() {
+  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "mesa runs on an Apple silicon Mac"
+  [ -x "$ROOT/scripts/bin/build-mesa.sh" ] || die "run fetch first"
+  local log="$AWORK/build-mesa.log"
+  say "Mesa source ($MESA_KK_REV) + patches/arm64/mesa"
+  mesa_source
   say "Mach9's Mesa build; log: $log"
   rm -f "$MESA_OUT/COMMIT" "$MESA_PIN_NOTE"
   # Homebrew's bison first: this Mesa's host tools have a grammar (vtn_asm.y) that macOS's bison 2.3 cannot build,
@@ -810,9 +819,6 @@ cmd_mesa() {
 # Only the driver: Zink and the Vulkan loader of the bundle stay Mach9's.
 package_mesa() { # <lib/external of the package>
   [ -f "$1/$MESA_DRIVER" ] || die "the bundle has no lib/external/$MESA_DRIVER"
-  # a driver left in the build folder from another MESA_KK_REV must not go into this package under this name
-  [ "$(cat "$MESA_PIN_NOTE" 2>/dev/null)" = "$MESA_KK_REV" ] ||
-    die "the driver in $MESA_OUT is not built from Mesa $MESA_KK_REV (run mesa again)"
   # the bundle must be the one MESA_KK_REV was chosen for, or the package would differ in more than we know
   grep -qa "git-${MESA_BUNDLE_REV:0:10}" "$1/$MESA_DRIVER" || die "the bundle's driver is not from Mesa $MESA_BUNDLE_REV"
   cp "$MESA_OUT/lib/$MESA_DRIVER" "$1/$MESA_DRIVER"
@@ -914,9 +920,24 @@ wine_patch() { # <file>
   grep -q '^diff --git ' "$1" || die "no Wine changes for $1"
 }
 
+# A package carries our DXMT, FEX and driver, each built from the source this script makes now. A part whose step
+# failed or never ran, or that is left from other patches, stops the package here: up to a6-beta15 a missing part
+# stayed Mach9's own file without a word (after a fex step that failed, a package with none of our FEX patches).
+part_current() { # <step> <the COMMIT file of its build> <its source clone>
+  local have
+  have="$(cat "$2" 2>/dev/null)" || die "no $1 build in ${2%/*} (run $1)"
+  "$1_source" >/dev/null
+  [ "$have" = "$(git -C "$3" rev-parse silver)" ] || die "the $1 build in ${2%/*} is of another source than this script makes (run $1 again)"
+}
 cmd_package() {
-  local pkg="$AWORK/pkg" tree lib from m f n copied list="" dxmt=0 mesa=0 fex=0
+  local pkg="$AWORK/pkg" tree lib from m f n copied list=""
   [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
+  part_current dxmt "$DXMT_OUT/COMMIT" "$DXMT_SILVER"
+  part_current fex "$FEX_SILVER/COMMIT" "$FEX_SRC_SILVER"
+  # the note first: with another pin the driver's source would have to be downloaded only to say no
+  [ "$(cat "$MESA_PIN_NOTE" 2>/dev/null)" = "$MESA_KK_REV" ] ||
+    die "the driver in $MESA_OUT is not built from Mesa $MESA_KK_REV (run mesa again)"
+  part_current mesa "$MESA_OUT/COMMIT" "$MESA_SILVER"
   # A changed server protocol would need every module replaced (checked here: a die inside
   # $(changed_modules) would only end that subshell).
   ! git -C "$SRC" diff --name-only "$WINE_REV" | grep -qx -e include/wine/server_protocol.h -e server/protocol.def ||
@@ -943,9 +964,9 @@ cmd_package() {
     [ "$copied" -gt 0 ] || die "$m: no file of it in both the bundle and the build"
     echo "replaced $m ($copied files)"; list="$list $m"
   done
-  if [ -f "$DXMT_OUT/COMMIT" ]; then package_dxmt "$lib"; dxmt=1; fi
-  if [ -f "$FEX_SILVER/COMMIT" ]; then package_fex "$lib"; fex=1; fi
-  if [ -f "$MESA_OUT/COMMIT" ]; then package_mesa "$tree/lib/external"; mesa=1; fi
+  package_dxmt "$lib"
+  package_fex "$lib"
+  package_mesa "$tree/lib/external"
   cat > "$pkg/wine/.silver-wine" <<EOF
 name=$NAME
 rev=$SILVER_ARM64_REV
@@ -971,39 +992,33 @@ EOF
     echo "All of these changes as one patch against that Wine commit: SOURCES-SILVER.patch next to this file."
     echo "To build them: apply it to that commit and build with Mach9 $MACH9_TAG's bin/build-wine.sh"
     echo "($MACH9_REPO at $MACH9_REV, WINE_SRC=<the patched source>)."
-    if [ "$dxmt" = 1 ]; then
-      git -C "$DXMT_SILVER" -c core.abbrev=12 diff --no-color "$DXMT_REF" "$(cat "$DXMT_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-DXMT.patch"
-      echo "Replaced DXMT files: dxgi, d3d10core, d3d11, winemetal (.dll) and winemetal.so, built from"
-      echo "https://github.com/athei/dxmt at $DXMT_REF with these edits (from the same place):"
-      sed -e '/^$/d' -e 's/^/  /' <<< "$ARM64_DXMT_EDITS"
-      echo "and these fixes from other projects (patches/arm64/upstream/dxmt there):"
-      list_upstream dxmt
-      echo "and these of our own (patches/arm64/own/dxmt there):"
-      list_own dxmt
-      echo "as one patch: SOURCES-SILVER-DXMT.patch. To build them: commit it on top of that commit in a clone"
-      echo "and run Mach9's bin/build-dxmt.sh with DXMT_REPO=<the clone> DXMT_REF=<the commit>."
-      echo "nvngx.dll and nvapi64.dll are Mach9's own. License of DXMT: LGPL 2.1."
-    fi
-    if [ "$fex" = 1 ]; then
-      git -C "$FEX_SRC_SILVER" -c core.abbrev=12 diff --no-color "$FEX_REF" "$(cat "$FEX_SILVER/COMMIT")" > "$pkg/wine/SOURCES-SILVER-FEX.patch"
-      echo "Replaced FEX files: libarm64ecfex, xtajit64, libwow64fex, xtajit (.dll), built from"
-      echo "https://github.com/athei/FEX at $FEX_REF with SOURCES-SILVER-FEX.patch."
-      echo "To build them: commit that patch on top of that commit in a clone and run Mach9's bin/build-fex.sh"
-      echo "with FEX_REPO=<the clone> FEX_REF=<the commit>. License: MIT (share/licenses/fex)."
-    fi
-    if [ "$mesa" = 1 ]; then
-      git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_KK_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"
-      echo "Replaced Vulkan driver: lib/external/$MESA_DRIVER (KosmicKrisp), built from"
-      if [ -s "$pkg/wine/SOURCES-SILVER-MESA.patch" ]; then
-        echo "$MESA_REPO at $MESA_KK_REV with SOURCES-SILVER-MESA.patch."
-        echo "To build it: commit that patch on top of that commit in a clone and run Mach9's bin/build-mesa.sh"
-        echo "with MESA_REPO=<the clone> MESA_REF=<the commit>. License: MIT, as Mesa (share/licenses/mesa)."
-      else
-        rm -f "$pkg/wine/SOURCES-SILVER-MESA.patch"
-        echo "$MESA_REPO at $MESA_KK_REV, unchanged."
-        echo "To build it: run Mach9's bin/build-mesa.sh with MESA_REF=<that commit> and Homebrew's bison first"
-        echo "on PATH. License: MIT, as Mesa (share/licenses/mesa)."
-      fi
+    git -C "$DXMT_SILVER" -c core.abbrev=12 diff --no-color "$DXMT_REF" "$(cat "$DXMT_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-DXMT.patch"
+    echo "Replaced DXMT files: dxgi, d3d10core, d3d11, winemetal (.dll) and winemetal.so, built from"
+    echo "https://github.com/athei/dxmt at $DXMT_REF with these edits (from the same place):"
+    sed -e '/^$/d' -e 's/^/  /' <<< "$ARM64_DXMT_EDITS"
+    echo "and these fixes from other projects (patches/arm64/upstream/dxmt there):"
+    list_upstream dxmt
+    echo "and these of our own (patches/arm64/own/dxmt there):"
+    list_own dxmt
+    echo "as one patch: SOURCES-SILVER-DXMT.patch. To build them: commit it on top of that commit in a clone"
+    echo "and run Mach9's bin/build-dxmt.sh with DXMT_REPO=<the clone> DXMT_REF=<the commit>."
+    echo "nvngx.dll and nvapi64.dll are Mach9's own. License of DXMT: LGPL 2.1."
+    git -C "$FEX_SRC_SILVER" -c core.abbrev=12 diff --no-color "$FEX_REF" "$(cat "$FEX_SILVER/COMMIT")" > "$pkg/wine/SOURCES-SILVER-FEX.patch"
+    echo "Replaced FEX files: libarm64ecfex, xtajit64, libwow64fex, xtajit (.dll), built from"
+    echo "https://github.com/athei/FEX at $FEX_REF with SOURCES-SILVER-FEX.patch."
+    echo "To build them: commit that patch on top of that commit in a clone and run Mach9's bin/build-fex.sh"
+    echo "with FEX_REPO=<the clone> FEX_REF=<the commit>. License: MIT (share/licenses/fex)."
+    git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_KK_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"
+    echo "Replaced Vulkan driver: lib/external/$MESA_DRIVER (KosmicKrisp), built from"
+    if [ -s "$pkg/wine/SOURCES-SILVER-MESA.patch" ]; then
+      echo "$MESA_REPO at $MESA_KK_REV with SOURCES-SILVER-MESA.patch."
+      echo "To build it: commit that patch on top of that commit in a clone and run Mach9's bin/build-mesa.sh"
+      echo "with MESA_REPO=<the clone> MESA_REF=<the commit>. License: MIT, as Mesa (share/licenses/mesa)."
+    else
+      rm -f "$pkg/wine/SOURCES-SILVER-MESA.patch"
+      echo "$MESA_REPO at $MESA_KK_REV, unchanged."
+      echo "To build it: run Mach9's bin/build-mesa.sh with MESA_REF=<that commit> and Homebrew's bison first"
+      echo "on PATH. License: MIT, as Mesa (share/licenses/mesa)."
     fi
     echo "After the build the home folder name in debug paths was replaced and the changed files signed ad hoc."
     echo "License: the Endfield_FineWine patches are under the GNU GPL version 3, so this package as a"

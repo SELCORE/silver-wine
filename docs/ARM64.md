@@ -470,6 +470,26 @@ athei/wine and nothing else.
 - what no game-free test can show: that it works. it only runs while a wine window hides the cursor and wine is
   the active app, so it needs the game on the screen in front of a person. the gate and the file compare can only
   say that nothing else moved
+- the first package of it was wrong, and the file compare is what caught it (MEASURED on the mac). it was built in
+  a copy of the work folder (the one a6-beta15's driver was built in). FEX's cmake trees still named the folder
+  they were copied from, so the `fex` step failed, after it had emptied its output folder as it always does first.
+  `package` then found no FEX build and took that for "no FEX of ours wanted": the package came out with mach9's
+  own FEX, without one of the twelve FEX patches (no 512 MB code buffer, no shared new buffer, none of the kill
+  fixes), under our name and with exit 0. i had told the mac to skip the failed step because i believed the folder
+  still held the FEX that a6-beta14 built. that package is deleted and was never run
+- so `package` no longer treats a part as optional. our DXMT, FEX and driver must each be built, and built from the
+  source the script makes now: the step's source function runs again (a local checkout plus the patches, as one
+  commit with fixed dates, so the same source always has the same id) and its id must be the one the build
+  recorded. missing, or left from other patches: `package` stops before it stages anything and names the step to
+  run. the driver's pin note is checked there too. `runtime/test/arm64-package-selftest.sh` tests exactly those
+  lines of the script on three tiny local repositories (no build, no network): 15 scenarios, and 14 planted breaks
+  in the script all caught, among them "a part packaged under a condition again"
+- the same compare showed that bytes depend on the build folder's name: wine's PE files carry the path (same sizes,
+  other bytes) and DXMT's winemetal.so differs in 24014 bytes of code at the same size when built in the copy
+  (same source commit; it looks like addresses that moved, nobody took it apart). so a package is
+  built in the one folder all packages were built in, and the driver, whose Mach-O UUID is what its shader cache
+  is keyed on (READ in kk_instance.c and kk_physical_device.c: LC_UUID, the options, the gpu family, the macos
+  build), has to be the same file as a6-beta15's or every install would build its shader store once more
 
 ## todo
 
@@ -499,6 +519,7 @@ checks one driver fault that upstream fixed, so the table is run before and afte
 the exit code as mach9's bundle step does (0 PASS, 1 or 3 WRONG, else NORUN). rows whose fault leaves gpu work that
 does not end (vkupdate, vkoffset, vknest, vksparse) only run with `VKHOST_GPUWAIT=1`; vkhang and vkhidden are not in
 the table and a name outside it is refused. `arm64-vk-host-selftest.sh` tests the runner with a fake compiler.
+`arm64-package-selftest.sh` tests the part check of the build script's package step (see a6-beta16).
 
 first runs, 2026-12-25, on a6-beta14's driver (the 12/19 pin `MESA_REV` 6ecb972 + mesa/0001), mach9 at 23e0ec8
 (MEASURED; the first twelve WRONG rows twice with the same verdicts, the last three once): 8 PASS (vkalias,
