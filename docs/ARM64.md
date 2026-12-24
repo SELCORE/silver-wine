@@ -70,7 +70,7 @@ a4 (2026-12-20): a3 + our own kosmickrisp (`patches/arm64/mesa`). published. the
 
 it's off unless `MESA_SHADER_CACHE_DIR` is set. the launcher (0.4.3+) sets:
 
-    MESA_SHADER_CACHE_DIR=<data folder>/cache/kosmickrisp    # made if missing; the files go into mesa_shader_cache in it
+    MESA_SHADER_CACHE_DIR=<data folder>/cache/kosmickrisp    # made if missing; the files go into mesa_shader_cache in it (mach9_shader_cache from a6-beta15 on)
     MESA_SHADER_CACHE_MAX_SIZE=1024G                         # so no real limit. mesa's default is 1G, the test clone was past that
 
 clearing = the launcher's clear button, or delete that folder while the game is closed. worth doing when the wine version changes, the old driver's files are never read again.
@@ -322,13 +322,135 @@ fresh clone at 4546029: `silver-wine-arm64-mach9-0.8.0-a6-beta14.tar.xz`, 103,89
 - cleanup pass on the four test files (four separate reads: reuse, simplification, efficiency, altitude; no verdict changed): the fault test's `SetDIBits` call is one `put()` so the setup check and the faulting call cannot drift apart, its `mem()` gives one number, writecopy got `make_file()` and `check4()` instead of the same lines twice and ten times, the memory control row no longer spins its two threads for 2 s (`0 2`). the programs print the same lines before and after on linux wine 9.0 (MEASURED; that old wine fails 12 of writecopy's 64 checks there, the same leak into the file, so the failing paths were compared too)
 - the a6-beta14 that counts (fresh clone at 4546029, 2026-12-25 00:20 to 00:38, all MEASURED on the mac): gate selftest all ok on bash 3.2.57 (170 s). `GATE_PRESSURE=1` ends in 10 s with "stopped before the first prefix: memory pressure level 1, the limit is 1", exit 9, no prefix folder; the default limit passes. the mach9 smoke set as before (only fex alias_view_rx fails, the known answer-off limit). writecopy from the refactored source prints line for line what the first a6-beta14 printed, 69 of 69 on three arches. main-quit 30 of 30 exit 42. full gate with `GATE_INFO=1`: 47 of 47 gating rows, no informational failure, 582 s, 101 build warnings, kill-8b waited 2 of 40; memory pressure normal in all 57 samples of the sampler beside it, swap at most 1.6 GB (the old fault test took it to 17-26 GB), free disk never under 36 GB. the fault test in that prefix: 5,750,771 faulting calls in 20 s on x86_64 (working set 30 to 37 MB), 7,123,745 on arm64 (26 to 29 MB), control caught at 802 MB. file compare against the first a6-beta14: 2045 files each, 36 differ: `ntdll.so` (code, same size: the second form of 0018), `SOURCES-SILVER.patch` (the new hunk) and `SOURCES-SILVER.txt`, and 33 with build stamps only. the kosmickrisp driver and vkd3d-proton are byte-identical to a6-beta13's, so the shader caches carry over
 
+a6-beta15 (2026-12-25, built first as a6-beta15-c1 and then under its own name, not uploaded, not started with the
+game; the last entry of this list has the final build): a6-beta14
+with a newer vulkan driver and nothing else. wine, fex, dxmt and vkd3d-proton stay as they are, so the driver is the
+only binary that differs.
+
+- the driver is athei/mesa macos-patched of 2026-12-24 (`MESA_KK_REV` 446b875) instead of the 12/19 pin + our disk
+  cache patch. upstream has a disk cache of its own now (the same idea, plus the macos build, gpu family and driver
+  options in the key), so `patches/arm64/mesa` is empty. wine is still built against `MESA_REV`
+- why: the 15 WRONG rows in "host vulkan checks" below are faults upstream fixed after our pin. they are the
+  fail-before list: the candidate has to turn them into PASS, and the rows that wait on the gpu can only run on it
+- for an install: same settings (`MESA_SHADER_CACHE_DIR`, `MESA_SHADER_CACHE_MAX_SIZE`), the files go into
+  `mach9_shader_cache` in that folder instead of `mesa_shader_cache`. the launcher sizes, clears and (when a wine
+  with another driver file is installed) throws away the folder as a whole (READ in launcher main 5cd5c6d), so it
+  needs no change, but every install builds its shader store again once after this update
+- without `MESA_SHADER_CACHE_DIR` the new driver keeps a cache in `~/.cache/mach9_shader_cache` (ours was off then).
+  the gate runs wine with a home folder inside its own output folder and the vk runner turns the cache off
+- build: this mesa's host tools have a bison grammar that macos's bison 2.3 can't build and the mesa script of
+  `MACH9_REV` names a bison only for the driver stage, so the `mesa` step puts homebrew's bison first on PATH (mach9
+  fixed its script the same day, 3dadff0). `package` refuses a driver left in the build folder from another pin.
+  checked with a fake build script in the cloud: 9 cases, and 8 planted breaks all caught
+- built on the mac in a copy of a6-beta14's work folder, `mesa` then `package` only (MEASURED): the mesa step 56 s
+  (bison 3.8.2 found, build caches warm), package 2 min 19 s, 104,065,224 bytes. against the a6-beta14 package:
+  2044 files instead of 2045 (SOURCES-SILVER-MESA.patch is gone), 3 differ: the driver (9,422,496 -> 9,546,176 bytes,
+  "Mesa 27.0.0-devel (git-446b8757b4)", the same 10 libraries in `otool -L`) and the two note files. every wine, fex
+  and dxmt file is byte-identical
+- host vulkan checks on it (MEASURED): 23 of 23 plain rows PASS where a6-beta14's driver has 8 PASS and 15 WRONG, and
+  the rows that wait on the gpu, run one at a time on this driver only, pass too (vksparse, vkoffset plain and robust,
+  vkupdate: 0 of 5000 dispatches read a list from before the update, vknest). nothing visible happened on the mac
+- speed, for what three small programs can say (7 runs each, old and new alternating, medians): vkatomic64umax
+  2.64 -> 2.06 ms and 0.24 -> 0.36 ms for its two cases (the samples overlap), vkatomic64 8/7/5/21 -> 8/6/7/21 ms,
+  vkatomic64lanes the same within 1 ms in all 17 cases. no difference that stands out; the game was not measured
+- the driver's own disk cache, the runner's `diskcache` row (MEASURED): PASS on the candidate. four runs of
+  vkstoreorder on one cache folder say "hits = 0, misses = 160" three times (first, another driver option, a robust
+  device) and "hits = 80, misses = 0" for the second process; the folder holds only `mach9_shader_cache` (170 entries,
+  3 MB), and pipeline cache data loaded from a file adds no shader files. on a6-beta14's driver the row is WRONG in
+  its first run already (vkstoreorder itself is wrong there). the runner's selftest (20 scenarios) passes on bash
+  3.2.57 with both TMPDIR forms; 37 planted breaks all caught in the cloud
+- mach9's `smoke/vulkan.c` under wine (no window): x86_64 and i686 find the device on both packages, exit 0
+- full gate on the candidate with `GATE_INFO=1` (MEASURED): 46 of 47 gating rows, no informational failure, 625 s.
+  the one failure is `gdikill-i686`, "the GDI probe stopped" after 14238 kills with every check line stuck. not the
+  driver: the wine files are byte-identical to a6-beta14's, the test uses no vulkan, and the same test fails the same
+  way on a6-beta14 in 1 of 20 i686 runs (after 14718 kills; x64 0 of 10). so a6-beta14's "47 of 47" had a row in it
+  that fails about one i686 run in twelve (2 of 24)
+- what that failure is, is not known yet. the old test could not say: every check was a new thread, and a new thread
+  needs the loader's lock and the heap to start, so "all stuck" fits a killed thread that left the process heap's lock
+  (windows does the same, not our subject), one killed while it was starting (the loader's lock, same), and a fault
+  of ours alike. the test also killed threads 1-3 ms after CreateThread without knowing whether they had begun
+- so the test is rewritten (g8): a thread is killed only once it runs its gdi work; after every round, with the
+  handles of the killed threads still open, it reads the owner of the process heap's lock, and if one of them owns it
+  the run says "not judged" and exits with 43; on any other hang, threads made before the first kill say which steps
+  still work, and the list ends with the heap lock's owner and count. it also counts the step each thread was in when
+  it was killed and fails if the kills did not spread. the gate has a rule for it (`judged:<re>`, shared with the
+  kill-scan rows: at least one judged run, every judged run passes, a lane without one gets up to two more runs) and
+  two control rows, `gdikill-deadctl` (a thread that holds the heap's lock is killed: must say not judged) and
+  `gdikill-livectl` (that thread stays alive: must fail)
+- checked in the cloud so far, on debian's wine 9.0, which has none of our kill patches and runs only the x86_64
+  build (MEASURED): the plain mode
+  fails in the first round in 5 of 5 runs with "HeapLock ok, new thread starts ok, heap lock free" and the
+  gdi steps stuck, which is the fault 0014 and 0017 fix; the two controls come out as meant; 8 planted breaks in the
+  program are all caught by one of the controls, 15 in the gate's rule by its selftest (45 scenarios). not yet run
+  on the mac, so how often a real run is "not judged" and whether the 1 in 12 was the heap's lock is still open
+- g8 on the mac (MEASURED, a6-beta14): the controls come out as meant on both arches (the heap lock's owner is found
+  at +0xe0 and +0x84); a6-beta11, the last package without 0014 and 0017, fails in the first round in 6 of 6 runs
+  with the heap's lock free and the gdi steps stuck, never "not judged"; a planted break of the spread check is
+  caught; the plain mode passes 40 of 40 i686 runs and 10 of 10 x64, none not judged, kills in 25 of the 25 steps
+  every time. with the old test's rate (2 of 24) 40 clean runs would be a 3% chance, so the old failures most likely
+  were kills of threads that had not begun (the loader's lock or the heap, as on windows); that is INFERRED, the old
+  test's output can't show it, and it doesn't explain why both came late in the run
+- full gate on the candidate with g8, `GATE_INFO=1` (MEASURED): 49 of 49 gating rows, no informational failure, 598 s,
+  memory pressure normal in all samples
+- one thing i had wrong for an hour: i took the handle table for the cause (65536 entries, the test never deleted
+  what a killed thread had made, and i guessed 4.5 objects per kill, which put the table's end at 14500 kills, right
+  where the two failures were). the counted steps of the g8 runs give 3.7 to 4.0 objects per kill, so the table
+  fills around kill 16400 to 17700: after both failures, so not their cause. it is still a weakness of the test:
+  the last few hundred to 1600 kills of every run met a full table, where every create returns NULL at once (on
+  debian's wine 9.0 a program gets 65468 objects, then NULL with error 0, MEASURED). so g9: each thread notes what
+  it has made, a thread made before the first kill deletes what the killed ones left after every round, and the
+  probe fails the run when a call of its own fails. third control row, `gdikill-fullctl`: without the deleting the
+  probe must see the table fill up. 50 gating rows, 46 selftest scenarios
+- g9 on the mac so far (MEASURED, a6-beta14, x86_64): 18000 kills pass and the sweeper deleted 69659 objects, 3.8 per
+  kill. that is more than the table holds, so without it the table did fill, around kill 17000; peak memory 1119 MB
+  instead of 1284. the first form of control 4 was broken: it also started the thread of controls 2 and 3 that sits
+  on the heap's lock, so it hung in the first round, 6 of 6. the mac run and the code review found it at the same
+  time; the cloud run had shown the same hang and i read it as the stock wine's own fault without looking at the
+  list. fixed, with the two other review findings: the wait for that thread has a limit now, and `package` takes a
+  driver only if it was built from the pin itself or the one commit the mesa step puts on it (it took anything
+  that had the pin in its past; the fake-build harness has the case now, 11 cases, 10 planted breaks all caught)
+- control 4 on the mac after the fix (MEASURED, a6-beta14): 6 of 6 runs end "control ok"; the probe sees a call fail
+  after 16176 to 16422 kills on both arches. that is where the table fills, after both old failures. with the sweep
+  18000 kills pass on both arches and 68672 / 69418 objects are deleted (3.8 per kill). planted breaks: with the
+  sweep off the probe fails the run after 16392 kills (exit 8); with the old `ks>=2` the control hangs in the first
+  round; with the probe's own check off, control 4 did not reach its "saw no call fail" end: after 35994 kills, some
+  19600 of them on a full table, a killed thread left the heap's lock and the run said not judged. that is the
+  full table's side effect seen once (the threads sit in the heap then), and for the gate a control row without a
+  judged run fails all the same. the row's target went from 40000 to 24000 kills so a blind control ends sooner
+- cleanup pass before main (four reviewers): the mesa step writes a note of the pin it built from once its build is
+  checked, and `package` compares that note as text instead of reading git history back. the form before it ended
+  the script without a word when the clone had never seen the pin (`set -e` on a plain assignment), which is the
+  commonest stale case; the harness has it now and the committed form failed it (11 cases, 12 planted breaks all
+  caught). the vk runner's `run` and `passed` are one function again (a global flag sat between them). the gate's
+  retry is in the loop head. the test program reads kstyle once into named flags (the control 4 bug was a raw
+  `ks>=2`). the selftest's fake program prints only lines the real one has. in the cloud: both selftests pass
+  (46 and 20 scenarios), planted breaks 19 of 19 for the gate rule, 39 of 39 for the runner, 8 of 8 for the program
+- the final build (MEASURED on the mac, one fresh clone at the commit of that cleanup): both selftests pass on
+  bash 3.2 (46 and 20 scenarios). `package` alone in the old work folder refuses ("not built from Mesa 446b875...
+  (run mesa again)", no package written), then `mesa` (4 s, nothing to rebuild) and `package` (2 min 14 s) give
+  silver-wine-arm64-mach9-0.8.0-a6-beta15.tar.xz, 104,067,872 bytes, sha256
+  1098b4cad822aac826b5e3c4ce3ef8eb0ce92695cc48ba31a5778a39778247b1. against a6-beta14: 2044 files for 2045 (the
+  mesa patch note is gone), three differ: the driver and the two notes. against a6-beta15-c1: only the two notes,
+  the driver is the same bytes. checks on it:
+  - vk runner: 23 plain rows and `diskcache` PASS in one run, then the wait rows one at a time (vksparse, vkoffset
+    twice, vkupdate, vknest) all PASS
+  - gdi kill test: on a6-beta11 4 of 4 runs fail (exit 3, heap lock free; they stop in the deleting step now or in
+    the probe), on a6-beta15 20 of 20 i686 and 10 of 10 x86_64 runs of 18000 kills pass, none not judged, kills in
+    25 of 25 steps (24 once), 3.8 objects deleted per kill, peak memory 2.3 to 2.9 GB i686 and 1.1 GB x86_64
+  - full gate with the informational rows: exit 0, 613 s, 50 of 50 gating rows, no informational failure, memory
+    pressure normal in all 60 samples
+  - mach9's wine-side smoke set: the same as a6-beta14 (all pass but fex alias_view_rx, which is known and off by
+    default here; main-quit 30 of 30)
+  - no cache folder appeared in the home folder
+  not measured: anything in the game. the driver has never run under it
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
 - port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata, vram, encoder_hold edits)
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
 - next wine-only candidate: athei/wine f4e66b8 (2026-12-23), winemac checks the cursor on the screen every 0.25 s while the game hides it and sets the blank one again. macos can show the arrow while appkit still records the blank cursor, also with the pointer at rest, which is the "mac cursor shows during pad play" report. applies to `WINE_REV` with offsets (READ, dry run on the two plain files; not built)
-- the driver step (kosmickrisp from the 12/19 pin to athei/mesa's head, rebased twice since): upstream now has its own disk cache (the idea of our mesa/0001, plus the macos build, gpu family and driver options in the key, and a directory of its own, `mach9_shader_cache`), so mesa/0001 goes and the launcher's cache folder code has to follow. it also has "kk: Hash all the graphics state the shaders are built from", which our pin lacks: two pipelines that differ only in depth clip/clamp, attachment maps, alpha to coverage or lines get one cache key, and one is built from the other's shaders. stock mach9 only looks up when the app passes a pipeline cache; with mesa/0001 on (the launcher sets `MESA_SHADER_CACHE_DIR`) every pipeline is looked up, so our builds are more exposed (READ; whether the game has such a pair is not known). mach9's `smoke/vkclipcache.c` is the test, `runtime/test/arm64-vk-host.sh` runs it and 21 more of mach9's host checks on a package
+- the driver step is the a6-beta15 candidate above. one thing it fixes that our own patch made worse: the 12/19 pin lacks "kk: Hash all the graphics state the shaders are built from", so two pipelines that differ only in depth clip/clamp, attachment maps, alpha to coverage or lines get one cache key and one is built from the other's shaders. stock mach9 only looks up when the app passes a pipeline cache; with our disk cache patch on (the launcher sets `MESA_SHADER_CACHE_DIR`) every pipeline is looked up, so a4 to a6-beta14 are more exposed (READ; whether the game has such a pair is not known). mach9's `smoke/vkclipcache.c` is the test and it fails on a6-beta14 (MEASURED, below)
 
 ## the gate
 

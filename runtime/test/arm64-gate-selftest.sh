@@ -22,6 +22,10 @@ echo "$(date +%s) $*" >>"${FAKE_STARTS:-/dev/null}"
 M=${FAKE_STARTS%/starts}   # cnt-boot and cnt-run: how far this gate run has come (the fake pressure reading looks)
 if [ "$1" = wineboot ]; then : >"$M/cnt-boot"; [ "${FAKE_NOBOOT:-}" = 1 ] && exit 1; mkdir -p "$WINEPREFIX/drive_c/windows/system32"; echo x >"$WINEPREFIX/drive_c/windows/system32/kernel32.dll"; exit 0; fi
 : >"$M/cnt-run"   # a test program is running now
+nth() { c=$(( $(cat "$M/cnt-$1" 2>/dev/null || echo 0) + 1 )); echo $c >"$M/cnt-$1"; }   # c: which run of this kind this is
+# the two ends of gdi-kill-probe that the gate reads, as the program prints them
+gdi_nj() { echo "gdikill: not judged: a killed thread left the process heap's lock owned, as on Windows (12 kills before it); exit with 43"; exit "${1:-43}"; }
+gdi_hang() { echo "hang: the GDI probe stopped (round 1, 12 kills, 5 s)"; echo "FAIL hang: the GDI probe stopped, and no killed thread owns the process heap's lock (see the list)"; exit 3; }
 e=$1; shift; a="$*"
 case "$e $a" in
   kill-*" 9"|kill-*" 10") m=${a##* }; if [ "$m" = 9 ] && [ "${FAKE_HL_NO:-}" != 1 ]; then echo "mode 9: orphaned heap lock yes (+0xd0); exit with 42"
@@ -38,7 +42,7 @@ case "$e $a" in
       [ "${FAKE_8B_NEG:-}" = 1 ] && [ "$ri" = 0 ] && { echo "W process heap: no lock owned by the killed thread 1 in the first 4 KiB" >"$KILL2_MARKFILE"; exec sleep 60; }
       if [ "$ri" = 1 ]; then echo "W process heap: a lock at +0xd0 is owned by the killed thread 1 (recursion 1, lockcount 1)" >"$KILL2_MARKFILE"; exec sleep 60; fi
       echo "kill2 mode 8: 1 calls, wait ok, exiting"; exit 0; fi ;;
-  kill-*" 7") if [ -n "${FAKE_SCAN_NJ:-}" ]; then cf=$M/cnt-scan; c=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo $c >"$cf"
+  kill-*" 7") if [ -n "${FAKE_SCAN_NJ:-}" ]; then nth scan
       if [ "$FAKE_SCAN_NJ" = all ] || [ $c = 1 ]; then echo "scan: not judged: the killed thread left the process heap's lock; exit with 43"; exit 43; fi; fi
     echo "kill2 mode 6: 1 calls, wait ok, exiting"; echo "scan: thread 1 cvwait suspend 0, context ok, others ran 5"
     [ "${FAKE_STUCK:-}" = 1 ] && echo "scan: thread 2 evwait suspend 0, context STUCK, others ran 0"; exit 0 ;;
@@ -56,7 +60,18 @@ case "$e $a" in
   hostgrain.exe*) echo "case $a stale 0 of 200"; echo done; exit 0 ;;
   swrule.exe*) if [ -n "${WINE_SILVER_SHARED_WRITE:-}" ]; then echo "wrong 0 of 8"; else echo "answer off (class unknown)"; fi; exit 0 ;;
   killwake*) exit 0 ;;
-  gdikill*) echo "ok 18000 kills, 30 rounds, 40 s, probe 9"; exit 0 ;;
+  gdikill*" 2") if [ "${FAKE_DEADCTL:-}" = 1 ]; then echo "ok 600 kills, 100 rounds, 3 s, probe 9, kills in 25 of the 25 steps"; exit 0; fi
+    gdi_nj ;;
+  gdikill*" 3") [ "${FAKE_LIVECTL:-}" = 1 ] && gdi_nj
+    gdi_hang ;;
+  gdikill*" 4") if [ "${FAKE_FULLCTL:-}" = 1 ]; then echo "FAIL control: 18000 kills without the sweep and the probe saw no call fail"; exit 7; fi
+    echo "control ok: without the sweep the probe saw a call fail after 14506 kills: CreateCompatibleDC"; exit 0 ;;
+  gdikill*) if [ -n "${FAKE_GDI_NJ:-}" ]; then nth gdi
+      if [ "$FAKE_GDI_NJ" = all ] || [ $c -le "$FAKE_GDI_NJ" ]; then
+        [ "${FAKE_GDI_NJ_SILENT:-}" = 1 ] && exit "${FAKE_GDI_NJ_RC:-43}"
+        gdi_nj "${FAKE_GDI_NJ_RC:-43}"; fi; fi
+    [ "${FAKE_GDI_HANG:-}" = 1 ] && gdi_hang
+    echo "ok 18000 kills, 3000 rounds, 27 s, probe 9, kills in 25 of the 25 steps"; exit 0 ;;
   tryfault*" 2") echo "conversion check: 16 lines, first pixel 5a5a5a"
     [ "${FAKE_MEM_BLIND:-}" = 1 ] && { echo "memory: not measured, the working set reads 0"; echo "control: the memory check did not fire"; exit 0; }
     echo "FAIL memory: working set 40 MB at the start, peak 810 MB (limit: 512 MB more)"; exit 5 ;;
@@ -109,7 +124,19 @@ scenario control-no-crash 'FAKE_NOCRASH=1\n' 'GATE_ONLY=mmguard' 1 '^mmguard +ga
 scenario 8b-other 'FAKE_OTHER=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2 GATE_REPS=1' 3 '^kill-8b-x64-m8 +info FAIL 2 runs, 2 hung WITHOUT an orphaned heap lock;informational failures: 1'
 scenario 8b-no-lock 'FAKE_8B_NEG=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL 4 runs, 2 hung WITHOUT an orphaned heap lock.*, 2 on the orphaned lock;informational failures: 1'
 scenario scan-not-judged 'FAKE_SCAN_NJ=1\n' 'GATE_ONLY=scan-x64' 3 '^kill-scan-x64 +gate PASS 1 of 1 judged, 1 not judged'
-scenario scan-none-judged 'FAKE_SCAN_NJ=all\n' 'GATE_ONLY=scan-x64' 1 '^kill-scan-x64 +gate FAIL no judged run: 2 not judged'
+scenario scan-none-judged 'FAKE_SCAN_NJ=all\n' 'GATE_ONLY=scan-x64' 1 '^kill-scan-x64 +gate FAIL no judged run: 4 not judged'
+# the gdi kill rows have one run: a run that is not judged is run again, twice at most
+scenario gdi-not-judged 'FAKE_GDI_NJ=1\n' 'GATE_ONLY=gdikill-x64' 3 '^gdikill-x64 +gate PASS 1 of 1 judged, 1 not judged'
+scenario gdi-twice-not-judged 'FAKE_GDI_NJ=2\n' 'GATE_ONLY=gdikill-x64' 3 '^gdikill-x64 +gate PASS 1 of 1 judged, 2 not judged'
+scenario gdi-none-judged 'FAKE_GDI_NJ=all\n' 'GATE_ONLY=gdikill-x64' 1 '^gdikill-x64 +gate FAIL no judged run: 3 not judged'
+# not judged takes both: the line and the exit code
+scenario gdi-nj-other-exit 'FAKE_GDI_NJ=all\nFAKE_GDI_NJ_RC=3\n' 'GATE_ONLY=gdikill-x64' 1 '^gdikill-x64 +gate FAIL 0 of 1 judged runs passed'
+scenario gdi-43-no-line 'FAKE_GDI_NJ=all\nFAKE_GDI_NJ_SILENT=1\n' 'GATE_ONLY=gdikill-x64' 1 '^gdikill-x64 +gate FAIL 0 of 1 judged runs passed'
+scenario gdi-hang 'FAKE_GDI_HANG=1\n' 'GATE_ONLY=gdikill-i686' 1 '^gdikill-i686 +gate FAIL 0 of 1 judged runs passed'
+scenario gdi-hang-after-nj 'FAKE_GDI_NJ=1\nFAKE_GDI_HANG=1\n' 'GATE_ONLY=gdikill-x64' 1 '^gdikill-x64 +gate FAIL 0 of 1 judged runs passed.*1 not judged'
+scenario gdi-deadctl-blind 'FAKE_DEADCTL=1\n' 'GATE_ONLY=gdikill' 1 '^gdikill-deadctl +gate FAIL;^gdikill-livectl +gate PASS;^gdikill-x64 +gate PASS'
+scenario gdi-fullctl-blind 'FAKE_FULLCTL=1\n' 'GATE_ONLY=gdikill' 1 '^gdikill-fullctl +gate FAIL;^gdikill-deadctl +gate PASS;^gdikill-livectl +gate PASS'
+scenario gdi-livectl-excused 'FAKE_LIVECTL=1\n' 'GATE_ONLY=gdikill' 1 '^gdikill-livectl +gate FAIL;^gdikill-deadctl +gate PASS'
 scenario out-no-parent '' "GATE_OUT=$F/no-such-folder/out" 2 "GATE_OUT's parent folder is missing"
 scenario 8b-crash 'FAKE_8B_CRASH=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL .* exited with an error;informational failures: 1'
 scenario heaplock-missed 'FAKE_HL_NO=1\n' 'GATE_ONLY=heap' 1 '^heaplock-x64 +gate FAIL 0 of 2;^heaplock-a64 +gate FAIL;^heapnolock-x64 +gate PASS;partial run \(GATE_ONLY=heap\): 6 of [0-9]+ gating cases ran'
@@ -175,6 +202,11 @@ arm64-kill-unixcall.c|"mode %d: orphaned heap lock yes (+0x%x); exit with 42\n"
 arm64-kill-unixcall.c|"mode %d: orphaned heap lock no; exit with 42\n"
 arm64-kill-unixcall.c|"W process heap: a lock at +0x%x is owned by the killed thread %lu (
 arm64-kill-unixcall.c|out_raw("scan: not judged: the killed thread left the process heap's lock; exit with 43\n"); ExitProcess(43);
+gdi-kill-probe.c|raw("gdikill: not judged: a killed thread left the process heap's lock owned, as on Windows (%ld kills before it); exit with 43\n",k); TerminateProcess(GetCurrentProcess(),43);
+gdi-kill-probe.c|raw("FAIL hang: %s, and no killed thread owns the process heap's lock (see the list)\n",what); TerminateProcess(GetCurrentProcess(),3);
+gdi-kill-probe.c|raw("ok %ld kills, %ld rounds, %lu s, probe %ld, kills in %d of the %d steps\n"
+gdi-kill-probe.c|raw("control ok: without the sweep the probe saw a call fail after %ld kills: %s\n"
+gdi-kill-probe.c|raw("FAIL a GDI call of the probe failed after %ld kills: %s (is the handle table full?)\n"
 arm64-kill-unixcall.c|wait %s, exiting\n"
 arm64-kill-unixcall.c|context %s, others ran %ld\n"
 arm64-kill-unixcall.c|w==0?"ok":"STUCK"

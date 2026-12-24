@@ -68,8 +68,10 @@ fails=0; infofails=0; summary=(); ran=0; total=0; lanepids=()
 #          crash        a control that must not exit cleanly
 #          caught       a control whose wrong result must be reported: a FAIL line, any exit code
 #          8b           see the case
-#          scan         re:exiting, but a run that says "scan: not judged" and exits with 43 (the killed thread left the
-#                       process heap's lock, so the scan's own output could not run) is not judged; at least one run must be
+#          judged:<re>  re:<re>, but a run that says "<its name>: not judged" and exits with 43 is not judged: a killed
+#                       thread left the process heap's lock owned, which Windows does too, and the test could not go on.
+#                       At least one run must be judged and every judged run must pass. A lane that ends without a
+#                       judged run gets up to two more runs
 # Each block says where its expectation comes from: "a6-beta13" = a count measured on that package (2026-12-24) before
 # the case became a row here; "by design" = what the test is for. The table as it was then passed on a6-beta13 in two
 # full runs (docs/ARM64.md); main-quit, which a6-beta13 fails, and the fault test's present form came with a6-beta14.
@@ -100,8 +102,8 @@ kill-8a-a64-m6  |gate|L|R|20|KILL2_8A=1|kill-a64.exe 6|8a
 # after a kill in a unix call every other thread must still take a suspend (own/wine 0015). a6-beta13: 0 of 16 stuck.
 # The kill can leave the process heap's lock owned, as Windows does; the scan then could not print. Such a run says so with
 # a raw write right after the kill and exits with 43 before any heap use: not judged, and counted in the table.
-kill-scan-x64   |gate|1|R|40|KILL2_SCAN=1|kill-x64.exe 7|scan
-kill-scan-a64   |gate|1|R|40|KILL2_SCAN=1|kill-a64.exe 7|scan
+kill-scan-x64   |gate|1|R|40|KILL2_SCAN=1|kill-x64.exe 7|judged:exiting
+kill-scan-a64   |gate|1|R|40|KILL2_SCAN=1|kill-a64.exe 7|judged:exiting
 # code changed through a second view (own/wine 0011 v2). With WINE_SILVER_SHARED_WRITE unset (the default) s, t, l, m run
 # stale code: the known limit, expected. With the variable on they must pass. x and y pass either way (y prints its
 # known-limit line and passes): a6-beta13. rwx-* are modes S, M, X and L, the same on one RWX page, the plain write-trap
@@ -139,14 +141,26 @@ hostgrain-t     |info|1|1|60||hostgrain.exe t|re:took a trap fault
 swrule-on       |gate|1|1|60|WINE_SILVER_SHARED_WRITE=1|swrule.exe|re:^wrong 0 of
 swrule-off      |gate|1|1|60||swrule.exe|re:^answer off
 # killed threads must not leave ntdll, gdi32/win32u or winemac locks taken (fex 0009, own/wine 0010, 0014, 0017).
-# killwake: every killed waiter ends and the waker keeps going. gdi-kill-probe: 18000 kills and the probe never stops.
+# killwake: every killed waiter ends and the waker keeps going. gdi-kill-probe: 18000 kills and the probe never stops;
+# a run in which a killed thread still owns the process heap's lock (as on Windows) is not judged. The test's earlier
+# form failed with everything stuck in 2 of 24 i686 runs on 2026-12-25 (after 14238 and 14718 kills; x64 0 of 10) and
+# could not say why; it also killed threads that had not begun (the loader's lock, the heap). The form that kills
+# only threads at their work: 40 of 40 i686 runs and 10 of 10 x64 on a6-beta14, none not judged.
+# gdikill-deadctl and gdikill-livectl are the controls of the heap reading: the first kills a thread that holds the
+# heap's lock and must come out as not judged, the second leaves that thread alive and must fail.
+# The test deletes what the killed threads left (some 4 objects a kill by the counted steps; the handle table holds
+# 65536, so 18000 kills came close to filling it) and its probe fails the run when a call of its own fails.
+# gdikill-fullctl is the control of both: without the deleting the probe must see the table fill up.
 # try-fault-suspend: no wrong server reply, no stall, and its own working set stays flat (tryfault-memctl is the
 # control of that memory check: it touches 768 MB and must be caught). By design (passed before in the a6-beta10 regression runs:
 # killwake, gdi-kill-probe 6 of 6 per arch, try-fault-suspend in its earlier form).
 killwake-x64    |gate|1|1|120||killwake-x64.exe|rc:0
 killwake-i686   |gate|1|1|120||killwake-i686.exe|rc:0
-gdikill-x64     |gate|1|1|330||gdikill-x64.exe 18000 300|re:^ok [0-9]+ kills
-gdikill-i686    |gate|1|1|330||gdikill-i686.exe 18000 300|re:^ok [0-9]+ kills
+gdikill-x64     |gate|1|1|330||gdikill-x64.exe 18000 300|judged:^ok [0-9]+ kills
+gdikill-i686    |gate|1|1|330||gdikill-i686.exe 18000 300|judged:^ok [0-9]+ kills
+gdikill-deadctl |gate|1|1|60||gdikill-x64.exe 600 40 2|rcre:43:^gdikill: not judged
+gdikill-livectl |gate|1|1|60||gdikill-x64.exe 600 40 3|rcre:3:^FAIL hang
+gdikill-fullctl |gate|1|1|330||gdikill-x64.exe 24000 300 4|judged:^control ok: without the sweep
 tryfault-x64    |gate|1|1|60||tryfault-x64.exe 20 1|re:^ok:
 tryfault-a64    |gate|1|1|60||tryfault-a64.exe 20 1|re:^ok:
 tryfault-memctl |gate|1|1|60||tryfault-x64.exe 0 2|caught
@@ -234,7 +248,7 @@ run() { # <prefix> <limit s> <environment words> <program> [args]
   else wait $pid; r=$?; tr -d '\r' <"$o"; echo "rc $r"; fi
   rm -f "$o"; server "$p" -k; true
 }
-judge() { # <pass rule> <output>: exit 0 when this run passed (8b and scan have more than two outcomes: see verdict)
+judge() { # <pass rule> <output>: exit 0 when this run passed (8b and judged have more than two outcomes: see verdict)
   local rule=$1 o=$2 last; last=$(printf '%s\n' "$o" | tail -1)
   case $last in "rc "*) ;; *) return 1;; esac   # HANG or STOPPED
   case $rule in
@@ -250,7 +264,7 @@ judge() { # <pass rule> <output>: exit 0 when this run passed (8b and scan have 
   esac
 }
 # verdict <pass rule> <output> <marker file or "">: prints this run's verdict word. pass or fail; 8b: pass, windows or
-# other; scan: pass, fail or nojudge
+# other; judged: pass, fail or nojudge
 verdict() {
   local rule=$1 o=$2 mk=$3 last; last=$(printf '%s\n' "$o" | tail -1)
   case $rule in
@@ -258,8 +272,8 @@ verdict() {
         # the positive line only: the negative one reads "no lock owned by the killed thread"
         elif [ "$last" = HANG ] && grep -qE '^W process heap: a lock at \+0x[0-9a-f]+ is owned by the killed thread' "$mk" 2>/dev/null; then echo windows
         else echo other; fi ;;
-    scan) if [ "$last" = "rc 43" ] && printf '%s\n' "$o" | grep -q '^scan: not judged'; then echo nojudge
-          elif judge re:exiting "$o"; then echo pass; else echo fail; fi ;;
+    judged:*) if [ "$last" = "rc 43" ] && printf '%s\n' "$o" | grep -qE '^[a-z0-9]+: not judged'; then echo nojudge
+          elif judge "re:${rule#judged:}" "$o"; then echo pass; else echo fail; fi ;;
     *) if judge "$rule" "$o"; then echo pass; else echo fail; fi ;;
   esac
 }
@@ -283,12 +297,14 @@ while IFS='|' read -r id kind lanes runs lim ev cmd rule; do
   nl=1; [ "$lanes" = L ] && nl=$LANES; nr=$runs; [ "$runs" = R ] && nr=$REPS
   lanepids=()
   for ((j = 0; j < nl; j++)); do
-    ( for ((i = 0; i < nr; i++)); do
+    # what makes a run unjudgeable is rare and not the row's subject: a lane without a judged run goes on, twice at most
+    ( got=0
+      for ((i = 0; i < nr || (nr > 0 && got == 0 && i < nr + 2); i++)); do
         stopping && break
         e=$ev; mk=""; [ "$rule" = 8b ] && { mk=$OUT/mk/$id-$j-$i; e="$e KILL2_MARKFILE=$mk"; }
         o=$(run "$OUT/pfx$j" "$lim" "$e" "${prog[@]}")
         stopping && break   # STOPPED, or GATE_PRECHECK said stop inside this run: not a result
-        v=$(verdict "$rule" "$o" "$mk")
+        v=$(verdict "$rule" "$o" "$mk"); [ "$v" = nojudge ] || got=1
         case $v in fail|other) { printf '%s\n' "$o"; [ -z "$mk" ] || { echo "-- marker file"; cat "$mk" 2>/dev/null; }; } >"$OUT/log/$id-$v-$j-$i.txt";; esac
         printf '%s\n' "$o" | grep -q 'orphaned heap lock yes' && v="$v orphan"
         echo "$v"
@@ -308,7 +324,7 @@ while IFS='|' read -r id kind lanes runs lim ev cmd rule; do
     win=$(count '^windows'); oth=$(count '^other')
     if [ "$oth" = 0 ]; then result "$id" "$kind" INFO "$n runs, $win waited on the heap lock the killed thread left (Windows does the same)"
     else result "$id" "$kind" FAIL "$n runs, $oth hung WITHOUT an orphaned heap lock or exited with an error (log/$id-other-*.txt), $win on the orphaned lock"; fi
-  elif [ "$rule" = scan ]; then
+  elif [ "${rule%%:*}" = judged ]; then
     nj=$(count '^nojudge'); jd=$((n - nj)); x="$nj not judged (runs whose kill left the heap lock owned)"
     if [ "$jd" = 0 ]; then result "$id" "$kind" FAIL "no judged run: $x"
     elif [ "$ok" = "$jd" ]; then result "$id" "$kind" PASS "$ok of $jd judged, $x"
