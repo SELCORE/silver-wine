@@ -444,12 +444,28 @@ only binary that differs.
   - no cache folder appeared in the home folder
   not measured: anything in the game. the driver has never run under it
 
+a6-beta16 candidate (2026-12-25, source only so far: not built, not run): a6-beta15 with one more wine fix from
+athei/wine and nothing else.
+
+- `upstream/wine/0010` (f4e66b8, 2026-12-23, as it is): macos can show the arrow while appkit still records the
+  blank cursor, also with the pointer at rest and no event that tells wine (pad play), so the mac cursor stayed
+  over a game that hides it. every 0.25 s, while the game hides the cursor and wine is the active app, winemac
+  compares the cursor on the screen with its blank one (by image size, no system cursor has that size) and sets
+  the blank one again when the pointer is over a wine window. this is the "mac cursor shows during play" report;
+  the x86_64 wine has its own `silver_cursor_hold` for it, the arm64 one had nothing
+- fit (MEASURED in the cloud, the `patch` step on a fresh tree): upstream's diff applies after `upstream/wine/0003`
+  with offsets only (45 lines), the file here is that diff made again at its place, and every later edit and
+  patch of ours still applies (55 applied lines, exit 0). against the tree before it only the lines of this patch
+  are new, in cocoa_app.h and cocoa_app.m
+- what no game-free test can show: that it works. it only runs while a wine window hides the cursor and wine is
+  the active app, so it needs the game on the screen in front of a person. the gate and the file compare can only
+  say that nothing else moved
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
 - port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata, vram, encoder_hold edits)
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
-- next wine-only candidate: athei/wine f4e66b8 (2026-12-23), winemac checks the cursor on the screen every 0.25 s while the game hides it and sets the blank one again. macos can show the arrow while appkit still records the blank cursor, also with the pointer at rest, which is the "mac cursor shows during pad play" report. applies to `WINE_REV` with offsets (READ, dry run on the two plain files; not built)
 - the driver step is the a6-beta15 candidate above. one thing it fixes that our own patch made worse: the 12/19 pin lacks "kk: Hash all the graphics state the shaders are built from", so two pipelines that differ only in depth clip/clamp, attachment maps, alpha to coverage or lines get one cache key and one is built from the other's shaders. stock mach9 only looks up when the app passes a pipeline cache; with our disk cache patch on (the launcher sets `MESA_SHADER_CACHE_DIR`) every pipeline is looked up, so a4 to a6-beta14 are more exposed (READ; whether the game has such a pair is not known). mach9's `smoke/vkclipcache.c` is the test and it fails on a6-beta14 (MEASURED, below)
 
 ## the gate
