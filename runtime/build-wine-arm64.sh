@@ -700,7 +700,7 @@ package_dxmt() { # <lib/wine of the package>
     for f in dxgi d3d10core d3d11 winemetal; do
       [ -f "$lib/dxgi/dxmt/$a/$f.dll" ] || die "the bundle has no dxgi/dxmt/$a/$f.dll"
       "$m/bin/llvm-strip" --strip-all -o "$lib/dxgi/dxmt/$a/$f.dll" "$DXMT_OUT/$a/$f.dll"
-      head -c 128 "$lib/dxgi/dxmt/$a/$f.dll" | grep -qa "Wine builtin DLL" || die "$a/$f.dll lost its builtin marker"
+      [ "$(head -c 128 "$lib/dxgi/dxmt/$a/$f.dll" | grep -ca "Wine builtin DLL")" != 0 ] || die "$a/$f.dll lost its builtin marker"
     done
   done
   [ -f "$lib/aarch64-unix/winemetal.so" ] || die "the bundle has no aarch64-unix/winemetal.so"
@@ -757,7 +757,7 @@ package_fex() { # <lib/wine of the package>
   for t in libarm64ecfex:xtajit64 libwow64fex:xtajit; do
     n="${t%:*}"; x="${t#*:}"
     cmp -s "$1/aarch64-windows/$n.dll" "$1/aarch64-windows/$x.dll" || die "$x.dll of the bundle is not its $n.dll"
-    head -c 128 "$FEX_SILVER/$n.dll" | grep -qa "Wine builtin DLL" || die "$n.dll has no builtin marker"
+    [ "$(head -c 128 "$FEX_SILVER/$n.dll" | grep -ca "Wine builtin DLL")" != 0 ] || die "$n.dll has no builtin marker"
     for f in "$n" "$x"; do cp "$FEX_SILVER/$n.dll" "$1/aarch64-windows/$f.dll"; done
   done
   echo "replaced FEX (4 files)"
@@ -903,7 +903,8 @@ cmd_package() {
   [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
   # A changed server protocol would need every module replaced (checked here: a die inside
   # $(changed_modules) would only end that subshell).
-  ! git -C "$SRC" diff --name-only "$WINE_REV" | grep -qx -e include/wine/server_protocol.h -e server/protocol.def ||
+  # Not grep -q: it stops reading early, git then fails under pipefail and a changed protocol would pass.
+  [ -z "$(git -C "$SRC" diff --name-only "$WINE_REV" | grep -x -e include/wine/server_protocol.h -e server/protocol.def)" ] ||
     die "the patches change the server protocol: every module would have to be replaced"
   say "Mach9 bundle + the changed modules"
   rm -rf "$pkg"; mkdir -p "$pkg" "$AWORK/out"

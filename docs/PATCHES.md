@@ -64,6 +64,7 @@ build order: crossover source (or mach9's wine fork on arm64) -> azur launcher's
 - **arm64_ascii_keymap** (a5) - winemac. with a layout that has no latin letters on (korean, kana, zhuyin, russian, thai, arabic...) `MapVirtualKey` said the W key is ㅈ or て or Ц. the key map comes from the mac's ascii layout then. went through all 140 of macos's layouts like that, WASD is WASD on every one, the 122 ascii ones (azerty, qwertz, dvorak too) don't change. same rule as the base patch x86_64 gets. `WINE_MAC_NATIVE_KEYMAP=1` turns it off
 - **arm64_layout_switch** (a5) - winemac. a windows program can't switch the mac's input source anymore, its request is refused. x86_64's base patch lets the program keep its layout, here imm32 looks at that layout to decide if the input method gets the keys, so they have to stay the same. `WINE_MAC_ALLOW_LAYOUT_SWITCH=1` turns it off
 - **arm64_hidden_pacing** (a6-beta3) - winemac. silver_hidden_pacing for mach9's winemac, uses the window's occlusion state because there is no display link to ask
+- **arm64_guard_above_stack** - ntdll. a guard page right above a thread's own stack raises its exception. the page after the end counted as stack, so the guard was dropped without a word. no switch
 - **kosmickrisp-disk-cache** (a4) - mesa, the vulkan driver under vkd3d-proton. keeps the shaders it converted to metal on disk, before that it redid all of them at every start. off unless `MESA_SHADER_CACHE_DIR` is set, see [ARM64.md](ARM64.md). this one is a real patch file (`patches/arm64/mesa`), not an edit function
 - **patches/arm64/upstream** (a6) - fixes from other projects, applied before the edits, each file says where it's from and its license. list in [ARM64.md](ARM64.md)
 - **patches/arm64/own**, **patches/arm64/fex** (a6-beta6) - our own fixes as patch files, applied last. what each one is for: the first lines of the file and [ARM64.md](ARM64.md). own/wine 0015 and 0016 (next candidate) are macos-only in effect: `longjmp` there resets the signal mask of every thread (sigprocmask), so the kill path and `__TRY` use `_setjmp`/`_longjmp`
@@ -76,5 +77,5 @@ packages carry `wine/share/wine/azur-engine.env`, env vars every wine process pi
 
 1. write the `silver_*` function in build-wine.sh, add its line to `SILVER_EDITS` (or `SILVER_DXMT_EDITS`)
 2. `patch`, `build`, `bundle`, `package`, then try it with the launcher's `silverctl.sh install-runtime --from <tar.xz>`
-3. re-export `patches/` and add it to this file
+3. re-export `patches/` and add it to this file. `runtime/check-patches.py` (CI runs it) tells you if you forgot
 4. for arm64 add it to `ARM64_EDITS` (or `ARM64_DXMT_EDITS`) once `check` says it fits

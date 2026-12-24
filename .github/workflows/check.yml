@@ -1,0 +1,24 @@
+name: check
+# Every push and pull request, on linux: nothing is built. The builds themselves run on the maintainer's mac.
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patches match the build scripts and the docs
+        run: python3 runtime/check-patches.py
+      - name: Shell scripts
+        run: |
+          pip install -q shellcheck-py==0.12.0.1
+          git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+          git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
+      - name: No home folder paths (public repo)
+        run: |
+          if git grep -nE '/Users/[A-Za-z]' -- . ':!.github/workflows/check.yml' | grep -vE '/Users/(runner|you|Shared|USER)\b'; then echo "use \$HOME or /Users/you"; exit 1; fi
