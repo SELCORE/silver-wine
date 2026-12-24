@@ -276,8 +276,10 @@ patched
 onefile "$OWN/wine/0002-s.patch" server/s.c again   # server/s.c is no longer "1" there: does not fit
 want wine-patch-unfit 1 "own/wine/0002-s.patch does not fit"
 also wine-patch-unfit-said "the line that names the step is missing" grep -qF "the patch step could not be run again" "$T/out"
-rm "$OWN/wine/0002-s.patch"   # and a step that fails without a word
-ARM64_EDITS="broken dlls/a/x.c" want wine-edit-broken 1 "the patch step could not be run again"
+# and a step that fails without a word. it is one more edit, after the one the tree has: were its failure not
+# seen, the step would go on to the very tree that is there, and the check would pass
+rm "$OWN/wine/0002-s.patch"
+ARM64_EDITS="$ARM64_EDITS"$'\n'"broken dlls/c/z.c" want wine-edit-broken 1 "the patch step could not be run again"
 ENDFIELD_REV=0123456789abcdef0123456789abcdef01234567 want wine-x64-patches-other-pin 1 "the patches in $PATCHES are not the pinned ones (run fetch)"
 onefile "$PATCHES/patches/x64/0001-z.patch" dlls/c/z.c edited
 want wine-x64-patches-edited 1 "the patches in $PATCHES are not the pinned ones (run fetch)"
