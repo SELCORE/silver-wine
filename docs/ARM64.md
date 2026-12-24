@@ -271,8 +271,11 @@ starts 7, 8, 11 and 13 got this through switches on a counter build of fex (answ
 - first start on a fresh pipeline store (start 16): the title is up in well under a minute and runs at the display limit, while the mac compiles pipelines in the background for about 15 minutes at high cpu (fans, heat). the next start finds them on disk. the built package also passes the package checks and the regression set; `dual` with the variable unset is expected to run stale and is counted that way
 - not done: a cheap way to catch writes through the alias, so the protection can come back on by default. measuring a check once per block (`runtime/test/arm64-swcost.c`) first
 
-a6-beta14 candidate (a6-beta14-c1, 2026-12-24, source on this branch, not uploaded, not played): a6-beta13 + three
-fixes from athei/wine's newer arm64 branch, each with a check that failed on a6-beta13 first, + own/wine 0018.
+a6-beta14 (2026-12-25, not uploaded, not started with the game yet): a6-beta13 + three fixes from athei/wine's newer
+arm64 branch, each with a check that failed on a6-beta13 first, + own/wine 0018. built three times: a6-beta14-c1, a
+first a6-beta14 from 715e3a8 (both have 0018's first form and were never given out), and the one that counts, from a
+fresh clone at 4546029: `silver-wine-arm64-mach9-0.8.0-a6-beta14.tar.xz`, 103,890,860 bytes, sha256
+`32339f6aa258b91a6ce90c89c96da8031c055cc8670bd9b8641bf0dbdfc159e6`. its checks are the last point of this list.
 
 - `upstream/wine/0007` (b4b5be59): the ARM64EC x64 dispatcher gave a Wow64PrepareForException hook a record pointer
   0x1a0 bytes too low. mach9 smoke `exceptflags` x86_64: hook-rec-code 0 instead of 0xc0000005 on a6-beta13, passes now
@@ -317,6 +320,7 @@ fixes from athei/wine's newer arm64 branch, each with a check that failed on a6-
 - the fault test, rewritten (2026-12-24): `try-fault-suspend` now faults in win32u's other unix-side `__TRY`. it calls `SetDIBits` with a 24-bit source at an unreadable address for a 32-bit bitmap, so `convert_bitmapinfo` faults on its first read and nothing is kept: the converted buffer is freed on the way out (READ in win32u at `WINE_REV`). the source format has to differ from the bitmap's, a source in the bitmap's own format is copied outside the `__TRY`. the program first checks that the same call with a readable source converts, fails when a faulting call returns success, and watches its own working set: 512 MB over the start fails it, 1 GB stops it early. `tryfault-memctl` is the control of that check (touches 768 MB, must say FAIL). on linux wine 9.0, x86_64 (MEASURED): 333,146 calls in 1 s, each one with win32u's "invalid bits pointer" warning, working set 14 to 17 MB, and the control fails as it must. it also fails when its faulting thread's own bitmap does not take a 24-bit source or when no faulting call was made (review: a run where nothing faulted could pass). on macos (MEASURED 2026-12-24 on the first a6-beta14 package): 20 s make 5,734,674 faulting calls on x86_64 and 6,970,522 on arm64, working set 30 to 37 MB and 26 to 29 MB, swap flat and memory pressure normal in every sample; the control says FAIL at 803 MB. and it still catches what own/wine 0016 fixed: on a6-beta11 (no 0016, unpacked from its tarball) the two rows fail 6 of 6 gate runs like the old form did, x86_64 with 207, 48 and 179 wrong server replies (status 103, exit 4), arm64 with a hang every time, and the conversion check passes in all six, so the faulting call is reached
 - the gate now reads the mac's memory pressure level before every run and once a second during it (`GATE_PRESSURE`, default 4, critical) and stops with exit 9 like the precheck: a stop, never a verdict. it refuses to start when it cannot read the level, unless the limit is 0, so the stop cannot be off without anyone knowing. selftest: seven scenarios for it and two for the memory check. eight planted breaks of the new gate code: seven caught at once, and the eighth (the reading during a run removed) slipped through after i added the reading at the start, because the fake level counted readings; the fake now goes critical when a test program starts, and all eight are caught. on the mac (MEASURED): with `GATE_PRESSURE=1` a run stops with exit 9 and no test program starts, with the default limit it passes. that run also showed a hole: the level was not read before the wineboot that makes the first prefix, so one wine process still started. it is read there too now ("stopped before the first prefix", no prefix folder); the selftest's fake level can rise once the prefix is there (`boot`) or once a test program runs (`run`), so each of the three readings has a scenario only it can pass. twelve planted breaks of the pressure code, the control row and the fake compilers: twelve caught
 - cleanup pass on the four test files (four separate reads: reuse, simplification, efficiency, altitude; no verdict changed): the fault test's `SetDIBits` call is one `put()` so the setup check and the faulting call cannot drift apart, its `mem()` gives one number, writecopy got `make_file()` and `check4()` instead of the same lines twice and ten times, the memory control row no longer spins its two threads for 2 s (`0 2`). the programs print the same lines before and after on linux wine 9.0 (MEASURED; that old wine fails 12 of writecopy's 64 checks there, the same leak into the file, so the failing paths were compared too)
+- the a6-beta14 that counts (fresh clone at 4546029, 2026-12-25 00:20 to 00:38, all MEASURED on the mac): gate selftest all ok on bash 3.2.57 (170 s). `GATE_PRESSURE=1` ends in 10 s with "stopped before the first prefix: memory pressure level 1, the limit is 1", exit 9, no prefix folder; the default limit passes. the mach9 smoke set as before (only fex alias_view_rx fails, the known answer-off limit). writecopy from the refactored source prints line for line what the first a6-beta14 printed, 69 of 69 on three arches. main-quit 30 of 30 exit 42. full gate with `GATE_INFO=1`: 47 of 47 gating rows, no informational failure, 582 s, 101 build warnings, kill-8b waited 2 of 40; memory pressure normal in all 57 samples of the sampler beside it, swap at most 1.6 GB (the old fault test took it to 17-26 GB), free disk never under 36 GB. the fault test in that prefix: 5,750,771 faulting calls in 20 s on x86_64 (working set 30 to 37 MB), 7,123,745 on arm64 (26 to 29 MB), control caught at 802 MB. file compare against the first a6-beta14: 2045 files each, 36 differ: `ntdll.so` (code, same size: the second form of 0018), `SOURCES-SILVER.patch` (the new hunk) and `SOURCES-SILVER.txt`, and 33 with build stamps only. the kosmickrisp driver and vkd3d-proton are byte-identical to a6-beta13's, so the shader caches carry over
 
 ## todo
 
@@ -337,6 +341,39 @@ second full run, after those fixes: a6-beta13 again, fresh clone of commit 97ff1
 a cleanup pass after that changed no verdict: the rules that hid behind a value got names (`8a` was `rc:42` with an extra count, `caught` was `re:FAIL` meaning the opposite of `re:`), the per-run verdict moved into one function, a run cut short by `GATE_PRECHECK` is no longer logged as a failed run, and the selftest got faster. the selftest also checks now that every program line the gate matches by text (the heap lock lines, `scan: not judged`, `STUCK`, `exiting`, `took a trap fault`, `done`) is still in the program's source: its fake wine prints hand copies of those lines, three of which had drifted, and a reworded printf would otherwise leave the selftest green while the real gate goes quiet.
 
 third full run, after the cleanup: a6-beta13, fresh clone of commit 3e5d823: 45 of 45 gating cases, no informational failure, 586 s, and the selftest passed on macOS's bash 3.2 in 158 s (MEASURED). kill-8a x86_64 mode 8 met its case once (1 of 40 runs exited with the lock left, in this run and in the run of the changed rows just before it), the other five 8a rows didn't; kill-8b waited on the lock 3 of 40 times; kill-scan was again 10 of 10 judged on both rows, so the `not judged` path is still only seen against the fake wine.
+
+## host vulkan checks
+
+`runtime/test/arm64-vk-host.sh <wine dir> <mach9 checkout>` builds mach9's `smoke/vk*.c` from a checkout of
+https://github.com/athei/mach9 (zlib; used from the checkout, not copied here) and runs each on the package's
+kosmickrisp: native arm64 programs, no wine, no window, cleared environment, the driver's disk cache off. each program
+checks one driver fault that upstream fixed, so the table is run before and after a driver change. a row is judged by
+the exit code as mach9's bundle step does (0 PASS, 1 or 3 WRONG, else NORUN). rows whose fault leaves gpu work that
+does not end (vkupdate, vkoffset, vknest, vksparse) only run with `VKHOST_GPUWAIT=1`; vkhang and vkhidden are not in
+the table and a name outside it is refused. `arm64-vk-host-selftest.sh` tests the runner with a fake compiler.
+
+first run, 2026-12-25, on a6-beta14's driver (the 12/19 pin `MESA_REV` 6ecb972 + mesa/0001), mach9 at 23e0ec8, twice,
+the same verdicts both times (MEASURED): 5 PASS (vkalias, vkinvariance, vkr64view, vkatomic64, vktimestamp) and
+12 WRONG, which is the list of what the driver step has to fix:
+
+- vkclipcache: a pipeline that differs from an earlier one only in depthClipEnable gets the earlier one's shaders from
+  a pipeline cache and writes the wrong depth (0.900 for 0.750, 1.000 for 0.850, all 256 pixels), from a shared cache
+  and from saved cache data; alone it is right. this is the cache key that mesa/0001 exposes more (see todo)
+- vkcoherent: workgroups that wait for each other's stores to a coherent buffer, as unreal engine 5's nanite culling
+  does: both faults there, "scans" and "loads", every workgroup gives up and up to 4,194,240 of 4,194,304 nodes are
+  never visited. the game is ue5; what this does in the game is not known (not started in the world on arm64 yet)
+- vkwaveloop: a subgroup operation before a break covers the wrong invocations (64 of 64 wrong in two of three results)
+- vkendbarrier: a barrier at the end of a command buffer is dropped (texels and 258,048 words lost)
+- vkunusedatt: draws with unused attachments write wrong colours
+- vkaspectcopy, vkmsaspectcopy: depth-only and stencil-only copies, and single-aspect copies of multisampled images
+- vkmiplod: the wrong mip halfway between two, and LOD queries with clamps
+- vkstoreorder: the first of an invocation's two stores to a texel stays (tessellation evaluation, two views)
+- vksparsebc, vksparsealias: sparse BC textures and aliased sparse images
+- vkmemtypes: expects another vendor id for one game (not ours) and other memory type bits
+
+not judged in that run: vkpassorder did not link (the runner lacked `-lobjc`, fixed), vksparse ran into its own
+watchdog (its bind stalls metal for 4 s on a driver that maps in the wrong order; it is a wait row now), and the three
+wait rows were skipped as meant. nothing visible happened on the mac and memory pressure stayed normal.
 
 ## trying a package
 
