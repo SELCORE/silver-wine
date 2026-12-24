@@ -18,7 +18,9 @@
 # 9 stopped by GATE_PRECHECK; 130 stopped by Ctrl-C or TERM (the program that was running is killed first).
 # A row is judged by the program's exit code alone, as Mach9's bundle step does: 0 PASS, 1 or 3 WRONG (the fault is
 # there), anything else NORUN (a missing feature, a failed setup, its own watchdog). The last line of its output is
-# printed beside the verdict, so a program that skipped its work and still exited 0 can be seen.
+# printed beside the verdict, so a program that skipped its work and still exited 0 can be seen. Rows that never got
+# that far: TIMEOUT (no exit inside the limit; the program is killed), NOBUILD, NOFILE (the checkout has no such
+# program). All three count as a row that did not pass.
 # The driver's disk cache is off for every run (MESA_SHADER_CACHE_DISABLE): a run that finds shaders of an earlier one
 # does not test the compiler, and nothing is written into a user's cache. Metal still keeps its own cache where macOS
 # puts it.
@@ -26,7 +28,8 @@
 # windows), and vkmsltext and vkscratch (Mach9 judges them by the shader text, not by the exit code). A name that is
 # not in the table is refused.
 set -u
-W=${1:?usage: arm64-vk-host.sh <wine dir> <mach9 checkout> [name...]}; M9=${2:?usage: arm64-vk-host.sh <wine dir> <mach9 checkout> [name...]}; shift 2
+[ $# -ge 2 ] || { echo "usage: arm64-vk-host.sh <wine dir> <mach9 checkout> [name...]" >&2; exit 2; }
+W=$1; M9=$2; shift 2
 W=$(cd "$W" && pwd) || exit 2; M9=$(cd "$M9" && pwd) || exit 2
 LIB=$W/lib/external/libvulkan.1.dylib; ICD=$W/share/vulkan/icd.d
 [ -f "$LIB" ] && [ -d "$ICD" ] || { echo "vk-host: no lib/external/libvulkan.1.dylib or share/vulkan/icd.d in $W" >&2; exit 2; }
@@ -79,11 +82,13 @@ for n in "$@"; do known "$n" || { echo "vk-host: $n is not in the table (vkhang 
 want() { [ $# = 1 ] && return 0; local n=$1 x; shift; for x in "$@"; do [ "$x" = "$n" ] && return 0; done; return 1; }
 
 bad=0; ran=0; cur=""
-# a stop must not leave the program of the moment running: its GPU work would go on with nobody holding its limit
-trap '[ -z "$cur" ] || { kill -9 "$cur" 2>/dev/null; wait "$cur" 2>/dev/null; }' EXIT; trap 'echo "vk-host: stopped by a signal"; exit 130' INT TERM
+# cur is the program of the moment. A stop must not leave it running: its GPU work would go on with nobody holding
+# its limit
+endcur() { [ -z "$cur" ] || { kill -9 "$cur" 2>/dev/null; wait "$cur" 2>/dev/null; cur=""; }; }
+trap endcur EXIT; trap 'echo "vk-host: stopped by a signal"; exit 130' INT TERM
 line() { printf '%-22s %-7s %s\n' "$1" "$2" "$3"; }
 one() { # <name> <limit> <case or -> <kind> <the fault it checks>: builds once, runs, prints the row
-  local name=$1 lim=$2 arg=$3 kind=$4 what=$5 id log pid t=0 rc msl
+  local name=$1 lim=$2 arg=$3 kind=$4 what=$5 id log t=0 rc msl last
   id=$name; [ "$arg" = - ] || id=$name-$arg; log=$OUT/$id.log
   if [ ! -x "$OUT/$name" ]; then
     [ -f "$M9/smoke/$name.c" ] || { line "$id" NOFILE "no smoke/$name.c in $M9"; bad=1; return; }
@@ -95,19 +100,21 @@ one() { # <name> <limit> <case or -> <kind> <the fault it checks>: builds once, 
   if [ "$arg" = - ]; then set -- "$LIB"; else set -- "$LIB" "$arg"; fi
   msl=(); [ "$kind" != msl ] || msl=(MESA_KK_DEBUG=msl MESA_LOG_FILE="$OUT/$id.msl")
   env -i PATH=/usr/bin:/bin VK_DRIVER_FILES="$ICD" MESA_SHADER_CACHE_DISABLE=true ${msl[@]+"${msl[@]}"} "$OUT/$name" "$@" </dev/null >"$log" 2>&1 &
-  pid=$!; cur=$pid
-  while kill -0 $pid 2>/dev/null && [ $t -lt $((lim * 10)) ]; do sleep 0.1; t=$((t + 1)); done
+  cur=$!
+  while kill -0 "$cur" 2>/dev/null && [ $t -lt $((lim * 10)) ]; do sleep 0.1; t=$((t + 1)); done
   ran=$((ran + 1))
-  if kill -0 $pid 2>/dev/null; then kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null; cur=""; line "$id" TIMEOUT "no exit in $lim s"; bad=1; return; fi
-  wait $pid; rc=$?; cur=""
+  if kill -0 "$cur" 2>/dev/null; then endcur; line "$id" TIMEOUT "no exit in $lim s"; bad=1; return; fi
+  wait "$cur"; rc=$?; cur=""; last=$(tail -1 "$log")
   case $rc in
-    0) line "$id" PASS "$(tail -1 "$log")" ;;
-    1|3) line "$id" WRONG "rc $rc: $(tail -1 "$log") (checks: $what)"; bad=1 ;;
-    *) line "$id" NORUN "rc $rc: $(tail -1 "$log")"; bad=1 ;;
+    0) line "$id" PASS "$last" ;;
+    1|3) line "$id" WRONG "rc $rc: $last (checks: $what)"; bad=1 ;;
+    *) line "$id" NORUN "rc $rc: $last"; bad=1 ;;
   esac
 }
 while IFS='|' read -r name lim cases kind what; do
   name=${name%% *}; lim=${lim%% *}; kind=${kind%% *}
+  # a misspelt kind would run a wait row as an ordinary one
+  case $kind in result|msl|wait) ;; *) echo "vk-host: row $name has an unknown kind: $kind" >&2; exit 2;; esac
   want "$name" "$@" || continue
   if [ "$kind" = wait ] && [ "${VKHOST_GPUWAIT:-0}" != 1 ]; then line "$name" SKIP "GPU work that may not end on a faulty driver (VKHOST_GPUWAIT=1)"; continue; fi
   for c in $cases; do one "$name" "$lim" "$c" "$kind" "$what"; done

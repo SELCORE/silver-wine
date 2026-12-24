@@ -1,6 +1,6 @@
 #!/bin/bash
 # arm64-vk-host-selftest.sh: tests arm64-vk-host.sh itself with a fake compiler whose "programs" are scripts. No
-# Vulkan, no GPU, nothing outside a temporary folder; about 20 seconds. Run it after every change to arm64-vk-host.sh.
+# Vulkan, no GPU, nothing outside a temporary folder; about 15 seconds. Run it after every change to arm64-vk-host.sh.
 # SELFTEST_VKHOST=<path> tests another copy.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); T=${SELFTEST_VKHOST:-$HERE/arm64-vk-host.sh}
@@ -46,18 +46,19 @@ check() {
   if [ $ok = 1 ]; then echo "selftest $name: ok"; else bad=1; echo "  (output in $F/res-$name.txt)"; fi
 }
 runs() { grep -c "$2" "$F/runs-$1"; }
+inlog() { grep -q -- "$3" "$F/out-$1/$2.log" || { echo "selftest $1: $4"; bad=1; }; }   # <scenario> <row> <pattern> <what is wrong>
 check clean '' '' '' 0 '^vkclipcache +PASS +vkclipcache: case b: ok;^vktimestamp +PASS;^vkdepthbias +PASS;^vkupdate +SKIP;^vkoffset +SKIP;^vknest +SKIP;^vksparse +SKIP;^vk-host: 23 runs'
 [ "$(runs clean 'vkoffset\|vkupdate\|vknest\|vksparse ')" = 0 ] || { echo "selftest clean: a wait-kind program ran without VKHOST_GPUWAIT"; bad=1; }
-grep -q 'cache: true home: unset icd: .*/share/vulkan/icd.d' "$F/out-clean/vkclipcache.log" || { echo "selftest clean: the program's environment is not the cleared one with the disk cache off"; bad=1; }
-grep -q "msl: unset unset\$" "$F/out-clean/vkclipcache.log" || { echo "selftest clean: a program that does not ask for it got the shader text settings"; bad=1; }
-grep -q "msl: msl $F/out-clean/vkstoreorder.msl\$" "$F/out-clean/vkstoreorder.log" || { echo "selftest clean: vkstoreorder ran without the shader text settings"; bad=1; }
-grep -q "args: $F/wine/lib/external/libvulkan.1.dylib\$" "$F/out-clean/vkclipcache.log" || { echo "selftest clean: the program did not get the package's loader as its only argument"; bad=1; }
-check wrong 'FAKE_WRONG="vkclipcache vkcoherent"\n' '' '' 1 '^vkclipcache +WRONG +rc 1: vkclipcache: depth 0.5;^vkcoherent +WRONG;^vkwaveloop +PASS'
+inlog clean vkclipcache 'cache: true home: unset icd: .*/share/vulkan/icd.d' "the program's environment is not the cleared one with the disk cache off"
+inlog clean vkclipcache 'msl: unset unset$' 'a program that does not ask for it got the shader text settings'
+inlog clean vkstoreorder "msl: msl $F/out-clean/vkstoreorder.msl\$" 'vkstoreorder ran without the shader text settings'
+inlog clean vkclipcache "args: $F/wine/lib/external/libvulkan.1.dylib\$" "the program did not get the package's loader as its only argument"
+check wrong 'FAKE_WRONG="vkclipcache vkcoherent"\n' '' 'vkclipcache vkcoherent vkwaveloop' 1 '^vkclipcache +WRONG +rc 1: vkclipcache: depth 0.5;^vkcoherent +WRONG;^vkwaveloop +PASS'
 check norun 'FAKE_NORUN="vkmiplod"\n' '' 'vkmiplod vkalias' 1 '^vkmiplod +NORUN +rc 2: vkmiplod: no device;^vkalias +PASS;^vk-host: 2 runs'
 check hang 'FAKE_HANG="vksplit"\n' '' 'vksplit' 1 '^vksplit +TIMEOUT +no exit in 6 s'
 kill -0 "$(cat "$F/hangpid")" 2>/dev/null && { echo "selftest hang: the program that ran into its limit is still running"; bad=1; }
 check gpuwait '' 'VKHOST_GPUWAIT=1' 'vkoffset vknest vkupdate vksparse' 0 '^vkoffset-plain +PASS;^vkoffset-robust +PASS;^vknest +PASS;^vkupdate +PASS;^vksparse +PASS;^vk-host: 5 runs'
-grep -q "args: $F/wine/lib/external/libvulkan.1.dylib robust\$" "$F/out-gpuwait/vkoffset-robust.log" || { echo "selftest gpuwait: vkoffset did not get its case as an argument"; bad=1; }
+inlog gpuwait vkoffset-robust "args: $F/wine/lib/external/libvulkan.1.dylib robust\$" 'vkoffset did not get its case as an argument'
 check not-in-table '' 'VKHOST_GPUWAIT=1' 'vkcoherent vkhang' 2 'vkhang is not in the table'
 [ "$(runs not-in-table vk)" = 0 ] || { echo "selftest not-in-table: something ran although a name was refused"; bad=1; }
 check no-headers '' "VK_HEADERS=$F/none" '' 2 'VK_HEADERS has no vulkan/vulkan_core.h'
@@ -67,6 +68,8 @@ printf '#!/bin/bash\nn=$(cat %s/pc 2>/dev/null || echo 0); echo $((n+1)) >%s/pc;
 check precheck-stop '' "GATE_PRECHECK=$F/pre.sh" '' 9 '^vkclipcache +PASS;^vkcoherent +PASS;GATE_PRECHECK said stop before vkwaveloop'
 [ "$(runs precheck-stop vk)" = 2 ] || { echo "selftest precheck-stop: $(runs precheck-stop vk) programs ran, wanted 2"; bad=1; }
 check nothing '' '' 'vkupdate' 2 '^vkupdate +SKIP;nothing ran'
+/bin/bash "$T" "$F/wine" >"$F/res-usage.txt" 2>&1; rc=$?
+if [ $rc = 2 ] && grep -q '^usage: ' "$F/res-usage.txt"; then echo "selftest usage: ok"; else echo "selftest usage: exit $rc without the checkout argument, wanted 2 and the usage line"; bad=1; fi
 # a work folder that already holds something is refused: its old programs would run instead of freshly built ones
 mkdir -p "$F/out-reuse-out"; : >"$F/out-reuse-out/vkalias"; chmod +x "$F/out-reuse-out/vkalias"
 check reuse-out '' '' 'vkalias' 2 'VKHOST_OUT exists and is not empty'
@@ -74,7 +77,7 @@ check reuse-out '' '' 'vkalias' 2 'VKHOST_OUT exists and is not empty'
 rm -f "$F/hangpid"; echo 'FAKE_HANG="vkalias"' >"$F/ctl"
 env VK_HEADERS="$F/hdr" VKHOST_OUT="$F/out-term" VKHOST_CC="$F/cc" /bin/bash "$T" "$F/wine" "$F/m9" vkalias >"$F/res-term.txt" 2>&1 &
 g=$!; k=0; while [ ! -s "$F/hangpid" ] && [ $k -lt 100 ]; do sleep 0.1; k=$((k + 1)); done
-kill -TERM $g; wait $g; rc=$?; sleep 0.3; rm -f "$F/ctl"
+kill -TERM $g; wait $g; rc=$?; rm -f "$F/ctl"
 if [ $rc = 130 ] && [ -s "$F/hangpid" ] && ! kill -0 "$(cat "$F/hangpid")" 2>/dev/null; then echo "selftest term: ok"
 else echo "selftest term: exit $rc, wanted 130, or the program it had started is still running"; bad=1; fi
 if [ $bad = 0 ]; then echo "selftest: all ok"; rm -rf "$F"; else echo "selftest: FAILED (kept $F)"; fi
