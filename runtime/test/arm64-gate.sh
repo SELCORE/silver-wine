@@ -7,11 +7,15 @@
 #   GATE_LANES      parallel prefixes for the cases marked L (default 4: the kill cases need load to meet their case)
 #   GATE_REPS       runs per lane for the cases marked R (default 10)
 #   GATE_PRECHECK   command run before every Wine start; non-zero stops the gate with exit 9 (a "may I use the Mac" check)
+#   GATE_PRESSURE   memory pressure level of the Mac at which the gate stops with exit 9 (1 normal, 2 warning, 4 critical;
+#                   default 4, 0 = never). Read once a second during every run: a test that eats memory must not take
+#                   the machine down with it. Without a reading the gate refuses to start (exit 2), unless the limit
+#                   is 0. GATE_PRESSURE_CMD replaces the command that prints the level (selftest)
 #   GATE_ONLY       regular expression: run only the cases whose id matches. A partial run never counts as a gate pass:
 #                   it ends with exit 3 when everything it ran passed, and exit 2 when no case matched
 #   GATE_INFO=1     also run the informational cases (they never change the exit code; they print what they saw)
 # Exit: 0 every gating case of the whole table passed; 1 a gating case failed (a case with no finished run fails);
-#       2 usage, GATE_OUT refused or nothing matched GATE_ONLY; 3 partial run, all passed; 9 stopped by GATE_PRECHECK;
+#       2 usage, GATE_OUT refused or nothing matched GATE_ONLY; 3 partial run, all passed; 9 stopped by GATE_PRECHECK or GATE_PRESSURE;
 #       130 stopped by Ctrl-C or TERM.
 # Files: reads nothing outside <wine dir>, this folder and GATE_OUT, and Wine runs with a cleared environment and HOME inside
 # GATE_OUT. Metal keeps its own shader caches where macOS puts them (the per-user cache folder), whatever HOME is; the
@@ -21,13 +25,18 @@
 # starts and while it waits, then the lane pids), then every prefix copy's wineserver. It never stops processes by name,
 # and it has no idea who else uses the machine: GATE_PRECHECK is the place for that.
 # Defaults: about 10 minutes (593 s and 546 s, two full runs on a6-beta13 on 2026-12-24), up to 4 Wine processes
-# at once during the lane cases, one at a time otherwise; disk use a few hundred MB under GATE_OUT.
+# at once during the lane cases, one at a time otherwise; about 3 GB under GATE_OUT by du (the lane prefixes are copies of the first, clones where the volume can).
 # Build: llvm-mingw clang -O2 -Wall -Wextra for every test; warnings go to log/build-*.txt and are counted at the end. The
 # a6-beta13 kill numbers were measured with mingw-w64 gcc -O2 builds for x86_64 and i686 (clang -O2 for arm64), same libraries.
 set -u
 W=${1:?usage: arm64-gate.sh <wine dir>}; W=$(cd "$W" && pwd) || exit 2
 [ -x "$W/bin/wine" ] || { echo "gate: no bin/wine in $W" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
+# the memory pressure stop must be able to read the level, or be switched off by name: a stop that cannot fire is refused
+PRESSURE=${GATE_PRESSURE:-4}; PCMD=${GATE_PRESSURE_CMD:-/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level}
+case $PRESSURE in ''|*[!0-9]*) echo "gate: GATE_PRESSURE is not a number: $PRESSURE" >&2; exit 2;; esac
+if [ "$PRESSURE" != 0 ]; then case $($PCMD 2>/dev/null) in ''|*[!0-9]*)
+  echo "gate: no memory pressure reading from: $PCMD (GATE_PRESSURE=0 runs without that stop)" >&2; exit 2;; esac; fi
 if [ -n "${GATE_OUT:-}" ]; then   # checked before anything is made there
   # the parent in its own assignment: in "a=$(x)/$(y) || ..." the status is basename's, and a missing parent made /name
   OUTP=$(cd "$(dirname "$GATE_OUT")" 2>/dev/null && pwd) || { echo "gate: GATE_OUT's parent folder is missing" >&2; exit 2; }
@@ -127,7 +136,8 @@ swrule-on       |gate|1|1|60|WINE_SILVER_SHARED_WRITE=1|swrule.exe|re:^wrong 0 o
 swrule-off      |gate|1|1|60||swrule.exe|re:^answer off
 # killed threads must not leave ntdll, gdi32/win32u or winemac locks taken (fex 0009, own/wine 0010, 0014, 0017).
 # killwake: every killed waiter ends and the waker keeps going. gdi-kill-probe: 18000 kills and the probe never stops.
-# try-fault-suspend: no wrong server reply and no stall. By design (passed before in the a6-beta10 regression runs:
+# try-fault-suspend: no wrong server reply, no stall, and its own working set stays flat (tryfault-memctl is the
+# control of that memory check: it touches 768 MB and must be caught). By design (passed before in the a6-beta10 regression runs:
 # killwake, gdi-kill-probe 6 of 6 per arch, try-fault-suspend).
 killwake-x64    |gate|1|1|120||killwake-x64.exe|rc:0
 killwake-i686   |gate|1|1|120||killwake-i686.exe|rc:0
@@ -135,6 +145,7 @@ gdikill-x64     |gate|1|1|330||gdikill-x64.exe 18000 300|re:^ok [0-9]+ kills
 gdikill-i686    |gate|1|1|330||gdikill-i686.exe 18000 300|re:^ok [0-9]+ kills
 tryfault-x64    |gate|1|1|60||tryfault-x64.exe 20 1|re:^ok:
 tryfault-a64    |gate|1|1|60||tryfault-a64.exe 20 1|re:^ok:
+tryfault-memctl |gate|1|1|60||tryfault-x64.exe 2 2|caught
 # the C runtime's copies and string calls stay inside their buffers: no fault, no wrong result. The controls must fail
 # (reading past a buffer crashes; a wrong strlen is caught), or the two tests prove nothing. By design.
 mmguard         |gate|1|1|60||mmguard.exe|re:^ok$
@@ -164,6 +175,9 @@ stopping() { [ -f "$OUT/STOP" ]; }
 count() { cat "$OUT/log/$id".*.v | grep -c "$1"; }   # this case's runs whose verdict line matches
 # a stop inside a lane subshell leaves a STOP file; every run and the main loop check it
 precheck() { [ -z "${GATE_PRECHECK:-}" ] || $GATE_PRECHECK >/dev/null 2>&1 </dev/null || { echo precheck >"$OUT/STOP"; note "gate: GATE_PRECHECK said stop"; exit 9; }; }
+# the Mac's memory pressure level at or over the limit: leaves a STOP file like the precheck
+pressure() { local l; { [ "$PRESSURE" -gt 0 ] && l=$($PCMD) && [ "$l" -ge "$PRESSURE" ]; } 2>/dev/null || return 1
+  stopping || echo "pressure level $l" >"$OUT/STOP"; }
 server() { env HOME="$OUT/home" WINEPREFIX="$1" "$W/bin/wineserver" "$2" 2>/dev/null; }
 table() { note ""; note "== arm64 gate: $W"; [ ${#summary[@]} = 0 ] || printf '%s\n' "${summary[@]}"
   note "gating failures: $fails, informational failures: $infofails, build warnings: $(cat "$OUT"/log/build-*.txt 2>/dev/null | grep -c 'warning:') (logs in $OUT/log)"; }
@@ -201,20 +215,17 @@ build aarch64-w64-mingw32-clang unixcall.exe mach9-unixcall.c
 HOSTCC=${GATE_HOSTCC:-xcrun clang}
 if ! $HOSTCC -O2 -shared -o "$OUT/x/unixhold.so" "$HERE/mach9-unixhold.c" -framework CoreFoundation >"$OUT/log/build-unixhold.so.txt" 2>&1; then
   rm -f "$OUT/x/unixcall.exe"; echo "unixhold.so did not build (log/build-unixhold.so.txt)" >>"$OUT/log/build-unixcall.exe.txt"; fi
-# try-fault-suspend loads any truetype font from its folder: take one of Wine's own
-f=$(find "$W" -name 'tahoma.ttf' | head -1); [ -n "$f" ] || f=$(find "$W" -name '*.ttf' | head -1)
-[ -n "$f" ] && cp "$f" "$OUT/x/tryfont.ttf"
 
 # ---- one Wine run: prints the output, then "rc <n>", "HANG" or "STOPPED" ----
 run() { # <prefix> <limit s> <environment words> <program> [args]
   local p=$1 lim=$2 o pid t=0 r ev; read -ra ev <<<"$3"; shift 3
-  stopping && { echo STOPPED; return; }; precheck
+  stopping && { echo STOPPED; return; }; precheck; pressure && { echo STOPPED; return; }
   o=$(mktemp "$OUT/log/run.XXXXXX")
   ( cd "$OUT/x" && exec env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp}" HOME="$OUT/home" WINEPREFIX="$p" \
       WINEMSYNC=1 WINEDEBUG=-all DXMT_LOG_PATH=none WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe,winedbg.exe=d' ${ev[@]+"${ev[@]}"} \
       "$W/bin/wine" "$@" ) </dev/null >"$o" 2>&1 &
   pid=$!
-  while kill -0 $pid 2>/dev/null && [ $t -lt $((lim * 10)) ] && ! stopping; do sleep 0.1; t=$((t + 1)); done
+  while kill -0 $pid 2>/dev/null && [ $t -lt $((lim * 10)) ] && ! stopping; do sleep 0.1; t=$((t + 1)); [ $((t % 10)) != 0 ] || pressure; done
   if kill -0 $pid 2>/dev/null; then server "$p" -k; sleep 0.5; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null; tr -d '\r' <"$o"
     if stopping; then echo STOPPED; else echo HANG; fi
   else wait $pid; r=$?; tr -d '\r' <"$o"; echo "rc $r"; fi
@@ -282,7 +293,10 @@ while IFS='|' read -r id kind lanes runs lim ev cmd rule; do
   done
   wait; lanepids=()
   if stopping; then
-    if [ "$(cat "$OUT/STOP")" = precheck ]; then note "gate: stopped by GATE_PRECHECK during $id"; table; exit 9; fi
+    case $(cat "$OUT/STOP") in
+      precheck) note "gate: stopped by GATE_PRECHECK during $id"; table; exit 9;;
+      pressure*) note "gate: stopped during $id: memory $(cat "$OUT/STOP"), the limit is $PRESSURE (GATE_PRESSURE)"; table; exit 9;;
+    esac
     exit 130; fi
   n=$(count ''); ok=$(count '^pass')
   if [ "$n" = 0 ]; then result "$id" "$kind" FAIL "no run finished"
