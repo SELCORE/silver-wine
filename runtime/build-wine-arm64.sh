@@ -773,6 +773,7 @@ package_fex() { # <lib/wine of the package>
 # built against stays as it is.
 MESA_SILVER="$AWORK/mesa-silver"
 MESA_OUT="$AWORK/mesa-build/dist"
+MESA_PIN_NOTE="$AWORK/mesa-build.pin"   # the MESA_KK_REV that $MESA_OUT was built from, written once the build is checked
 MESA_DRIVER=libvulkan_kosmickrisp.dylib
 cmd_mesa() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "mesa runs on an Apple silicon Mac"
@@ -794,7 +795,7 @@ cmd_mesa() {
     GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
       git -C "$MESA_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
   say "Mach9's Mesa build; log: $log"
-  rm -f "$MESA_OUT/COMMIT"
+  rm -f "$MESA_OUT/COMMIT" "$MESA_PIN_NOTE"
   # Homebrew's bison first: this Mesa's host tools have a grammar (vtn_asm.y) that macOS's bison 2.3 cannot build,
   # and the Mesa script of MACH9_REV names a bison only for the driver's stage (Mach9 fixed that later, in 3dadff0)
   [ -x /opt/homebrew/opt/bison/bin/bison ] || die "no bison at /opt/homebrew/opt/bison/bin (run tools)"
@@ -802,20 +803,17 @@ cmd_mesa() {
     MESA_SRC="$AWORK/mesa-src" MESA_BUILD_DIR="$AWORK/mesa-build" "$ROOT/scripts/bin/build-mesa.sh" > "$log" 2>&1 ||
     { tail -n 30 "$log"; die "the Mesa build failed (see $log)"; }
   [ "$(cat "$MESA_OUT/COMMIT")" = "$(git -C "$MESA_SILVER" rev-parse silver)" ] || die "$MESA_OUT is not this Mesa"
+  echo "$MESA_KK_REV" > "$MESA_PIN_NOTE"
   echo "KosmicKrisp in $MESA_OUT/lib/$MESA_DRIVER"
 }
 
 # Only the driver: Zink and the Vulkan loader of the bundle stay Mach9's.
 package_mesa() { # <lib/external of the package>
   [ -f "$1/$MESA_DRIVER" ] || die "the bundle has no lib/external/$MESA_DRIVER"
-  # a driver left in the build folder from another MESA_KK_REV must not go into this package under this name: what
-  # was built is the pin itself or the one commit the mesa step puts on it, not anything that merely has it in its past
-  local built want
-  built=$(cat "$MESA_OUT/COMMIT"); want=$(git -C "$MESA_SILVER" rev-parse --verify -q "$MESA_KK_REV^{commit}")
-  if [ -z "$want" ] || { [ "$built" != "$want" ] && [ "$(git -C "$MESA_SILVER" rev-parse --verify -q "$built^")" != "$want" ]; }; then
+  # a driver left in the build folder from another MESA_KK_REV must not go into this package under this name
+  [ "$(cat "$MESA_PIN_NOTE" 2>/dev/null)" = "$MESA_KK_REV" ] ||
     die "the driver in $MESA_OUT is not built from Mesa $MESA_KK_REV (run mesa again)"
-  fi
-  # the bundle must be the one MESA_REV was chosen for, or the package would differ in more than we know
+  # the bundle must be the one MESA_KK_REV was chosen for, or the package would differ in more than we know
   grep -qa "git-${MESA_BUNDLE_REV:0:10}" "$1/$MESA_DRIVER" || die "the bundle's driver is not from Mesa $MESA_BUNDLE_REV"
   cp "$MESA_OUT/lib/$MESA_DRIVER" "$1/$MESA_DRIVER"
   codesign --force --options runtime --sign - "$1/$MESA_DRIVER" 2>/dev/null || die "could not sign $MESA_DRIVER"

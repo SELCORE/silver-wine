@@ -22,6 +22,10 @@ echo "$(date +%s) $*" >>"${FAKE_STARTS:-/dev/null}"
 M=${FAKE_STARTS%/starts}   # cnt-boot and cnt-run: how far this gate run has come (the fake pressure reading looks)
 if [ "$1" = wineboot ]; then : >"$M/cnt-boot"; [ "${FAKE_NOBOOT:-}" = 1 ] && exit 1; mkdir -p "$WINEPREFIX/drive_c/windows/system32"; echo x >"$WINEPREFIX/drive_c/windows/system32/kernel32.dll"; exit 0; fi
 : >"$M/cnt-run"   # a test program is running now
+nth() { c=$(( $(cat "$M/cnt-$1" 2>/dev/null || echo 0) + 1 )); echo $c >"$M/cnt-$1"; }   # c: which run of this kind this is
+# the two ends of gdi-kill-probe that the gate reads, as the program prints them
+gdi_nj() { echo "gdikill: not judged: a killed thread left the process heap's lock owned, as on Windows (12 kills before it); exit with 43"; exit "${1:-43}"; }
+gdi_hang() { echo "hang: the GDI probe stopped (round 1, 12 kills, 5 s)"; echo "FAIL hang: the GDI probe stopped, and no killed thread owns the process heap's lock (see the list)"; exit 3; }
 e=$1; shift; a="$*"
 case "$e $a" in
   kill-*" 9"|kill-*" 10") m=${a##* }; if [ "$m" = 9 ] && [ "${FAKE_HL_NO:-}" != 1 ]; then echo "mode 9: orphaned heap lock yes (+0xd0); exit with 42"
@@ -38,7 +42,7 @@ case "$e $a" in
       [ "${FAKE_8B_NEG:-}" = 1 ] && [ "$ri" = 0 ] && { echo "W process heap: no lock owned by the killed thread 1 in the first 4 KiB" >"$KILL2_MARKFILE"; exec sleep 60; }
       if [ "$ri" = 1 ]; then echo "W process heap: a lock at +0xd0 is owned by the killed thread 1 (recursion 1, lockcount 1)" >"$KILL2_MARKFILE"; exec sleep 60; fi
       echo "kill2 mode 8: 1 calls, wait ok, exiting"; exit 0; fi ;;
-  kill-*" 7") if [ -n "${FAKE_SCAN_NJ:-}" ]; then cf=$M/cnt-scan; c=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo $c >"$cf"
+  kill-*" 7") if [ -n "${FAKE_SCAN_NJ:-}" ]; then nth scan
       if [ "$FAKE_SCAN_NJ" = all ] || [ $c = 1 ]; then echo "scan: not judged: the killed thread left the process heap's lock; exit with 43"; exit 43; fi; fi
     echo "kill2 mode 6: 1 calls, wait ok, exiting"; echo "scan: thread 1 cvwait suspend 0, context ok, others ran 5"
     [ "${FAKE_STUCK:-}" = 1 ] && echo "scan: thread 2 evwait suspend 0, context STUCK, others ran 0"; exit 0 ;;
@@ -57,19 +61,16 @@ case "$e $a" in
   swrule.exe*) if [ -n "${WINE_SILVER_SHARED_WRITE:-}" ]; then echo "wrong 0 of 8"; else echo "answer off (class unknown)"; fi; exit 0 ;;
   killwake*) exit 0 ;;
   gdikill*" 2") if [ "${FAKE_DEADCTL:-}" = 1 ]; then echo "ok 600 kills, 100 rounds, 3 s, probe 9, kills in 25 of the 25 steps"; exit 0; fi
-    echo "hang: the GDI probe stopped (round 1, 12 kills, 5 s)"; echo "  the process heap's lock: owned by thread 292, which is no longer alive"
-    echo "gdikill: not judged: a killed thread left the process heap's lock owned, as on Windows (12 kills before it); exit with 43"; exit 43 ;;
-  gdikill*" 3") if [ "${FAKE_LIVECTL:-}" = 1 ]; then echo "gdikill: not judged: a killed thread left the process heap's lock owned, as on Windows (12 kills before it); exit with 43"; exit 43; fi
-    echo "hang: the GDI probe stopped (round 1, 12 kills, 5 s)"; echo "  the process heap's lock: owned by thread 292, which is alive"
-    echo "FAIL hang: the GDI probe stopped, and no killed thread owns the process heap's lock (see the list)"; exit 3 ;;
+    gdi_nj ;;
+  gdikill*" 3") [ "${FAKE_LIVECTL:-}" = 1 ] && gdi_nj
+    gdi_hang ;;
   gdikill*" 4") if [ "${FAKE_FULLCTL:-}" = 1 ]; then echo "FAIL control: 18000 kills without the sweep and the probe saw no call fail"; exit 7; fi
     echo "control ok: without the sweep the probe saw a call fail after 14506 kills: CreateCompatibleDC"; exit 0 ;;
-  gdikill*) if [ -n "${FAKE_GDI_NJ:-}" ]; then cf=$M/cnt-gdi; c=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo $c >"$cf"
+  gdikill*) if [ -n "${FAKE_GDI_NJ:-}" ]; then nth gdi
       if [ "$FAKE_GDI_NJ" = all ] || [ $c -le "$FAKE_GDI_NJ" ]; then
-        [ "${FAKE_GDI_NJ_SILENT:-}" = 1 ] || echo "gdikill: not judged: a killed thread left the process heap's lock owned, as on Windows (14238 kills before it); exit with 43"
-        exit "${FAKE_GDI_NJ_RC:-43}"; fi; fi
-    if [ "${FAKE_GDI_HANG:-}" = 1 ]; then echo "hang: the GDI probe stopped (round 3, 18 kills, 5 s)"; echo "  the process heap's lock: free"
-      echo "FAIL hang: the GDI probe stopped, and no killed thread owns the process heap's lock (see the list)"; exit 3; fi
+        [ "${FAKE_GDI_NJ_SILENT:-}" = 1 ] && exit "${FAKE_GDI_NJ_RC:-43}"
+        gdi_nj "${FAKE_GDI_NJ_RC:-43}"; fi; fi
+    [ "${FAKE_GDI_HANG:-}" = 1 ] && gdi_hang
     echo "ok 18000 kills, 3000 rounds, 27 s, probe 9, kills in 25 of the 25 steps"; exit 0 ;;
   tryfault*" 2") echo "conversion check: 16 lines, first pixel 5a5a5a"
     [ "${FAKE_MEM_BLIND:-}" = 1 ] && { echo "memory: not measured, the working set reads 0"; echo "control: the memory check did not fire"; exit 0; }

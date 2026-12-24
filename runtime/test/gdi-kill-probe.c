@@ -26,13 +26,13 @@
 #include <string.h>
 static unsigned rnd(void){ static LONG s=4242; return (unsigned)InterlockedExchangeAdd(&s,0x9E3779B9)*2654435761u>>8; }
 static const char *stepname[]={"CreateCompatibleDC","CreateBitmap","SelectObject(bitmap)","CreateFont","SelectObject(font)","TextOut","GetTextExtentPoint32","CreateRectRgn/EllipticRgn","CombineRgn","FillRgn","CreateCompatibleDC(dc)","CreateCompatibleBitmap","SelectObject(bm2)","BitBlt","StretchBlt","GetDIBits","DeleteDC(dc2)","DeleteObject(bm2)","DeleteObject(rgns)","SelectObject(old font)","DeleteObject(font)","SelectObject(old bm)","DeleteObject(bm)","DeleteDC","done"};
-/* up: set once the thread runs; st: the step it is in; bad: its first step that failed, plus 1;
+/* st: the step it is in, -1 until it has begun; bad: its first step that failed, plus 1;
    o: what it has made and not yet deleted (dc, bm, f, r1, r2, dc2, bm2) */
-struct hs { volatile LONG up, st, bad; volatile HGDIOBJ o[7]; };
-static HGDIOBJ mk(struct hs *s,int i,HGDIOBJ h){ s->o[i]=h; if(!h&&!s->bad) s->bad=s->st+1; return h; }
-static void work(struct hs *s){
+struct hs { volatile LONG st, bad; volatile HGDIOBJ o[7]; };
 #define S(n) (s->st=(n))
 #define OK(x) do{ if(!(x)&&!s->bad) s->bad=s->st+1; }while(0)
+static HGDIOBJ mk(struct hs *s,int i,HGDIOBJ h){ s->o[i]=h; OK(h); return h; }
+static void work(struct hs *s){
   S(0); HDC dc=mk(s,0,CreateCompatibleDC(0)); S(1); HBITMAP bm=mk(s,1,CreateBitmap(64+rnd()%64,64,1,32,0)); S(2); HGDIOBJ ob=SelectObject(dc,bm);
   S(3); HFONT f=mk(s,2,CreateFontA(10+rnd()%20,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,0,0,"Tahoma")); S(4); HGDIOBJ of=SelectObject(dc,f);
   S(5); OK(TextOutA(dc,1,1,"kill me now",11)); S(6); SIZE sz; OK(GetTextExtentPoint32A(dc,"abc",3,&sz));
@@ -47,7 +47,7 @@ static DWORD WINAPI sweeper(void*a){ static const int order[7]={5,0,6,1,2,3,4};
   for(;;){ WaitForSingleObject(sweep_go,INFINITE);
     for(int t=0;t<6;t++) for(int j=0;j<7;j++){ int i=order[j]; HGDIOBJ h=sweep_s[t].o[i]; if(!h) continue; swept++; if(i==5||i==0) DeleteDC(h); else DeleteObject(h); }
     SetEvent(sweep_done); } }
-static DWORD WINAPI hammer(void*a){ struct hs *s=a; s->up=1; for(;;) work(s); }
+static DWORD WINAPI hammer(void*a){ for(;;) work(a); }
 static volatile LONG probe_n, quit, kills; static struct hs ps;   /* ps: the probe */
 /* checks: one step each, on objects of its own */
 static HDC mkdc(void){ HDC d=CreateCompatibleDC(0); SelectObject(d,CreateBitmap(64,64,1,32,0)); return d; }
@@ -119,7 +119,7 @@ static void hang(const char *what,long r,long k,DWORD t0){
     else raw("  the process heap's lock: no owner, lock count %ld (-1 = free)\n",(long)heap_count()); }
   raw("FAIL hang: %s, and no killed thread owns the process heap's lock (see the list)\n",what); TerminateProcess(GetCurrentProcess(),3); }
 static volatile LONG held, ctl;   /* the controls 2 and 3: the holder has the heap's lock; from then on the probe asks for it too */
-static int nosweep;                /* control 4 */
+static int nosweep;                /* control 4: what the killed threads left stays */
 static DWORD WINAPI holder(void*a){ HeapLock(GetProcessHeap()); held=1; Sleep(INFINITE); return 0; }
 static DWORD WINAPI probe(void*a){ while(!quit){ work(&ps); if(ctl) c_heap(0);
     if(ps.bad){ long k=kills;
@@ -132,7 +132,7 @@ int main(int c,char**v){ setvbuf(stdout,0,_IONBF,0); SetErrorMode(3); long want=
   own[nown++]=GetCurrentThreadId(); heap_owner_find(); chk_make();
   sweep_go=CreateEventA(0,0,0,0); sweep_done=CreateEventA(0,0,0,0);
   if(!sweep_go||!sweep_done||!CreateThread(0,0,sweeper,0,0,&own[nown++])){ printf("FAIL setup: no sweeper (%lu)\n",GetLastError()); TerminateProcess(GetCurrentProcess(),4); }
-  nosweep=ks==4;
+  int suspend=ks>0, holdctl=ks==2||ks==3, holdkill=ks==2; nosweep=ks==4;   /* kstyle, read here only */
   { DWORD w0=GetTickCount(); work(&ps); if(ps.bad){ printf("FAIL setup: a GDI call failed before any kill: %s\n",stepname[ps.bad-1]); TerminateProcess(GetCurrentProcess(),4); }
     printf("warm-up %lu ms; target %ld kills, ceiling %.0f s; the heap lock's owner is at +0x%x\n",GetTickCount()-w0,want,ceil,heap_owner_off); }
   HANDLE pr=CreateThread(0,0,probe,0,0,&own[nown++]); DWORD t0=GetTickCount(); long r=0,k=0;
@@ -140,17 +140,17 @@ int main(int c,char**v){ setvbuf(stdout,0,_IONBF,0); SetErrorMode(3); long want=
     HANDLE h[7]; DWORD id[7]; int nh=6; struct hs s[6]; memset(s,0,sizeof s); for(int i=0;i<6;i++) s[i].st=-1;
     for(int i=0;i<6;i++){ h[i]=CreateThread(0,0,hammer,&s[i],0,&id[i]); if(!h[i]){ raw("FAIL CreateThread %lu after %ld kills\n",GetLastError(),k); TerminateProcess(GetCurrentProcess(),4);} }
     /* kill only threads that are at their GDI work: one killed while it starts leaves the loader's lock owned on Windows too */
-    for(DWORD w=GetTickCount(); s[0].up+s[1].up+s[2].up+s[3].up+s[4].up+s[5].up<6; Sleep(0)) if(GetTickCount()-w>5000) hang("new threads do not start",r,k,t0);
+    for(DWORD w=GetTickCount(); (s[0].st|s[1].st|s[2].st|s[3].st|s[4].st|s[5].st)<0; Sleep(0)) if(GetTickCount()-w>5000) hang("new threads do not start",r,k,t0);
     Sleep(1+r%3);
-    for(int i=0;i<6;i++){ if(ks && rnd()%2) SuspendThread(h[i]); TerminateThread(h[i],9); k++; }
+    for(int i=0;i<6;i++){ if(suspend && rnd()%2) SuspendThread(h[i]); TerminateThread(h[i],9); k++; }
     kills=k;
-    if((ks==2||ks==3)&&!ctl){   /* controls 2 and 3, once: a thread that holds the heap's lock is killed with this round's (2) or stays
+    if(holdctl&&!ctl){   /* controls 2 and 3, once: a thread that holds the heap's lock is killed with this round's (2) or stays
                                    (3). It gets 5 s to take the lock: one of this round's may have left it, and heap_left says so below */
       h[6]=CreateThread(0,0,holder,0,0,&id[6]); if(!h[6]){ raw("FAIL CreateThread %lu for the control\n",GetLastError()); TerminateProcess(GetCurrentProcess(),4); }
       for(DWORD w=GetTickCount(); !held&&GetTickCount()-w<5000; ) Sleep(1);
-      ctl=1; if(ks==2){ TerminateThread(h[6],9); nh=7; } else own[nown++]=id[6]; }
+      ctl=1; if(holdkill){ TerminateThread(h[6],9); nh=7; } else own[nown++]=id[6]; }
     for(int i=0;i<nh;i++){ if(WaitForSingleObject(h[i],10000)){ raw("FAIL killed thread did not end (round %ld)\n",r); TerminateProcess(GetCurrentProcess(),2);}
-      if(i<6&&s[i].st>=0&&s[i].st<NSTEP) kstep[s[i].st]++; }
+      if(i<6) kstep[s[i].st]++; }
     heap_left(id,nh,k);
     if(!nosweep){ sweep_s=s; SetEvent(sweep_go); if(WaitForSingleObject(sweep_done,5000)) hang("deleting what the killed threads left stopped",r,k,t0); }
     for(int i=0;i<nh;i++) CloseHandle(h[i]);

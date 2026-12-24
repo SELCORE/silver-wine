@@ -160,7 +160,7 @@ gdikill-x64     |gate|1|1|330||gdikill-x64.exe 18000 300|judged:^ok [0-9]+ kills
 gdikill-i686    |gate|1|1|330||gdikill-i686.exe 18000 300|judged:^ok [0-9]+ kills
 gdikill-deadctl |gate|1|1|60||gdikill-x64.exe 600 40 2|rcre:43:^gdikill: not judged
 gdikill-livectl |gate|1|1|60||gdikill-x64.exe 600 40 3|rcre:3:^FAIL hang
-gdikill-fullctl |gate|1|1|330||gdikill-x64.exe 40000 300 4|judged:^control ok: without the sweep
+gdikill-fullctl |gate|1|1|330||gdikill-x64.exe 24000 300 4|judged:^control ok: without the sweep
 tryfault-x64    |gate|1|1|60||tryfault-x64.exe 20 1|re:^ok:
 tryfault-a64    |gate|1|1|60||tryfault-a64.exe 20 1|re:^ok:
 tryfault-memctl |gate|1|1|60||tryfault-x64.exe 0 2|caught
@@ -297,20 +297,17 @@ while IFS='|' read -r id kind lanes runs lim ev cmd rule; do
   nl=1; [ "$lanes" = L ] && nl=$LANES; nr=$runs; [ "$runs" = R ] && nr=$REPS
   lanepids=()
   for ((j = 0; j < nl; j++)); do
-    ( more=2; got=0
-      for ((i = 0; i < nr; i++)); do
+    # what makes a run unjudgeable is rare and not the row's subject: a lane without a judged run goes on, twice at most
+    ( got=0
+      for ((i = 0; i < nr || (nr > 0 && got == 0 && i < nr + 2); i++)); do
         stopping && break
         e=$ev; mk=""; [ "$rule" = 8b ] && { mk=$OUT/mk/$id-$j-$i; e="$e KILL2_MARKFILE=$mk"; }
         o=$(run "$OUT/pfx$j" "$lim" "$e" "${prog[@]}")
         stopping && break   # STOPPED, or GATE_PRECHECK said stop inside this run: not a result
-        v=$(verdict "$rule" "$o" "$mk")
+        v=$(verdict "$rule" "$o" "$mk"); [ "$v" = nojudge ] || got=1
         case $v in fail|other) { printf '%s\n' "$o"; [ -z "$mk" ] || { echo "-- marker file"; cat "$mk" 2>/dev/null; }; } >"$OUT/log/$id-$v-$j-$i.txt";; esac
         printf '%s\n' "$o" | grep -q 'orphaned heap lock yes' && v="$v orphan"
         echo "$v"
-        # what makes a run unjudgeable is rare and not the row's subject: a lane that would end without a judged run
-        # goes on, twice at most
-        [ "$v" = nojudge ] || got=1
-        [ $got = 0 ] && [ $((i + 1)) = "$nr" ] && [ $more -gt 0 ] && { more=$((more - 1)); nr=$((nr + 1)); }
       done ) </dev/null >"$OUT/log/$id.$j.v" &
     lanepids+=($!)
   done

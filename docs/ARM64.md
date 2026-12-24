@@ -399,7 +399,7 @@ only binary that differs.
   debian's wine 9.0 a program gets 65468 objects, then NULL with error 0, MEASURED). so g9: each thread notes what
   it has made, a thread made before the first kill deletes what the killed ones left after every round, and the
   probe fails the run when a call of its own fails. third control row, `gdikill-fullctl`: without the deleting the
-  probe must see the table fill up (40000 kills allowed). 50 gating rows, 46 selftest scenarios
+  probe must see the table fill up. 50 gating rows, 46 selftest scenarios
 - g9 on the mac so far (MEASURED, a6-beta14, x86_64): 18000 kills pass and the sweeper deleted 69659 objects, 3.8 per
   kill. that is more than the table holds, so without it the table did fill, around kill 17000; peak memory 1119 MB
   instead of 1284. the first form of control 4 was broken: it also started the thread of controls 2 and 3 that sits
@@ -408,6 +408,22 @@ only binary that differs.
   list. fixed, with the two other review findings: the wait for that thread has a limit now, and `package` takes a
   driver only if it was built from the pin itself or the one commit the mesa step puts on it (it took anything
   that had the pin in its past; the fake-build harness has the case now, 11 cases, 10 planted breaks all caught)
+- control 4 on the mac after the fix (MEASURED, a6-beta14): 6 of 6 runs end "control ok"; the probe sees a call fail
+  after 16176 to 16422 kills on both arches. that is where the table fills, after both old failures. with the sweep
+  18000 kills pass on both arches and 68672 / 69418 objects are deleted (3.8 per kill). planted breaks: with the
+  sweep off the probe fails the run after 16392 kills (exit 8); with the old `ks>=2` the control hangs in the first
+  round; with the probe's own check off, control 4 did not reach its "saw no call fail" end: after 35994 kills, some
+  19600 of them on a full table, a killed thread left the heap's lock and the run said not judged. that is the
+  full table's side effect seen once (the threads sit in the heap then), and for the gate a control row without a
+  judged run fails all the same. the row's target went from 40000 to 24000 kills so a blind control ends sooner
+- cleanup pass before main (four reviewers): the mesa step writes a note of the pin it built from once its build is
+  checked, and `package` compares that note as text instead of reading git history back. the form before it ended
+  the script without a word when the clone had never seen the pin (`set -e` on a plain assignment), which is the
+  commonest stale case; the harness has it now and the committed form failed it (11 cases, 12 planted breaks all
+  caught). the vk runner's `run` and `passed` are one function again (a global flag sat between them). the gate's
+  retry is in the loop head. the test program reads kstyle once into named flags (the control 4 bug was a raw
+  `ks>=2`). the selftest's fake program prints only lines the real one has. in the cloud: both selftests pass
+  (46 and 20 scenarios), planted breaks 19 of 19 for the gate rule, 39 of 39 for the runner, 8 of 8 for the program
 
 ## todo
 
