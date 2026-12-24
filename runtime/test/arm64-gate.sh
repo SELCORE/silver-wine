@@ -2,20 +2,28 @@
 # arm64-gate.sh <wine dir>: the game-free pass/fail set an arm64 package must pass before it ships.
 # <wine dir> holds bin/wine (an unpacked silver-wine-arm64 package). Everything else comes from the environment:
 #   LLVM_MINGW      llvm-mingw root (bin/{x86_64,i686,aarch64}-w64-mingw32-clang); without it the compilers must be on PATH
-#   GATE_OUT        work folder (prefixes, home, built tests, logs); default: a new folder under $TMPDIR. It must not be
-#                   inside the checkout or be the home folder itself. Kept afterwards for the logs; delete it when done.
+#   GATE_OUT        work folder (prefixes, home, built tests, logs); default: a new folder under $TMPDIR. If given, it must
+#                   be new or empty, not inside the checkout and not the home folder. Kept for the logs; delete it when done.
 #   GATE_LANES      parallel prefixes for the cases marked L (default 4: the kill cases need load to meet their case)
 #   GATE_REPS       runs per lane for the cases marked R (default 10)
 #   GATE_PRECHECK   command run before every Wine start; non-zero stops the gate with exit 9 (a "may I use the Mac" check)
-#   GATE_ONLY       regular expression: run only the cases whose id matches
+#   GATE_ONLY       regular expression: run only the cases whose id matches. A partial run never counts as a gate pass:
+#                   it ends with exit 3 when everything it ran passed, and exit 2 when no case matched
 #   GATE_INFO=1     also run the informational cases (they never change the exit code; they print what they saw)
-# One line per case, a table at the end; exit 0 only if every gating case passed (a case with no finished run fails).
-# Reads nothing outside <wine dir>, this folder and GATE_OUT. Wine runs with a cleared environment and HOME inside GATE_OUT.
-# After a hang it stops that prefix's wineserver (wineserver -k with that WINEPREFIX), then kills the one wine process it
-# started, by pid; on exit, also on Ctrl-C, it does the same for every prefix copy. It never stops processes by name.
-# Has no idea who else uses the machine: GATE_PRECHECK is the place for that.
+# Exit: 0 every gating case of the whole table passed; 1 a gating case failed (a case with no finished run fails);
+#       2 usage, GATE_OUT refused or nothing matched GATE_ONLY; 3 partial run, all passed; 9 stopped by GATE_PRECHECK;
+#       130 stopped by Ctrl-C or TERM.
+# Files: reads nothing outside <wine dir>, this folder and GATE_OUT, and Wine runs with a cleared environment and HOME inside
+# GATE_OUT. Metal keeps its own shader caches where macOS puts them (the per-user cache folder), whatever HOME is; the
+# kill-8a-x64-m8 and kill-8b cases set DXMT_USE_DEFAULT_METAL_CACHE=1 and so write there.
+# Processes: after a hang it stops that prefix's wineserver (wineserver -k with that WINEPREFIX), then kills the one wine
+# process it started, by pid. On exit, Ctrl-C or TERM it first stops its lanes (a STOP file every run checks before it
+# starts and while it waits, then the lane pids), then every prefix copy's wineserver. It never stops processes by name,
+# and it has no idea who else uses the machine: GATE_PRECHECK is the place for that.
 # Defaults: about 20-30 minutes (not timed on a real package yet; gdi-kill-probe alone can take 10), up to 4 Wine processes
-# at once during the kill cases, one at a time otherwise; disk use a few hundred MB under GATE_OUT.
+# at once during the lane cases, one at a time otherwise; disk use a few hundred MB under GATE_OUT.
+# Build: llvm-mingw clang -O2 -Wall -Wextra for every test; warnings go to log/build-*.txt and are counted at the end. The
+# a6-beta13 kill numbers were measured with mingw-w64 gcc -O2 builds for x86_64 and i686 (clang -O2 for arm64), same libraries.
 set -u
 W=${1:?usage: arm64-gate.sh <wine dir>}; W=$(cd "$W" && pwd) || exit 2
 [ -x "$W/bin/wine" ] || { echo "gate: no bin/wine in $W" >&2; exit 2; }
@@ -25,28 +33,43 @@ if [ -n "${GATE_OUT:-}" ]; then   # checked before anything is made there
   REPO=$(cd "$HERE/../.." && pwd)
   case "$OUT/" in "$REPO/"*) echo "gate: GATE_OUT is inside the checkout" >&2; exit 2;; esac
   [ "$OUT" != "$(cd ~ && pwd)" ] || { echo "gate: GATE_OUT is the home folder" >&2; exit 2; }
+  # a reused folder would mix old results, prefixes and stop files into this run
+  [ ! -e "$OUT" ] || [ -z "$(ls -A "$OUT" 2>/dev/null)" ] || { echo "gate: GATE_OUT exists and is not empty: $OUT" >&2; exit 2; }
 else OUT=$(mktemp -d "${TMPDIR:-/tmp}/arm64-gate.XXXXXX") || exit 2; fi
 mkdir -p "$OUT/x" "$OUT/home" "$OUT/log" "$OUT/mk" || exit 2
 LANES=${GATE_LANES:-4}; REPS=${GATE_REPS:-10}
 BIN=${LLVM_MINGW:+$LLVM_MINGW/bin/}
-fails=0; infofails=0; summary=()
+fails=0; infofails=0; summary=(); ran=0; total=0; lanepids=()
 
 # ---- the cases -------------------------------------------------------------------------------------------------------
 # id | kind | lanes | runs | limit s | extra environment | program and arguments | pass rule
 #   kind   gate = must pass; info = informational (GATE_INFO=1)
 #   lanes  1, or L = GATE_LANES prefixes at once;  runs: a number, or R = GATE_REPS (per lane)
-#   pass   rc:<n>   the process exits with n inside the limit
-#          re:<re>  a line matches <re>, no FAIL or STUCK line, and the process exits with 0 inside the limit
-#          stale    the run must report stale code (exit 1): the known limit with the shared-write answer off
-#          crash    a control that must not exit cleanly
-#          8b       see the case
+#   pass   rc:<n>       the process exits with n inside the limit
+#          orphan:yes   exits with 42 and says the killed thread left the process heap's lock owned (orphan:no: says not)
+#          re:<re>      a line matches <re>, no FAIL or STUCK line, and the process exits with 0 inside the limit
+#          stale        the run must report stale code (exit 1): the known limit with the shared-write answer off
+#          crash        a control that must not exit cleanly
+#          8b           see the case
 # Each block says where its expectation comes from: "a6-beta13" = measured on that package (2026-12-24); "by design" =
 # what the test is for, not yet run on a6-beta13. A real run that disagrees is a finding to report, not a new expectation.
 # The expected-stale cases fail on a clean pass too: that would mean the default changed or the test stopped testing.
-CASES=$(cat <<'EOF'
-# kill a thread inside a unix call, then exit at once with no heap use: the process must still end. Windows can leave the
-# process heap's lock owned by the killed thread; the test prints whether it did ("orphaned heap lock yes") and the gate
-# counts those runs, so a gate run that never met the case says so. a6-beta13, 4 lanes: 400 of 400 exited.
+# The table is a plain here-document inside a function (bash 3.2 misparses quotes in one inside $(...)).
+cases() {
+cat <<'EOF'
+# Wine's exit duty: a process must still exit when a killed thread left the process heap's lock owned (Windows leaves it
+# owned too). Mode 9 kills a thread that holds it (HeapLock), so every run meets the case and the scan must see it; mode
+# 10 is the same without the lock, the scan's negative control. One lane, no load. By design, not yet run on a6-beta13.
+heaplock-x64    |gate|1|R|20||kill-x64.exe 9|orphan:yes
+heaplock-i686   |gate|1|R|20||kill-i686.exe 9|orphan:yes
+heaplock-a64    |gate|1|R|20||kill-a64.exe 9|orphan:yes
+heapnolock-x64  |gate|1|R|20||kill-x64.exe 10|orphan:no
+heapnolock-i686 |gate|1|R|20||kill-i686.exe 10|orphan:no
+heapnolock-a64  |gate|1|R|20||kill-a64.exe 10|orphan:no
+# kill a thread inside a unix call (vulkan, dxmt), then exit at once with no heap use: the process must still end. Under
+# load the killed thread sometimes holds the heap's lock; the test says so per run and the gate counts those runs, so a
+# gate run that never met the case says so. a6-beta13, 4 lanes: 400 of 400 exited, with an older build of the test that
+# read its switch after the kill and did not record the lock.
 kill-8a-x64-m1  |gate|L|R|20|KILL2_8A=1|kill-x64.exe 1|rc:42
 kill-8a-x64-m6  |gate|L|R|20|KILL2_8A=1|kill-x64.exe 6|rc:42
 kill-8a-x64-m8  |gate|L|R|20|KILL2_8A=1 DXMT_USE_DEFAULT_METAL_CACHE=1|kill-x64.exe 8|rc:42
@@ -57,11 +80,11 @@ kill-8a-a64-m6  |gate|L|R|20|KILL2_8A=1|kill-a64.exe 6|rc:42
 kill-scan-x64   |gate|1|R|40|KILL2_SCAN=1|kill-x64.exe 7|re:exiting
 kill-scan-a64   |gate|1|R|40|KILL2_SCAN=1|kill-a64.exe 7|re:exiting
 # code changed through a second view (own/wine 0011 v2). With WINE_SILVER_SHARED_WRITE unset (the default) s, t, l, m run
-# stale code: the known limit, expected. With the variable on they must pass. x, y, S, M, X pass either way (y prints its
-# known-limit line and passes): a6-beta13. rwx-* are S, M, X, L: the same on one RWX page, the plain write-trap path (ids
-# that differ only in case would clash on a case-insensitive disk). rwx-s, rwx-m, rwx-x must pass: by design. rwx-l stays
-# stuck everywhere: a block that loops on itself never sees the plain write trap (upstream fex limit), so it is expected
-# stuck, and a clean pass fails it like the -off cases: by design.
+# stale code: the known limit, expected. With the variable on they must pass. x and y pass either way (y prints its
+# known-limit line and passes): a6-beta13. rwx-* are modes S, M, X and L, the same on one RWX page, the plain write-trap
+# path (ids that differ only in case would clash on a case-insensitive disk). rwx-s, rwx-m, rwx-x must pass: by design.
+# rwx-l stays stuck everywhere, since a block that loops on itself never sees the plain write trap (an upstream fex
+# limit): expected stuck, and a clean pass fails it like the -off cases. By design.
 dualx2-s-off    |gate|1|1|200||dualx2.exe s|stale
 dualx2-t-off    |gate|1|1|200||dualx2.exe t|stale
 dualx2-l-off    |gate|1|1|200||dualx2.exe l|stale
@@ -96,25 +119,35 @@ strguard        |gate|1|1|60||strguard.exe|rc:0
 strguard-control|gate|1|1|60||strguard.exe wrong|re:FAIL
 # 8b: the same kill as kill-8a-x64-m8, then main uses the process heap. When the killed thread owned the heap's lock, main
 # waits forever, as on Windows: counted, not failed. A hang where the test's watcher found NO lock owned by the killed
-# thread is something else and is reported as a failure (informational: it does not change the exit code).
+# thread, or an exit with any code but 0, is something else and is reported as a failure (informational: the exit code
+# of the gate does not change).
 kill-8b-x64-m8  |info|L|R|20|KILL2_MARK=1 DXMT_USE_DEFAULT_METAL_CACHE=1|kill-x64.exe 8|8b
 EOF
-)
+}
 
 note() { printf '%s\n' "$*"; }
 result() { # <id> <kind> <PASS|FAIL|INFO> <text>
   summary+=("$(printf '%-17s %-4s %-4s %s' "$1" "$2" "$3" "$4")"); note "$1: $3 $4"
   if [ "$3" = FAIL ]; then if [ "$2" = gate ]; then fails=$((fails + 1)); else infofails=$((infofails + 1)); fi; fi; }
 want() { [ -z "${GATE_ONLY:-}" ] || [[ "$1" =~ $GATE_ONLY ]]; }
-# a stop inside a lane subshell leaves a STOP file; the main loop checks it after every case
-precheck() { [ -z "${GATE_PRECHECK:-}" ] || $GATE_PRECHECK >/dev/null 2>&1 </dev/null || { touch "$OUT/STOP"; note "gate: GATE_PRECHECK said stop"; exit 9; }; }
+stopping() { [ -f "$OUT/STOP" ]; }
+# a stop inside a lane subshell leaves a STOP file; every run and the main loop check it
+precheck() { [ -z "${GATE_PRECHECK:-}" ] || $GATE_PRECHECK >/dev/null 2>&1 </dev/null || { echo precheck >"$OUT/STOP"; note "gate: GATE_PRECHECK said stop"; exit 9; }; }
 server() { env HOME="$OUT/home" WINEPREFIX="$1" "$W/bin/wineserver" "$2" 2>/dev/null; }
+table() { note ""; note "== arm64 gate: $W"; [ ${#summary[@]} = 0 ] || printf '%s\n' "${summary[@]}"
+  note "gating failures: $fails, informational failures: $infofails, build warnings: $(cat "$OUT"/log/build-*.txt 2>/dev/null | grep -c 'warning:') (logs in $OUT/log)"; }
+cleanup() { # lanes first, so none starts Wine again, then the servers
+  local j; [ -f "$OUT/STOP" ] || echo exit >"$OUT/STOP"
+  for j in ${lanepids[@]+"${lanepids[@]}"}; do kill "$j" 2>/dev/null; done
+  for j in ${lanepids[@]+"${lanepids[@]}"}; do wait "$j" 2>/dev/null; done
+  for ((j = 0; j < LANES; j++)); do [ -d "$OUT/pfx$j" ] && server "$OUT/pfx$j" -k; done; }
+trap cleanup EXIT; trap 'note "gate: stopped by a signal"; exit 130' INT TERM
 
 # ---- build the tests: a test that does not build fails its cases ----
 build() { # <compiler> <out.exe> <source> [libs...]
   local cc=$BIN$1 o=$2 src=$HERE/$3; shift 3
   if ! command -v "$cc" >/dev/null; then echo "no compiler $cc (set LLVM_MINGW)" >"$OUT/log/build-$o.txt"; return 1; fi
-  "$cc" -O2 -o "$OUT/x/$o" "$src" "$@" >"$OUT/log/build-$o.txt" 2>&1
+  "$cc" -O2 -Wall -Wextra -o "$OUT/x/$o" "$src" "$@" >"$OUT/log/build-$o.txt" 2>&1
 }
 KL=(-ld3d12 -ld3d11 -ldxguid -lsynchronization -lntdll)
 build x86_64-w64-mingw32-clang kill-x64.exe arm64-kill-unixcall.c "${KL[@]}"
@@ -134,24 +167,27 @@ build x86_64-w64-mingw32-clang strguard.exe arm64-strguard.c
 f=$(find "$W" -name 'tahoma.ttf' | head -1); [ -n "$f" ] || f=$(find "$W" -name '*.ttf' | head -1)
 [ -n "$f" ] && cp "$f" "$OUT/x/tryfont.ttf"
 
-# ---- one Wine run: prints the output, then "rc <n>" or "HANG" ----
+# ---- one Wine run: prints the output, then "rc <n>", "HANG" or "STOPPED" ----
 run() { # <prefix> <limit s> <environment words> <program> [args]
-  local p=$1 lim=$2 o pid t=0 r ev; read -ra ev <<<"$3"; shift 3; precheck
+  local p=$1 lim=$2 o pid t=0 r ev; read -ra ev <<<"$3"; shift 3
+  stopping && { echo STOPPED; return; }; precheck
   o=$(mktemp "$OUT/log/run.XXXXXX")
   ( cd "$OUT/x" && exec env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp}" HOME="$OUT/home" WINEPREFIX="$p" \
       WINEMSYNC=1 WINEDEBUG=-all DXMT_LOG_PATH=none WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe,winedbg.exe=d' ${ev[@]+"${ev[@]}"} \
       "$W/bin/wine" "$@" ) </dev/null >"$o" 2>&1 &
   pid=$!
-  while kill -0 $pid 2>/dev/null && [ $t -lt $((lim * 10)) ]; do sleep 0.1; t=$((t + 1)); done
-  if kill -0 $pid 2>/dev/null; then server "$p" -k; sleep 0.5; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null; tr -d '\r' <"$o"; echo HANG
+  while kill -0 $pid 2>/dev/null && [ $t -lt $((lim * 10)) ] && ! stopping; do sleep 0.1; t=$((t + 1)); done
+  if kill -0 $pid 2>/dev/null; then server "$p" -k; sleep 0.5; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null; tr -d '\r' <"$o"
+    if stopping; then echo STOPPED; else echo HANG; fi
   else wait $pid; r=$?; tr -d '\r' <"$o"; echo "rc $r"; fi
   rm -f "$o"; server "$p" -k; true
 }
 judge() { # <pass rule> <output>: exit 0 when this run passed
   local rule=$1 o=$2 last; last=$(printf '%s\n' "$o" | tail -1)
-  [ "$last" != HANG ] || return 1
+  case $last in "rc "*) ;; *) return 1;; esac   # HANG or STOPPED
   case $rule in
     rc:*) [ "$last" = "rc ${rule#rc:}" ] ;;
+    orphan:*) [ "$last" = "rc 42" ] && printf '%s\n' "$o" | grep -q "orphaned heap lock ${rule#orphan:}" ;;
     re:FAIL) printf '%s\n' "$o" | grep -q FAIL ;;
     re:*) [ "$last" = "rc 0" ] && printf '%s\n' "$o" | grep -qE "${rule#re:}" && ! printf '%s\n' "$o" | grep -qE 'FAIL|STUCK' ;;
     stale) [ "$last" = "rc 1" ] && printf '%s\n' "$o" | grep -qE '(stale|stuck) [1-9]' ;;  # a clean "done" fails here
@@ -160,49 +196,62 @@ judge() { # <pass rule> <output>: exit 0 when this run passed
   esac
 }
 
-# ---- prefixes: one wineboot, the lanes are copies; on exit every copy's wineserver is stopped ----
-cleanup() { local j; for ((j = 0; j < LANES; j++)); do [ -d "$OUT/pfx$j" ] && server "$OUT/pfx$j" -k; done; }
-trap cleanup EXIT; trap 'exit 130' INT TERM
+# ---- prefixes: one wineboot, the lanes are copies. Without a prefix nothing below can mean anything: stop here ----
 P0=$OUT/pfx0; precheck
 ( cd "$OUT/x" && env -i PATH=/usr/bin:/bin HOME="$OUT/home" WINEPREFIX="$P0" WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' \
     "$W/bin/wine" wineboot -i </dev/null >"$OUT/log/wineboot.txt" 2>&1 ); server "$P0" -w
-if [ ! -s "$P0/drive_c/windows/system32/kernel32.dll" ]; then result prefix gate FAIL "wineboot did not make a prefix (log/wineboot.txt)"
-else for ((j = 1; j < LANES; j++)); do cp -cR "$P0" "$OUT/pfx$j" 2>/dev/null || cp -R "$P0" "$OUT/pfx$j"; done; fi
+if [ ! -s "$P0/drive_c/windows/system32/kernel32.dll" ]; then
+  result prefix gate FAIL "wineboot did not make a prefix (log/wineboot.txt); no case was run"; table; exit 1; fi
+for ((j = 1; j < LANES; j++)); do cp -cR "$P0" "$OUT/pfx$j" 2>/dev/null || cp -R "$P0" "$OUT/pfx$j"; done
 
 # ---- run each case ----
 while IFS='|' read -r id kind lanes runs lim ev cmd rule; do
   id=${id%% *}; case $id in ''|'#'*) continue;; esac
+  [ "$kind" = gate ] && total=$((total + 1))
   want "$id" || continue; [ "$kind" = gate ] || [ "${GATE_INFO:-0}" = 1 ] || continue
+  [ "$kind" = gate ] && ran=$((ran + 1))
   read -ra prog <<<"$cmd"; [ -f "$OUT/x/${prog[0]}" ] || { result "$id" "$kind" FAIL "${prog[0]} did not build (log/build-${prog[0]}.txt)"; continue; }
   nl=1; [ "$lanes" = L ] && nl=$LANES; nr=$runs; [ "$runs" = R ] && nr=$REPS
+  lanepids=()
   for ((j = 0; j < nl; j++)); do
     ( for ((i = 0; i < nr; i++)); do
+        stopping && break
         e=$ev; mk=""; [ "$rule" = 8b ] && { mk=$OUT/mk/$id-$j-$i; e="$e KILL2_MARKFILE=$mk"; }
-        o=$(run "$OUT/pfx$j" "$lim" "$e" "${prog[@]}")
+        o=$(run "$OUT/pfx$j" "$lim" "$e" "${prog[@]}"); last=$(printf '%s\n' "$o" | tail -1)
+        [ "$last" = STOPPED ] && break
         if [ "$rule" = 8b ]; then
-          if [ "$(printf '%s\n' "$o" | tail -1)" != HANG ]; then v=pass
-          elif grep -q 'owned by the killed thread' "$mk" 2>/dev/null; then v=windows
+          if [ "$last" = "rc 0" ]; then v=pass
+          elif [ "$last" = HANG ] && grep -q 'owned by the killed thread' "$mk" 2>/dev/null; then v=windows
           else v=other; { printf '%s\n' "$o"; echo "-- marker file"; cat "$mk" 2>/dev/null; } >"$OUT/log/$id-other-$j-$i.txt"; fi
         elif judge "$rule" "$o"; then v=pass
         else v=fail; printf '%s\n' "$o" >"$OUT/log/$id-fail-$j-$i.txt"; fi
         printf '%s\n' "$o" | grep -q 'orphaned heap lock yes' && v="$v orphan"
         echo "$v"
       done ) </dev/null >"$OUT/log/$id.$j.v" &
-  done; wait
-  [ ! -f "$OUT/STOP" ] || { note "gate: stopped by GATE_PRECHECK during $id"; exit 9; }
+    lanepids+=($!)
+  done
+  wait; lanepids=()
+  if stopping; then
+    if [ "$(cat "$OUT/STOP")" = precheck ]; then note "gate: stopped by GATE_PRECHECK during $id"; table; exit 9; fi
+    exit 130; fi
   n=$(cat "$OUT/log/$id".*.v | wc -l | tr -d ' ')
   ok=$(cat "$OUT/log/$id".*.v | grep -c '^pass'); orph=$(cat "$OUT/log/$id".*.v | grep -c orphan)
   if [ "$rule" = 8b ]; then
     win=$(cat "$OUT/log/$id".*.v | grep -c '^windows'); oth=$(cat "$OUT/log/$id".*.v | grep -c '^other')
-    if [ "$oth" = 0 ]; then result "$id" "$kind" INFO "$n runs, $win waited on the heap lock the killed thread left (Windows does the same)"
-    else result "$id" "$kind" FAIL "$n runs, $oth hung WITHOUT an orphaned heap lock (log/$id-other-*.txt), $win on the orphaned lock"; fi
+    if [ "$n" = 0 ]; then result "$id" "$kind" FAIL "no run finished"
+    elif [ "$oth" = 0 ]; then result "$id" "$kind" INFO "$n runs, $win waited on the heap lock the killed thread left (Windows does the same)"
+    else result "$id" "$kind" FAIL "$n runs, $oth hung WITHOUT an orphaned heap lock or exited with an error (log/$id-other-*.txt), $win on the orphaned lock"; fi
   elif [ "$n" = 0 ]; then result "$id" "$kind" FAIL "no run finished"
   elif [ "$ok" = "$n" ]; then
     x=""; [ "$rule" = rc:42 ] && { x=", $orph with an orphaned heap lock"; [ "$orph" = 0 ] && x="$x (the case was not met in this run)"; }
     result "$id" "$kind" PASS "$n of $n$x"
   else result "$id" "$kind" FAIL "$ok of $n passed (log/$id-fail-*.txt)"; fi
-done <<<"$CASES"
+done < <(cases)
 
-note ""; note "== arm64 gate: $W"; printf '%s\n' "${summary[@]}"
-note "gating failures: $fails, informational failures: $infofails (logs in $OUT/log)"
+table
+if [ -n "${GATE_ONLY:-}" ]; then
+  [ "$ran" -gt 0 ] || [ ${#summary[@]} -gt 0 ] || { note "partial run: no case matched GATE_ONLY=$GATE_ONLY"; exit 2; }
+  note "partial run (GATE_ONLY=$GATE_ONLY): $ran of $total gating cases ran; not a gate pass"
+  [ $fails = 0 ] && exit 3; exit 1
+fi
 [ $fails = 0 ]

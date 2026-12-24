@@ -1,6 +1,6 @@
 #!/bin/bash
 # arm64-gate-selftest.sh: tests arm64-gate.sh itself, with a fake bin/wine and fake compilers. No Wine runs, nothing is
-# built, nothing outside a temporary folder is touched; it takes about a minute. Each scenario states the gate's expected
+# built, nothing outside a temporary folder is touched; it takes about three minutes. Each scenario states the gate's expected
 # verdicts and fails if the gate says something else. Run it after every change to arm64-gate.sh.
 # SELFTEST_ONLY=<regex> runs only the matching scenarios; SELFTEST_GATE=<path> tests another copy of the gate.
 set -u
@@ -13,17 +13,23 @@ bad=0
 cat >"$F/wine/bin/wine" <<EOF
 #!/bin/bash
 [ -f "$F/ctl" ] && . "$F/ctl"
+FAKE_STARTS=$F/starts
 EOF
 cat >>"$F/wine/bin/wine" <<'EOF'
-if [ "$1" = wineboot ]; then mkdir -p "$WINEPREFIX/drive_c/windows/system32"; echo x >"$WINEPREFIX/drive_c/windows/system32/kernel32.dll"; exit 0; fi
+echo "$(date +%s) $*" >>"${FAKE_STARTS:-/dev/null}"
+if [ "$1" = wineboot ]; then [ "${FAKE_NOBOOT:-}" = 1 ] && exit 1; mkdir -p "$WINEPREFIX/drive_c/windows/system32"; echo x >"$WINEPREFIX/drive_c/windows/system32/kernel32.dll"; exit 0; fi
 e=$1; shift; a="$*"
 case "$e $a" in
+  kill-*" 9"|kill-*" 10") m=${a##* }; if [ "$m" = 9 ] && [ "${FAKE_HL_NO:-}" != 1 ]; then echo "mode 9: orphaned heap lock yes (+0xd0); exit with 42"
+    else echo "mode $m: orphaned heap lock no; exit with 42"; fi; exit 42 ;;
   kill-*" 1"|kill-*" 6"|kill-*" 8")
     if [ -n "${KILL2_8A:-}" ]; then
       [ "${FAKE_8A_HANG:-}" = 1 ] && exec sleep 60
+      [ "${FAKE_SLOW:-}" = 1 ] && sleep 1
       if [ $((RANDOM % 3)) = 0 ]; then echo "8a: orphaned heap lock yes; exit with 42"; else echo "8a: orphaned heap lock no; exit with 42"; fi; exit 42; fi
     if [ -n "${KILL2_MARK:-}" ]; then
       [ "${FAKE_OTHER:-}" = 1 ] && [ $((RANDOM % 2)) = 0 ] && exec sleep 60
+      [ "${FAKE_8B_CRASH:-}" = 1 ] && [ $((RANDOM % 2)) = 0 ] && exit 5
       if [ $((RANDOM % 3)) = 0 ]; then echo "W process heap: a lock at +0xd0 is owned by the killed thread 1 (recursion 1, lockcount 1)" >"$KILL2_MARKFILE"; exec sleep 60; fi
       echo "kill2 mode 8: 1 calls, wait ok, exiting"; exit 0; fi ;;
   kill-*" 7") echo "scan: thread 1 cvwait suspend 0, context ok, others ran 5"
@@ -62,11 +68,17 @@ scenario() {
   for pat in ${p[@]+"${p[@]}"}; do grep -qE "$pat" "$F/res-$name.txt" || { echo "selftest $name: no line matching: $pat"; ok=0; }; done
   if [ $ok = 1 ]; then echo "selftest $name: ok"; else bad=1; echo "  (output in $F/res-$name.txt)"; fi
 }
-scenario clean '' 'GATE_INFO=1' 0 '^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^kill-8b-x64-m8 +info INFO 8 runs;gating failures: 0, informational failures: 0'
+scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^kill-8b-x64-m8 +info INFO 8 runs;gating failures: 0, informational failures: 0'
 scenario stale-passes-clean 'FAKE_CLEAN=1\n' 'GATE_ONLY=dualx2' 1 '^dualx2-s-off +gate FAIL;^dualx2-m-off +gate FAIL;^dualx2-rwx-l +gate FAIL;^dualx2-s-on +gate PASS;gating failures: 5'
 scenario stuck-suspend 'FAKE_STUCK=1\n' 'GATE_ONLY=scan-x64' 1 '^kill-scan-x64 +gate FAIL 0 of 2'
 scenario control-no-crash 'FAKE_NOCRASH=1\n' 'GATE_ONLY=mmguard' 1 '^mmguard +gate PASS;^mmguard-control +gate FAIL'
-scenario 8b-other 'FAKE_OTHER=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 0 '^kill-8b-x64-m8 +info FAIL .* hung WITHOUT an orphaned heap lock;informational failures: 1'
+scenario 8b-other 'FAKE_OTHER=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL .* hung WITHOUT an orphaned heap lock;informational failures: 1'
+scenario 8b-crash 'FAKE_8B_CRASH=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL .* exited with an error;informational failures: 1'
+scenario heaplock-missed 'FAKE_HL_NO=1\n' 'GATE_ONLY=heap' 1 '^heaplock-x64 +gate FAIL 0 of 2;^heaplock-a64 +gate FAIL;^heapnolock-x64 +gate PASS;partial run \(GATE_ONLY=heap\): 6 of [0-9]+ gating cases ran'
+scenario partial 'FAKE_X=1\n' 'GATE_ONLY=^swrule' 3 '^swrule-on +gate PASS;partial run \(GATE_ONLY=.swrule\): 2 of [0-9]+ gating cases ran; not a gate pass'
+scenario no-match '' 'GATE_ONLY=nothing-is-called-this' 2 'no case matched GATE_ONLY'
+scenario no-prefix 'FAKE_NOBOOT=1\n' '' 1 '^prefix +gate FAIL wineboot did not make a prefix.*no case was run;gating failures: 1'
+grep -qE '^(kill|heap|dualx2)' "$F/res-no-prefix.txt" 2>/dev/null && { echo "selftest no-prefix: cases ran without a prefix"; bad=1; }
 scenario 8a-hang 'FAKE_8A_HANG=1\n' 'GATE_ONLY=8a-a64-m1 GATE_LANES=1' 1 '^kill-8a-a64-m1 +gate FAIL 0 of 2'
 scenario zero-runs '' 'GATE_ONLY=scan-x64 GATE_REPS=0' 1 '^kill-scan-x64 +gate FAIL no run finished'
 touch "$F/nocc-aarch64"
@@ -76,5 +88,21 @@ printf '#!/bin/bash\nn=$(cat %s/pc 2>/dev/null || echo 0); echo $((n+1)) >%s/pc;
 scenario precheck-stop '' "GATE_PRECHECK=$F/pre.sh" 9 'stopped by GATE_PRECHECK'
 scenario out-in-checkout '' "GATE_OUT=$HERE/../../gate-out-test" 2 'GATE_OUT is inside the checkout'
 [ ! -e "$HERE/../../gate-out-test" ] || { echo "selftest: the refused GATE_OUT was created"; bad=1; }
+# a reused, non-empty GATE_OUT is refused (old results, prefixes and stop files would mix in)
+if [ -z "${SELFTEST_ONLY:-}" ] || [[ reuse-out =~ $SELFTEST_ONLY ]]; then
+  mkdir -p "$F/used"; touch "$F/used/old.v"
+  LLVM_MINGW="$F/mingw" GATE_OUT="$F/used" /bin/bash "$GATE" "$F/wine" >"$F/res-reuse-out.txt" 2>&1; rc=$?
+  if [ $rc = 2 ] && grep -q 'exists and is not empty' "$F/res-reuse-out.txt"; then echo "selftest reuse-out: ok"; else echo "selftest reuse-out: gate exit $rc"; bad=1; fi
+fi
+# TERM in the middle of a lane case: the gate exits 130 within 5 s and no fake wine starts after it is gone
+if [ -z "${SELFTEST_ONLY:-}" ] || [[ term-mid-lane =~ $SELFTEST_ONLY ]]; then
+  echo 'FAKE_SLOW=1' >"$F/ctl"; : >"$F/starts"
+  LLVM_MINGW="$F/mingw" GATE_OUT="$F/out-term" GATE_ONLY=kill-8a GATE_REPS=20 /bin/bash "$GATE" "$F/wine" >"$F/res-term.txt" 2>&1 &
+  g=$!; k=0; while [ "$(grep -c 'kill-' "$F/starts")" -lt 6 ] && [ $k -lt 200 ]; do sleep 0.1; k=$((k + 1)); done
+  t0=$(date +%s); kill -TERM $g; wait $g; rc=$?; dt=$(($(date +%s) - t0)); n1=$(wc -l <"$F/starts"); sleep 3; n2=$(wc -l <"$F/starts"); rm -f "$F/ctl"
+  n1=$((n1 + 0)); n2=$((n2 + 0))
+  if [ $rc = 130 ] && [ "$n1" = "$n2" ] && [ $dt -le 5 ]; then echo "selftest term-mid-lane: ok (exit after ${dt} s, $n1 starts, none after the exit)"
+  else echo "selftest term-mid-lane: exit $rc after ${dt} s, starts $n1 at the exit and $n2 three seconds later"; bad=1; fi
+fi
 if [ $bad = 0 ]; then echo "selftest: all scenarios ok"; rm -rf "$F"; else echo "selftest: FAILED (kept $F)"; fi
 exit $bad
