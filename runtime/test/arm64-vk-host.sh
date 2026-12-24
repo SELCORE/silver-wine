@@ -21,9 +21,16 @@
 # printed beside the verdict, so a program that skipped its work and still exited 0 can be seen. Rows that never got
 # that far: TIMEOUT (no exit inside the limit; the program is killed), NOBUILD, NOFILE (the checkout has no such
 # program). All three count as a row that did not pass.
-# The driver's disk cache is off for every run (MESA_SHADER_CACHE_DISABLE): a run that finds shaders of an earlier one
-# does not test the compiler, and nothing is written into a user's cache. Metal still keeps its own cache where macOS
-# puts it.
+# The driver's disk cache is off for every row of the table (MESA_SHADER_CACHE_DISABLE): a run that finds shaders of
+# an earlier one does not test the compiler, and nothing is written into a user's cache. Metal still keeps its own
+# cache where macOS puts it.
+# After the table comes one more row, diskcache (also a name): Mach9's check of the driver's own disk cache
+# (check_disk_cache_host in its bin/bundle-wine.sh), with cache folders inside the work folder. vkstoreorder runs four
+# times on one folder: the first run finds nothing in it, one with a driver option set and one on a device with robust
+# buffer access must find nothing either (both are part of the key), the last, like the first, must get every shader
+# from it; the folder must hold mach9_shader_cache and nothing else. Then vkclipcache saves pipeline cache data in one
+# process and loads it in another, and none of it may land in the disk cache. The disk cache patch of a4 to a6-beta14
+# fails this row (other folder name, options not in the key); the driver has upstream's cache since a6-beta15.
 # Not in the table on purpose: vkhang (makes a dispatch that never ends to see the device get lost), vkhidden.m (opens
 # windows), and vkmsltext and vkscratch (Mach9 judges them by the shader text, not by the exit code). A name that is
 # not in the table is refused.
@@ -77,39 +84,77 @@ vkoffset      |9 |plain robust |wait  |an index from a subtraction reaches the w
 vknest        |22|-            |wait  |compute shaders with 300 nested ifs fail to build or never end
 EOF
 }
-known() { rows | cut -d'|' -f1 | tr -d ' ' | grep -qx -- "$1"; }
+known() { [ "$1" = diskcache ] || rows | cut -d'|' -f1 | tr -d ' ' | grep -qx -- "$1"; }
 for n in "$@"; do known "$n" || { echo "vk-host: $n is not in the table (vkhang and vkhidden never run here)" >&2; exit 2; }; done
 want() { [ $# = 1 ] && return 0; local n=$1 x; shift; for x in "$@"; do [ "$x" = "$n" ] && return 0; done; return 1; }
 
-bad=0; ran=0; cur=""
+bad=0; ran=0; cur=""; late=0
 # cur is the program of the moment. A stop must not leave it running: its GPU work would go on with nobody holding
 # its limit
 endcur() { [ -z "$cur" ] || { kill -9 "$cur" 2>/dev/null; wait "$cur" 2>/dev/null; cur=""; }; }
 trap endcur EXIT; trap 'echo "vk-host: stopped by a signal"; exit 130' INT TERM
 line() { printf '%-22s %-7s %s\n' "$1" "$2" "$3"; }
-one() { # <name> <limit> <case or -> <kind> <the fault it checks>: builds once, runs, prints the row
-  local name=$1 lim=$2 arg=$3 kind=$4 what=$5 id log t=0 rc msl last
-  id=$name; [ "$arg" = - ] || id=$name-$arg; log=$OUT/$id.log
-  if [ ! -x "$OUT/$name" ]; then
-    [ -f "$M9/smoke/$name.c" ] || { line "$id" NOFILE "no smoke/$name.c in $M9"; bad=1; return; }
-    # -lobjc: vkpassorder calls the Objective-C runtime; the others do not mind. No standard input: it is the table
-    ${VKHOST_CC:-xcrun clang} -std=c11 -O2 -I "$VK_HEADERS" -lobjc -o "$OUT/$name" "$M9/smoke/$name.c" </dev/null >"$OUT/$name.build.log" 2>&1 ||
-      { line "$id" NOBUILD "see $OUT/$name.build.log"; bad=1; return; }
-  fi
-  if [ -n "${GATE_PRECHECK:-}" ] && ! $GATE_PRECHECK >/dev/null 2>&1 </dev/null; then echo "vk-host: GATE_PRECHECK said stop before $id"; exit 9; fi
-  if [ "$arg" = - ]; then set -- "$LIB"; else set -- "$LIB" "$arg"; fi
-  msl=(); [ "$kind" != msl ] || msl=(MESA_KK_DEBUG=msl MESA_LOG_FILE="$OUT/$id.msl")
-  env -i PATH=/usr/bin:/bin VK_DRIVER_FILES="$ICD" MESA_SHADER_CACHE_DISABLE=true ${msl[@]+"${msl[@]}"} "$OUT/$name" "$@" </dev/null >"$log" 2>&1 &
+fail() { line "$1" "$2" "$3"; bad=1; return 1; }   # <row> <verdict> <text>: prints a row that did not pass
+build() { # <name> <row>: builds smoke/<name>.c once
+  [ ! -x "$OUT/$1" ] || return 0
+  [ -f "$M9/smoke/$1.c" ] || { fail "$2" NOFILE "no smoke/$1.c in $M9"; return; }
+  # -lobjc: vkpassorder calls the Objective-C runtime; the others do not mind. No standard input: it is the table
+  ${VKHOST_CC:-xcrun clang} -std=c11 -O2 -I "$VK_HEADERS" -lobjc -o "$OUT/$1" "$M9/smoke/$1.c" </dev/null >"$OUT/$1.build.log" 2>&1 ||
+    fail "$2" NOBUILD "see $OUT/$1.build.log"
+}
+run() { # <what runs, for the stop message> <limit> <log> <settings, program, arguments>: one program in the cleared
+        # environment. Returns its exit code; late=1 when it had to be killed at the limit instead
+  local what=$1 lim=$2 log=$3 t=0 rc; shift 3; late=0
+  if [ -n "${GATE_PRECHECK:-}" ] && ! $GATE_PRECHECK >/dev/null 2>&1 </dev/null; then echo "vk-host: GATE_PRECHECK said stop before $what"; exit 9; fi
+  env -i PATH=/usr/bin:/bin VK_DRIVER_FILES="$ICD" "$@" </dev/null >"$log" 2>&1 &
   cur=$!
   while kill -0 "$cur" 2>/dev/null && [ $t -lt $((lim * 10)) ]; do sleep 0.1; t=$((t + 1)); done
   ran=$((ran + 1))
-  if kill -0 "$cur" 2>/dev/null; then endcur; line "$id" TIMEOUT "no exit in $lim s"; bad=1; return; fi
-  wait "$cur"; rc=$?; cur=""; last=$(tail -1 "$log")
-  case $rc in
-    0) line "$id" PASS "$last" ;;
-    1|3) line "$id" WRONG "rc $rc: $last (checks: $what)"; bad=1 ;;
-    *) line "$id" NORUN "rc $rc: $last"; bad=1 ;;
+  if kill -0 "$cur" 2>/dev/null; then endcur; late=1; return 0; fi
+  wait "$cur"; rc=$?; cur=""; return $rc
+}
+passed() { # <row> <limit> <exit code> <log> <what it checks>: the verdict of one run; prints the row unless it passed
+  local last; last=$(tail -1 "$4")
+  [ $late = 0 ] || { fail "$1" TIMEOUT "no exit in $2 s"; return; }
+  case $3 in
+    0) return 0 ;;
+    1|3) fail "$1" WRONG "rc $3: $last (checks: $5)" ;;
+    *) fail "$1" NORUN "rc $3: $last" ;;
   esac
+}
+one() { # <name> <limit> <case or -> <kind> <the fault it checks>: builds once, runs, prints the row
+  local name=$1 lim=$2 arg=$3 kind=$4 what=$5 id log msl
+  id=$name; [ "$arg" = - ] || id=$name-$arg; log=$OUT/$id.log
+  build "$name" "$id" || return
+  if [ "$arg" = - ]; then set -- "$LIB"; else set -- "$LIB" "$arg"; fi
+  msl=(); [ "$kind" != msl ] || msl=(MESA_KK_DEBUG=msl MESA_LOG_FILE="$OUT/$id.msl")
+  run "$id" "$lim" "$log" MESA_SHADER_CACHE_DISABLE=true ${msl[@]+"${msl[@]}"} "$OUT/$name" "$@"
+  passed "$id" "$lim" $? "$log" "$what" && line "$id" PASS "$(tail -1 "$log")"
+}
+diskcache() { # the row after the table; see the head of this file
+  local id=diskcache dir=$OUT/cache r log hits misses opt mode stats has n some='[1-9][0-9]*'
+  build vkstoreorder $id && build vkclipcache $id || return
+  for r in first option robust last; do
+    log=$OUT/$id-$r.log; hits=0; misses=$some; opt=false; mode=cache
+    case $r in option) opt=true ;; robust) mode=robust ;; last) hits=$some; misses=0 ;; esac
+    run "$id ($r)" 22 "$log" MESA_SHADER_CACHE_DISABLE=false MESA_SHADER_CACHE_DIR="$dir" MESA_SHADER_CACHE_SHOW_STATS=1 \
+      vs_position_always_invariant=$opt "$OUT/vkstoreorder" "$LIB" $mode
+    passed $id 22 $? "$log" "the $r run of vkstoreorder on one cache folder" || return
+    stats=$(grep 'disk shader cache:' "$log" | tail -n 1)
+    echo "$stats" | grep -qE "hits = $hits, misses = ${misses}[^0-9]*\$" ||
+      { fail $id WRONG "the $r run: ${stats:-no statistics line} (only the last run may have hits, and it no misses)"; return; }
+    has=$(cd "$dir" 2>/dev/null && echo *); [ "$has" != '*' ] || has=""   # an empty folder gives the pattern back
+    [ "$has" = mach9_shader_cache ] || { fail $id WRONG "after the $r run the cache folder holds: ${has:-nothing}"; return; }
+  done
+  for r in save load; do
+    log=$OUT/$id-$r.log
+    run "$id ($r)" 6 "$log" MESA_SHADER_CACHE_DISABLE=false MESA_SHADER_CACHE_DIR="$OUT/cache-$r" "$OUT/vkclipcache" "$LIB" $r "$OUT/vkclipcache.data"
+    passed $id 6 $? "$log" "vkclipcache: $r pipeline cache data" || return
+  done
+  [ -d "$OUT/cache-load/mach9_shader_cache" ] || { fail $id WRONG "no disk cache was made for the run that loaded pipeline cache data"; return; }
+  n=$(find "$OUT/cache-load/mach9_shader_cache" -type f ! -name index ! -name marker | wc -l | tr -d ' ')
+  [ "$n" = 0 ] || { fail $id WRONG "$n files in the disk cache came from pipeline cache data that a program loaded"; return; }
+  line $id PASS "a second process gets every shader from disk, none with another option or robustness; loaded cache data stays out"
 }
 while IFS='|' read -r name lim cases kind what; do
   name=${name%% *}; lim=${lim%% *}; kind=${kind%% *}
@@ -119,6 +164,7 @@ while IFS='|' read -r name lim cases kind what; do
   if [ "$kind" = wait ] && [ "${VKHOST_GPUWAIT:-0}" != 1 ]; then line "$name" SKIP "GPU work that may not end on a faulty driver (VKHOST_GPUWAIT=1)"; continue; fi
   for c in $cases; do one "$name" "$lim" "$c" "$kind" "$what"; done
 done < <(rows)
+want diskcache "$@" && diskcache
 echo "vk-host: $ran runs, logs in $OUT"
 [ $ran -gt 0 ] || { echo "vk-host: nothing ran" >&2; exit 2; }
 exit $bad

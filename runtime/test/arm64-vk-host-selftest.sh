@@ -1,6 +1,6 @@
 #!/bin/bash
 # arm64-vk-host-selftest.sh: tests arm64-vk-host.sh itself with a fake compiler whose "programs" are scripts. No
-# Vulkan, no GPU, nothing outside a temporary folder; about 15 seconds. Run it after every change to arm64-vk-host.sh.
+# Vulkan, no GPU, nothing outside a temporary folder; about 20 seconds. Run it after every change to arm64-vk-host.sh.
 # SELFTEST_VKHOST=<path> tests another copy.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); T=${SELFTEST_VKHOST:-$HERE/arm64-vk-host.sh}
@@ -25,6 +25,18 @@ cat >"\$o" <<'PROG'
 [ -f "$F/ctl" ] && . "$F/ctl"
 n=\$(basename "\$0"); echo "\$n \$*" >>"$F/runs"
 echo "args: \$*"; echo "cache: \${MESA_SHADER_CACHE_DISABLE:-unset} home: \${HOME:-unset} icd: \${VK_DRIVER_FILES:-unset} msl: \${MESA_KK_DEBUG:-unset} \${MESA_LOG_FILE:-unset}"
+# the driver's disk cache as the diskcache row meets it: one entry per program mode and driver option
+if [ "\${MESA_SHADER_CACHE_DISABLE:-}" = false ] && [ -n "\${MESA_SHADER_CACHE_DIR:-}" ]; then
+  d=\$MESA_SHADER_CACHE_DIR/\${FAKE_CACHE_NAME:-mach9_shader_cache}
+  [ "\$2" = load ] && [ -n "\${FAKE_NOLOADDIR:-}" ] || { mkdir -p "\$d"; : >"\$d/index"; }
+  case "\${2:-}" in
+    cache|robust) k=\$d/\$2-\${vs_position_always_invariant:-unset}; [ -z "\${FAKE_ONEKEY:-}" ] || k=\$d/one
+      if [ -f "\$k" ]; then h=7; m=0; else h=0; m=7; : >"\$k"; fi
+      [ -n "\${FAKE_NOSTATS:-}" ] || [ "\${MESA_SHADER_CACHE_SHOW_STATS:-}" != 1 ] || echo "disk shader cache:  hits = \$h, misses = \$m" ;;
+    save) echo data >"\$3" ;;
+    load) [ -f "\$3" ] || { echo "\$n: no data file"; exit 2; }; [ -z "\${FAKE_LOADSTORE:-}" ] || : >"\$d/entry" ;;
+  esac
+fi
 case " \${FAKE_WRONG:-} " in *" \$n "*) echo "\$n: depth 0.5, wanted 1.0"; exit 1;; esac
 case " \${FAKE_HANG:-} " in *" \$n "*) echo \$\$ >"$F/hangpid"; exec sleep 60;; esac
 case " \${FAKE_NORUN:-} " in *" \$n "*) echo "\$n: no device"; exit 2;; esac
@@ -47,7 +59,11 @@ check() {
 }
 runs() { grep -c "$2" "$F/runs-$1"; }
 inlog() { grep -q -- "$3" "$F/out-$1/$2.log" || { echo "selftest $1: $4"; bad=1; }; }   # <scenario> <row> <pattern> <what is wrong>
-check clean '' '' '' 0 '^vkclipcache +PASS +vkclipcache: case b: ok;^vktimestamp +PASS;^vkdepthbias +PASS;^vkupdate +SKIP;^vkoffset +SKIP;^vknest +SKIP;^vksparse +SKIP;^vk-host: 23 runs'
+check clean '' '' '' 0 '^vkclipcache +PASS +vkclipcache: case b: ok;^vktimestamp +PASS;^vkdepthbias +PASS;^vkupdate +SKIP;^vkoffset +SKIP;^vknest +SKIP;^vksparse +SKIP;^diskcache +PASS;^vk-host: 29 runs'
+inlog clean diskcache-first "cache: false home: unset icd: .*/share/vulkan/icd.d" 'the disk cache row ran with the cache off or with a home folder'
+inlog clean diskcache-option "args: $F/wine/lib/external/libvulkan.1.dylib cache\$" 'the option run of the disk cache row did not ask for the cache mode'
+inlog clean diskcache-robust "args: $F/wine/lib/external/libvulkan.1.dylib robust\$" 'the robust run of the disk cache row did not ask for a robust device'
+[ "$(ls "$F/out-clean/cache")" = mach9_shader_cache ] && [ -f "$F/out-clean/vkclipcache.data" ] || { echo "selftest clean: the disk cache row did not keep its cache and data inside the work folder"; bad=1; }
 [ "$(runs clean 'vkoffset\|vkupdate\|vknest\|vksparse ')" = 0 ] || { echo "selftest clean: a wait-kind program ran without VKHOST_GPUWAIT"; bad=1; }
 inlog clean vkclipcache 'cache: true home: unset icd: .*/share/vulkan/icd.d' "the program's environment is not the cleared one with the disk cache off"
 inlog clean vkclipcache 'msl: unset unset$' 'a program that does not ask for it got the shader text settings'
@@ -59,10 +75,18 @@ check hang 'FAKE_HANG="vksplit"\n' '' 'vksplit' 1 '^vksplit +TIMEOUT +no exit in
 kill -0 "$(cat "$F/hangpid")" 2>/dev/null && { echo "selftest hang: the program that ran into its limit is still running"; bad=1; }
 check gpuwait '' 'VKHOST_GPUWAIT=1' 'vkoffset vknest vkupdate vksparse' 0 '^vkoffset-plain +PASS;^vkoffset-robust +PASS;^vknest +PASS;^vkupdate +PASS;^vksparse +PASS;^vk-host: 5 runs'
 inlog gpuwait vkoffset-robust "args: $F/wine/lib/external/libvulkan.1.dylib robust\$" 'vkoffset did not get its case as an argument'
+# the disk cache row: each way the cache can be wrong, with the fake programs playing a driver that has that fault
+check cache-name 'FAKE_CACHE_NAME=mesa_shader_cache\n' '' 'diskcache' 1 '^diskcache +WRONG +after the first run the cache folder holds: mesa_shader_cache;^vk-host: 1 runs'
+check cache-key 'FAKE_ONEKEY=1\n' '' 'diskcache' 1 '^diskcache +WRONG +the option run: disk shader cache: +hits = 7, misses = 0;^vk-host: 2 runs'
+check cache-nostats 'FAKE_NOSTATS=1\n' '' 'diskcache' 1 '^diskcache +WRONG +the first run: no statistics line'
+check cache-loaded 'FAKE_LOADSTORE=1\n' '' 'diskcache' 1 '^diskcache +WRONG +1 files in the disk cache came from pipeline cache data;^vk-host: 6 runs'
+check cache-noloaddir 'FAKE_NOLOADDIR=1\n' '' 'diskcache' 1 '^diskcache +WRONG +no disk cache was made for the run that loaded'
+check cache-norun 'FAKE_NORUN="vkclipcache"\n' '' 'diskcache' 1 '^diskcache +NORUN +rc 2: vkclipcache: no device;^vk-host: 5 runs'
+check cache-wrong 'FAKE_WRONG="vkstoreorder"\n' '' 'diskcache vkalias' 1 '^vkalias +PASS;^diskcache +WRONG +rc 1: .*checks: the first run of vkstoreorder on one cache folder;^vk-host: 2 runs'
 check not-in-table '' 'VKHOST_GPUWAIT=1' 'vkcoherent vkhang' 2 'vkhang is not in the table'
 [ "$(runs not-in-table vk)" = 0 ] || { echo "selftest not-in-table: something ran although a name was refused"; bad=1; }
 check no-headers '' "VK_HEADERS=$F/none" '' 2 'VK_HEADERS has no vulkan/vulkan_core.h'
-check no-build 'FAKE_NOBUILD="vkpassorder"\n' '' 'vkpassorder vkendbarrier' 1 '^vkpassorder +NOBUILD;^vkendbarrier +PASS'
+check no-build 'FAKE_NOBUILD="vkpassorder"\n' '' 'vkpassorder vkendbarrier' 1 '^vkpassorder +NOBUILD;^vkendbarrier +PASS;^vk-host: 1 runs'
 # shellcheck disable=SC2016 # the $ belong to the generated script
 printf '#!/bin/bash\nn=$(cat %s/pc 2>/dev/null || echo 0); echo $((n+1)) >%s/pc; [ $n -lt 2 ]\n' "$F" "$F" >"$F/pre.sh"; chmod +x "$F/pre.sh"
 check precheck-stop '' "GATE_PRECHECK=$F/pre.sh" '' 9 '^vkclipcache +PASS;^vkcoherent +PASS;GATE_PRECHECK said stop before vkwaveloop'
