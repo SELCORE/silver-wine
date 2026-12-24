@@ -380,7 +380,7 @@ only binary that differs.
   build (MEASURED): the plain mode
   fails in the first round in 5 of 5 runs with "HeapLock ok, new thread starts ok, heap lock free" and the
   gdi steps stuck, which is the fault 0014 and 0017 fix; the two controls come out as meant; 8 planted breaks in the
-  program are all caught by one of the controls, 15 in the gate's rule by its selftest (44 scenarios). not yet run
+  program are all caught by one of the controls, 15 in the gate's rule by its selftest (45 scenarios). not yet run
   on the mac, so how often a real run is "not judged" and whether the 1 in 12 was the heap's lock is still open
 
 ## todo
