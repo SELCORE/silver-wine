@@ -399,8 +399,15 @@ only binary that differs.
   debian's wine 9.0 a program gets 65468 objects, then NULL with error 0, MEASURED). so g9: each thread notes what
   it has made, a thread made before the first kill deletes what the killed ones left after every round, and the
   probe fails the run when a call of its own fails. third control row, `gdikill-fullctl`: without the deleting the
-  probe must see the table fill up (40000 kills allowed). 50 gating rows, 46 selftest scenarios. g9 has not run on
-  the mac yet
+  probe must see the table fill up (40000 kills allowed). 50 gating rows, 46 selftest scenarios
+- g9 on the mac so far (MEASURED, a6-beta14, x86_64): 18000 kills pass and the sweeper deleted 69659 objects, 3.8 per
+  kill. that is more than the table holds, so without it the table did fill, around kill 17000; peak memory 1119 MB
+  instead of 1284. the first form of control 4 was broken: it also started the thread of controls 2 and 3 that sits
+  on the heap's lock, so it hung in the first round, 6 of 6. the mac run and the code review found it at the same
+  time; the cloud run had shown the same hang and i read it as the stock wine's own fault without looking at the
+  list. fixed, with the two other review findings: the wait for that thread has a limit now, and `package` takes a
+  driver only if it was built from the pin itself or the one commit the mesa step puts on it (it took anything
+  that had the pin in its past; the fake-build harness has the case now, 11 cases, 10 planted breaks all caught)
 
 ## todo
 

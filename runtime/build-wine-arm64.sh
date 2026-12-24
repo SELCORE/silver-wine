@@ -808,9 +808,13 @@ cmd_mesa() {
 # Only the driver: Zink and the Vulkan loader of the bundle stay Mach9's.
 package_mesa() { # <lib/external of the package>
   [ -f "$1/$MESA_DRIVER" ] || die "the bundle has no lib/external/$MESA_DRIVER"
-  # a driver left in the build folder from another MESA_KK_REV must not go into this package under this name
-  git -C "$MESA_SILVER" merge-base --is-ancestor "$MESA_KK_REV" "$(cat "$MESA_OUT/COMMIT")" 2>/dev/null ||
+  # a driver left in the build folder from another MESA_KK_REV must not go into this package under this name: what
+  # was built is the pin itself or the one commit the mesa step puts on it, not anything that merely has it in its past
+  local built want
+  built=$(cat "$MESA_OUT/COMMIT"); want=$(git -C "$MESA_SILVER" rev-parse --verify -q "$MESA_KK_REV^{commit}")
+  if [ -z "$want" ] || { [ "$built" != "$want" ] && [ "$(git -C "$MESA_SILVER" rev-parse --verify -q "$built^")" != "$want" ]; }; then
     die "the driver in $MESA_OUT is not built from Mesa $MESA_KK_REV (run mesa again)"
+  fi
   # the bundle must be the one MESA_REV was chosen for, or the package would differ in more than we know
   grep -qa "git-${MESA_BUNDLE_REV:0:10}" "$1/$MESA_DRIVER" || die "the bundle's driver is not from Mesa $MESA_BUNDLE_REV"
   cp "$MESA_OUT/lib/$MESA_DRIVER" "$1/$MESA_DRIVER"

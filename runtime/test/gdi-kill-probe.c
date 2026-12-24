@@ -144,9 +144,10 @@ int main(int c,char**v){ setvbuf(stdout,0,_IONBF,0); SetErrorMode(3); long want=
     Sleep(1+r%3);
     for(int i=0;i<6;i++){ if(ks && rnd()%2) SuspendThread(h[i]); TerminateThread(h[i],9); k++; }
     kills=k;
-    if(ks>=2&&!ctl){   /* the controls, once: a thread that holds the heap's lock is killed with this round's (2) or stays (3) */
+    if((ks==2||ks==3)&&!ctl){   /* controls 2 and 3, once: a thread that holds the heap's lock is killed with this round's (2) or stays
+                                   (3). It gets 5 s to take the lock: one of this round's may have left it, and heap_left says so below */
       h[6]=CreateThread(0,0,holder,0,0,&id[6]); if(!h[6]){ raw("FAIL CreateThread %lu for the control\n",GetLastError()); TerminateProcess(GetCurrentProcess(),4); }
-      while(!held) Sleep(1);
+      for(DWORD w=GetTickCount(); !held&&GetTickCount()-w<5000; ) Sleep(1);
       ctl=1; if(ks==2){ TerminateThread(h[6],9); nh=7; } else own[nown++]=id[6]; }
     for(int i=0;i<nh;i++){ if(WaitForSingleObject(h[i],10000)){ raw("FAIL killed thread did not end (round %ld)\n",r); TerminateProcess(GetCurrentProcess(),2);}
       if(i<6&&s[i].st>=0&&s[i].st<NSTEP) kstep[s[i].st]++; }
