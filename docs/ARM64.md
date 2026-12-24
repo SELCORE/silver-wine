@@ -537,6 +537,16 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   (step 20): for the 14 changed modules no such form exists, so nothing changes for this package
 - the selftest after these: 66 scenarios (the script's own `cmd_patch` runs in it, on a tiny tree with a patch of
   each kind, an edit and a fixup), 73 planted breaks in the script, 73 caught. MEASURED in the cloud on bash 5.2
+- on the mac (MEASURED, step 21, clone at 81fa325): the 66 scenarios pass on bash 3.2; `package` with these checks
+  takes 148 s for 139 s and gives the gated tree again (2044 files, 0 differ); and with one new file planted in
+  the built wine tree it stops after 9 s with the file's name, before the install and before anything is staged
+- the code review of the wine check found three things, each fixed with a scenario that fails on the old form:
+  the line that cuts the list of differing files to five used `head`, which ends the pipe early, so under
+  pipefail a long list ended the script with no message (now `sed`); a changed file in the x86_64 patch folder
+  made the check say "run fetch", and fetch did not get that folder again while its commit was right (now one
+  test, `patches_pinned`, for both); and the tree id was made from an empty index, where an ignore rule hides
+  even a file the commit has (now the commit is read into the index first, as the source patch always did).
+  70 scenarios
 - built again in the one folder all packages come from, and checked (MEASURED on the mac, step 19, from a clone at
   fafaacb): `package` in the copy folder now stops with "no fex build"; build 987 s with no error; the driver
   built here is the same file as the one built in the copy folder (9,546,176 bytes, same Mach-O UUID), so the

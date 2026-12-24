@@ -175,9 +175,12 @@ fetch_at() { # <dir> <repo> <commit>: a shallow checkout of one commit
   [ "$(git -C "$1" rev-parse HEAD)" = "$3" ] || die "$2 is not at $3"
 }
 
+patches_pinned() { # the x86_64 patch set is at its pin, and nothing in its folder is changed or added
+  [ "$(git -C "$PATCHES" rev-parse HEAD 2>/dev/null)" = "$ENDFIELD_REV" ] && [ -z "$(git -C "$PATCHES" status --porcelain 2>/dev/null)" ]
+}
 fetch_patches() {
   [ -n "$ENDFIELD_REV" ] || die "no ENDFIELD_REV in build-wine.sh"
-  [ "$(git -C "$PATCHES" rev-parse HEAD 2>/dev/null)" = "$ENDFIELD_REV" ] && return 0
+  patches_pinned && return 0
   say "Endfield_FineWine patches ($ENDFIELD_REV)"
   fetch_at "$PATCHES" https://github.com/stoicswe/Endfield_FineWine.git "$ENDFIELD_REV"
 }
@@ -939,13 +942,17 @@ sys.exit(1 if bad else 0)
 PY
 }
 
-# Everything the patch command changed in the Wine source, new files included, as one patch on WINE_REV
-# (made in an index of its own). .silver-arm64 is only this script's note.
+# A Wine tree as it is, in an index of its own: the files of the pinned commit and all that git would add, but
+# for .silver-arm64, which is only this script's note. read-tree first: a file of the commit is then looked at
+# also where an ignore rule names it.
+wine_index() { # <tree> <index file>
+  rm -f "$2"
+  GIT_INDEX_FILE="$2" git -C "$1" read-tree "$WINE_REV" && GIT_INDEX_FILE="$2" git -C "$1" add -A -- . ':!.silver-arm64'
+}
+# Everything the patch command changed in the Wine source, new files included, as one patch on WINE_REV.
 wine_patch() { # <file>
   local idx="$AWORK/sources.index"
-  rm -f "$idx"
-  GIT_INDEX_FILE="$idx" git -C "$SRC" read-tree "$WINE_REV"
-  GIT_INDEX_FILE="$idx" git -C "$SRC" add -A -- . ':!.silver-arm64'
+  wine_index "$SRC" "$idx"
   GIT_INDEX_FILE="$idx" git -C "$SRC" -c core.abbrev=12 diff --no-color --cached "$WINE_REV" > "$1"
   rm -f "$idx"
   grep -q '^diff --git ' "$1" || die "no Wine changes for $1"
@@ -976,17 +983,14 @@ part_current() { # <step> <the COMMIT file of its build> <the name of the variab
 # checkout of its own (the tree's objects, no copy of them) and the two trees are compared as git trees. patch
 # itself cannot tell: it is skipped whenever its record is there, so a patch added after it ran, or a file changed
 # by hand, would go into a package under the new name, or stay out of it, without a word.
-wine_tree_id() { # <tree>: all that git would add there, but for the patch step's record
+wine_tree_id() { # <tree>: its content (wine_index) as a git tree
   local id idx="$AWORK/tree-id.index"
-  rm -f "$idx"
-  GIT_INDEX_FILE="$idx" git -C "$1" add -A -- . ':!.silver-arm64' && id="$(GIT_INDEX_FILE="$idx" git -C "$1" write-tree)" &&
-    rm -f "$idx" && echo "$id"
+  wine_index "$1" "$idx" && id="$(GIT_INDEX_FILE="$idx" git -C "$1" write-tree)" && rm -f "$idx" && echo "$id"
 }
 wine_current() {
   local have want rc names tmp="$AWORK/part-check"
   # the x86_64 patches the step reads: the pinned ones, as fetched
-  [ "$(git -C "$PATCHES" rev-parse HEAD 2>/dev/null)" = "$ENDFIELD_REV" ] && [ -z "$(git -C "$PATCHES" status --porcelain)" ] ||
-    die "the patches in $PATCHES are not the pinned ones (run fetch)"
+  patches_pinned || die "the patches in $PATCHES are not the pinned ones (run fetch)"
   have="$(wine_tree_id "$SRC")" || die "no id of the Wine tree in $SRC"
   rm -rf "$tmp"; git init -q "$tmp"
   echo "$SRC/.git/objects" > "$tmp/.git/objects/info/alternates"
@@ -996,7 +1000,8 @@ wine_current() {
           git -C "$SRC" -c advice.detachedHead=false checkout -q -f "$WINE_REV"; cmd_patch >/dev/null; wine_tree_id "$SRC")"; rc=$?
   set -e
   [ "$rc" = 0 ] || { rm -rf "$tmp"; die "the patch step could not be run again"; }
-  names="$(git -C "$tmp" diff-tree -r --name-only "$have" "$want" | head -n 5 | tr '\n' ' ')"
+  # sed, not head: head ends the pipe after five lines, and under pipefail a long list would end the script here
+  names="$(git -C "$tmp" diff-tree -r --name-only "$have" "$want" | sed -n '1,5p' | tr '\n' ' ')" || true
   rm -rf "$tmp"
   [ "$have" = "$want" ] || die "the Wine tree in $SRC is not what the patch step makes now (run fetch, patch and build again); it differs in: $names"
 }

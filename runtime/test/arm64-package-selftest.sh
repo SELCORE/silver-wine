@@ -33,8 +33,8 @@ run() { # <function> [args]: in the script's shell mode, with the script's funct
   ( set -euo pipefail
     # die is one line; apply_upstream is too, and what fn gives for it goes on through apply_own and apply_files
     eval "$(grep -e '^die() {' -e '^sha_of() {' -e '^say() {' "$S"; fn apply_upstream; fn silver_commit; fn dxmt_source; fn fex_source; fn mesa_source
-            fn part_current; fn changed_modules; fn also_built_listed; fn patch_list; fn export_step; fn cmd_patch; fn wine_tree_id; fn wine_current
-            fn package_module)"
+            fn part_current; fn changed_modules; fn also_built_listed; fn patch_list; fn export_step; fn cmd_patch; fn patches_pinned
+            fn wine_index; fn wine_tree_id; fn wine_current; fn package_module)"
     # the script's edit runs functions of build-wine.sh: here one name fails, and any other leaves its name in the file
     edit() { [ "$1" != broken ] || return 1; [ -d "$2" ] || echo "/* $1 */" >>"$2"; }
     fix_one() { echo "/* fixed */" >>"$SRC/dlls/c/z.c"; }   # in place of a function of ARM64_FIXUPS
@@ -156,7 +156,8 @@ want bundle-missing 1 "the Mach9 bundle in $AWORK/cache is not the pinned file (
 # module of its own (c), the server, two headers and a file right under dlls/
 check=modules; SRC="$T/wine"; mkdir -p "$SRC/dlls/a" "$SRC/dlls/b" "$SRC/dlls/c" "$SRC/server" "$SRC/include"
 ( cd "$SRC" && $G init -q . && for f in dlls/a/x.c dlls/b/y.c dlls/c/w.c dlls/c/z.c server/s.c include/h.h include/hxh include/k.h dlls/top.txt h.h configure; do echo 1 >"$f"; done &&
-  printf 'MODULE = b.dll\nPARENTSRC    = ../a\n' >dlls/b/Makefile.in && $G add . && $G commit -q -m first ) || exit 2
+  printf 'MODULE = b.dll\nPARENTSRC    = ../a\n' >dlls/b/Makefile.in && echo 1 >dlls/c/gen.c && echo gen.c >.gitignore &&
+  $G add -f . && $G commit -q -m first ) || exit 2   # gen.c: a file of the commit that an ignore rule names
 WINE_REV="$(git -C "$SRC" rev-parse HEAD)"
 touched() { git -C "$SRC" checkout -q -f "$WINE_REV" && for f in "$@"; do echo 2 >"$SRC/$f"; done; }   # only these differ now
 unlisted() { echo "$1 is changed and ARM64_ALSO_BUILT does not say which modules built from it are packaged"; }
@@ -219,9 +220,15 @@ want wine-patch-swapped 1 "$(differs "dlls/b/y.c server/s.c")"
 rm "$OWN/wine/0001-y.patch"; mv "$T/kept.patch" "$OWN/wine/0001-s.patch"
 echo "by hand" >>"$SRC/dlls/c/w.c"
 want wine-hand-edit 1 "$(differs dlls/c/w.c)"
+patched; echo "by hand" >>"$SRC/dlls/c/gen.c"
+want wine-hand-edit-of-an-ignored-file 1 "$(differs dlls/c/gen.c)"
 patched; echo new >"$SRC/dlls/c/new.c"   # a file git does not know yet
 want wine-new-file 1 "$(differs dlls/c/new.c)"
 rm "$SRC/dlls/c/new.c"
+# more names than a pipe holds: the line that cuts the list to five must not end the run without the message
+for n in 0 1 2; do seq 1000 1999 | while read -r k; do echo new >"$SRC/dlls/c/a-new-file-with-quite-a-long-name-$n$k.c"; done; done
+want wine-many-new-files 1 "is not what the patch step makes now (run fetch, patch and build again); it differs in: dlls/c/a-new-file-"
+patched
 onefile "$OWN/wine/0002-s.patch" server/s.c again   # server/s.c is no longer "1" there: does not fit
 want wine-patch-unfit 1 "own/wine/0002-s.patch does not fit"
 also wine-patch-unfit-said "the line that names the step is missing" grep -qF "the patch step could not be run again" "$T/out"
@@ -231,7 +238,9 @@ ARM64_EDITS="an_edit dlls/a/x.c"; rev="$ENDFIELD_REV"; ENDFIELD_REV=0123456789ab
 want wine-x64-patches-other-pin 1 "the patches in $PATCHES are not the pinned ones (run fetch)"
 ENDFIELD_REV="$rev"; onefile "$PATCHES/patches/x64/0001-z.patch" dlls/c/z.c edited
 want wine-x64-patches-edited 1 "the patches in $PATCHES are not the pinned ones (run fetch)"
-git -C "$PATCHES" checkout -q -f .
+git -C "$PATCHES" checkout -q -f .; echo stray >"$PATCHES/.DS_Store"
+want wine-x64-patches-stray-file 1 "the patches in $PATCHES are not the pinned ones (run fetch)"
+rm "$PATCHES/.DS_Store"
 also wine-nothing-left "a check that stopped left its checkout behind" eval '[ ! -e "$AWORK/part-check" ] && [ ! -e "$AWORK/tree-id.index" ]'
 mkdir -p "$AWORK/part-check/dlls/c"; echo stale >"$AWORK/part-check/dlls/c/stale.c"   # as a run that was killed leaves it
 want wine-as-patched-still 0
@@ -283,6 +292,9 @@ p="$(fn cmd_build)"; b="$(line 'scripts/bin/build-wine.sh"')"; n2=0
 for l in '^  also_built_listed$' '^  wine_current$'; do a="$(line "$l")"; [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && n2=$((n2 + 1)); done
 if [ "$n2" = 2 ] && fn cmd_patch | grep -q '^  also_built_listed '; then echo "selftest patch-and-build-check: ok"
 else echo "selftest patch-and-build-check: cmd_patch or cmd_build does not check the list and the tree before the build"; bad=1; fi
+# "run fetch" must be true advice: fetch gets the x86_64 patches again whenever the check above would refuse them
+if fn fetch_patches | grep -qx '  patches_pinned && return 0'; then echo "selftest fetch-redoes-the-patches: ok"
+else echo "selftest fetch-redoes-the-patches: fetch_patches does not go by patches_pinned"; bad=1; fi
 
 if [ "$bad" = 0 ]; then echo "selftest: all ok"; else echo "selftest: FAILED"; fi
 exit "$bad"
