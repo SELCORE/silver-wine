@@ -63,7 +63,8 @@ static DWORD WINAPI th(void *x){ if(mode==5){ PFN_D3D12_CREATE_DEVICE cd=(void*)
   InterlockedIncrement(&n); } return 0; }
 static int MARK; static char *mbuf; static volatile LONG moff;
 static void mnote(const char *t){ if(!mbuf) return; LONG n=lstrlenA(t), o=InterlockedExchangeAdd(&moff,n); if(o+n<65536) memcpy(mbuf+o,t,n); }
-static void mark(const char *t){ if(MARK){ DWORD w; mnote(t); WriteFile(GetStdHandle(STD_ERROR_HANDLE),t,lstrlenA(t),&w,0); } }
+static void out_raw(const char *t){ DWORD w; mnote(t); WriteFile(GetStdHandle(STD_ERROR_HANDLE),t,lstrlenA(t),&w,0); }
+static void mark(const char *t){ if(MARK) out_raw(t); }
 static void mark_init(void){ char f[MAX_PATH]; if(!GetEnvironmentVariableA("KILL2_MARKFILE",f,sizeof f)) return;
   HANDLE h=CreateFileA(f,GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,0,CREATE_ALWAYS,0,0); if(h==INVALID_HANDLE_VALUE) return;
   HANDLE m=CreateFileMappingA(h,0,PAGE_READWRITE,0,65536,0); if(m) mbuf=MapViewOfFile(m,FILE_MAP_WRITE,0,0,65536); if(mbuf) memset(mbuf,' ',65536); }
@@ -77,7 +78,6 @@ static int heap_owner_scan(DWORD tid, int *off, LONG *rec, LONG *lc){
   for(int o=ps+8;o<4096;o+=ps) if(*(ULONG_PTR*)(hb+o)==(ULONG_PTR)tid && *(LONG*)(hb+o-4)>=1 && *(LONG*)(hb+o-4)<16){
     if(!f++){ if(off) *off=o-ps-8; if(rec) *rec=*(LONG*)(hb+o-4); if(lc) *lc=*(LONG*)(hb+o-8); } }
   return f; }
-static void out_raw(const char *t){ DWORD w; mnote(t); WriteFile(GetStdHandle(STD_ERROR_HANDLE),t,lstrlenA(t),&w,0); }
 /* made and ready before the kill; waits for the kill, then gives main 3.5 s to finish its heap call before it probes */
 static DWORD WINAPI heap_watch(void *x){ mnote("W ready\n"); watch_ready=1; char b[200]; HANDLE pe=CreateEventA(0,0,0,0);
   WaitForSingleObject(watch_killed,INFINITE);
