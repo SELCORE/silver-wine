@@ -99,6 +99,14 @@ dualx2-rwx-s    |gate|1|1|200||dualx2.exe S|re:^done$
 dualx2-rwx-m    |gate|1|1|200||dualx2.exe M|re:^done$
 dualx2-rwx-x    |gate|1|1|200||dualx2.exe X|re:^done$
 dualx2-rwx-l    |gate|1|1|200||dualx2.exe L|stale
+# host page grain (arm64-hostgrain.c): FEX traps code pages at 4 KiB, a Mac host page is 16 KiB and Wine gives it the union of
+# its four pages. Prediction (written before any run): c and g see the new code every round; h (a data write to another
+# page of the same host page, then a code rewrite) and m's page 1 (the same after a code write) run stale code every
+# round. h and m are informational until a fix exists; then they become gate cases. By design, not yet run on a6-beta13.
+hostgrain-c     |gate|1|1|60||hostgrain.exe c|re:^done$
+hostgrain-h     |info|1|1|60||hostgrain.exe h|re:^done$
+hostgrain-g     |gate|1|1|60||hostgrain.exe g|re:^done$
+hostgrain-m     |info|1|1|60||hostgrain.exe m|re:^done$
 swrule-on       |gate|1|1|60|WINE_SILVER_SHARED_WRITE=1|swrule.exe|re:^wrong 0 of
 swrule-off      |gate|1|1|60||swrule.exe|re:^answer off
 # killed threads must not leave ntdll, gdi32/win32u or winemac locks taken (fex 0009, own/wine 0010, 0014, 0017).
@@ -154,6 +162,7 @@ build x86_64-w64-mingw32-clang kill-x64.exe arm64-kill-unixcall.c "${KL[@]}"
 build i686-w64-mingw32-clang kill-i686.exe arm64-kill-unixcall.c "${KL[@]}"
 build aarch64-w64-mingw32-clang kill-a64.exe arm64-kill-unixcall.c "${KL[@]}"
 build x86_64-w64-mingw32-clang dualx2.exe arm64-dualx2.c
+build x86_64-w64-mingw32-clang hostgrain.exe arm64-hostgrain.c
 build x86_64-w64-mingw32-clang swrule.exe arm64-swrule.c -lntdll
 build x86_64-w64-mingw32-clang killwake-x64.exe arm64-killwake.c -lsynchronization
 build i686-w64-mingw32-clang killwake-i686.exe arm64-killwake.c -lsynchronization
