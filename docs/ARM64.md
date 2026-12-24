@@ -322,8 +322,9 @@ fresh clone at 4546029: `silver-wine-arm64-mach9-0.8.0-a6-beta14.tar.xz`, 103,89
 - cleanup pass on the four test files (four separate reads: reuse, simplification, efficiency, altitude; no verdict changed): the fault test's `SetDIBits` call is one `put()` so the setup check and the faulting call cannot drift apart, its `mem()` gives one number, writecopy got `make_file()` and `check4()` instead of the same lines twice and ten times, the memory control row no longer spins its two threads for 2 s (`0 2`). the programs print the same lines before and after on linux wine 9.0 (MEASURED; that old wine fails 12 of writecopy's 64 checks there, the same leak into the file, so the failing paths were compared too)
 - the a6-beta14 that counts (fresh clone at 4546029, 2026-12-25 00:20 to 00:38, all MEASURED on the mac): gate selftest all ok on bash 3.2.57 (170 s). `GATE_PRESSURE=1` ends in 10 s with "stopped before the first prefix: memory pressure level 1, the limit is 1", exit 9, no prefix folder; the default limit passes. the mach9 smoke set as before (only fex alias_view_rx fails, the known answer-off limit). writecopy from the refactored source prints line for line what the first a6-beta14 printed, 69 of 69 on three arches. main-quit 30 of 30 exit 42. full gate with `GATE_INFO=1`: 47 of 47 gating rows, no informational failure, 582 s, 101 build warnings, kill-8b waited 2 of 40; memory pressure normal in all 57 samples of the sampler beside it, swap at most 1.6 GB (the old fault test took it to 17-26 GB), free disk never under 36 GB. the fault test in that prefix: 5,750,771 faulting calls in 20 s on x86_64 (working set 30 to 37 MB), 7,123,745 on arm64 (26 to 29 MB), control caught at 802 MB. file compare against the first a6-beta14: 2045 files each, 36 differ: `ntdll.so` (code, same size: the second form of 0018), `SOURCES-SILVER.patch` (the new hunk) and `SOURCES-SILVER.txt`, and 33 with build stamps only. the kosmickrisp driver and vkd3d-proton are byte-identical to a6-beta13's, so the shader caches carry over
 
-a6-beta15 candidate (source only; not built, nothing below is measured yet): a6-beta14 with a newer vulkan driver and
-nothing else. wine, fex, dxmt and vkd3d-proton stay as they are, so the driver is the only binary that differs.
+a6-beta15 candidate (2026-12-25, built as a6-beta15-c1 in scratch, not uploaded, not started with the game): a6-beta14
+with a newer vulkan driver and nothing else. wine, fex, dxmt and vkd3d-proton stay as they are, so the driver is the
+only binary that differs.
 
 - the driver is athei/mesa macos-patched of 2026-12-24 (`MESA_KK_REV` 446b875) instead of the 12/19 pin + our disk
   cache patch. upstream has a disk cache of its own now (the same idea, plus the macos build, gpu family and driver
@@ -340,6 +341,47 @@ nothing else. wine, fex, dxmt and vkd3d-proton stay as they are, so the driver i
   `MACH9_REV` names a bison only for the driver stage, so the `mesa` step puts homebrew's bison first on PATH (mach9
   fixed its script the same day, 3dadff0). `package` refuses a driver left in the build folder from another pin.
   checked with a fake build script in the cloud: 9 cases, and 8 planted breaks all caught
+- built on the mac in a copy of a6-beta14's work folder, `mesa` then `package` only (MEASURED): the mesa step 56 s
+  (bison 3.8.2 found, build caches warm), package 2 min 19 s, 104,065,224 bytes. against the a6-beta14 package:
+  2044 files instead of 2045 (SOURCES-SILVER-MESA.patch is gone), 3 differ: the driver (9,422,496 -> 9,546,176 bytes,
+  "Mesa 27.0.0-devel (git-446b8757b4)", the same 10 libraries in `otool -L`) and the two note files. every wine, fex
+  and dxmt file is byte-identical
+- host vulkan checks on it (MEASURED): 23 of 23 plain rows PASS where a6-beta14's driver has 8 PASS and 15 WRONG, and
+  the rows that wait on the gpu, run one at a time on this driver only, pass too (vksparse, vkoffset plain and robust,
+  vkupdate: 0 of 5000 dispatches read a list from before the update, vknest). nothing visible happened on the mac
+- speed, for what three small programs can say (7 runs each, old and new alternating, medians): vkatomic64umax
+  2.64 -> 2.06 ms and 0.24 -> 0.36 ms for its two cases (the samples overlap), vkatomic64 8/7/5/21 -> 8/6/7/21 ms,
+  vkatomic64lanes the same within 1 ms in all 17 cases. no difference that stands out; the game was not measured
+- the driver's own disk cache, the runner's `diskcache` row (MEASURED): PASS on the candidate. four runs of
+  vkstoreorder on one cache folder say "hits = 0, misses = 160" three times (first, another driver option, a robust
+  device) and "hits = 80, misses = 0" for the second process; the folder holds only `mach9_shader_cache` (170 entries,
+  3 MB), and pipeline cache data loaded from a file adds no shader files. on a6-beta14's driver the row is WRONG in
+  its first run already (vkstoreorder itself is wrong there). the runner's selftest (20 scenarios) passes on bash
+  3.2.57 with both TMPDIR forms; 37 planted breaks all caught in the cloud
+- mach9's `smoke/vulkan.c` under wine (no window): x86_64 and i686 find the device on both packages, exit 0
+- full gate on the candidate with `GATE_INFO=1` (MEASURED): 46 of 47 gating rows, no informational failure, 625 s.
+  the one failure is `gdikill-i686`, "the GDI probe stopped" after 14238 kills with every check line stuck. not the
+  driver: the wine files are byte-identical to a6-beta14's, the test uses no vulkan, and the same test fails the same
+  way on a6-beta14 in 1 of 20 i686 runs (after 14718 kills; x64 0 of 10). so a6-beta14's "47 of 47" had a row in it
+  that fails about one i686 run in twelve (2 of 24)
+- what that failure is, is not known yet. the old test could not say: every check was a new thread, and a new thread
+  needs the loader's lock and the heap to start, so "all stuck" fits a killed thread that left the process heap's lock
+  (windows does the same, not our subject), one killed while it was starting (the loader's lock, same), and a fault
+  of ours alike. the test also killed threads 1-3 ms after CreateThread without knowing whether they had begun
+- so the test is rewritten (g8): a thread is killed only once it runs its gdi work; after every round, with the
+  handles of the killed threads still open, it reads the owner of the process heap's lock, and if one of them owns it
+  the run says "not judged" and exits with 43; on any other hang, threads made before the first kill say which steps
+  still work, and the list ends with the heap lock's owner and count. it also counts the step each thread was in when
+  it was killed and fails if the kills did not spread. the gate has a rule for it (`judged:<re>`, shared with the
+  kill-scan rows: at least one judged run, every judged run passes, a lane without one gets up to two more runs) and
+  two control rows, `gdikill-deadctl` (a thread that holds the heap's lock is killed: must say not judged) and
+  `gdikill-livectl` (that thread stays alive: must fail). 49 gating rows now
+- checked in the cloud so far, on debian's wine 9.0, which has none of our kill patches and runs only the x86_64
+  build (MEASURED): the plain mode
+  fails in the first round in 5 of 5 runs with "HeapLock ok, new thread starts ok, heap lock free" and the
+  gdi steps stuck, which is the fault 0014 and 0017 fix; the two controls come out as meant; 8 planted breaks in the
+  program are all caught by one of the controls, 15 in the gate's rule by its selftest (44 scenarios). not yet run
+  on the mac, so how often a real run is "not judged" and whether the 1 in 12 was the heap's lock is still open
 
 ## todo
 
