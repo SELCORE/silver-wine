@@ -20,7 +20,7 @@
 # process it started, by pid. On exit, Ctrl-C or TERM it first stops its lanes (a STOP file every run checks before it
 # starts and while it waits, then the lane pids), then every prefix copy's wineserver. It never stops processes by name,
 # and it has no idea who else uses the machine: GATE_PRECHECK is the place for that.
-# Defaults: about 20-30 minutes (not timed on a real package yet; gdi-kill-probe alone can take 10), up to 4 Wine processes
+# Defaults: about 10 minutes (593 s, measured once on a6-beta13 on 2026-12-24, 42 of 42 gating cases), up to 4 Wine processes
 # at once during the lane cases, one at a time otherwise; disk use a few hundred MB under GATE_OUT.
 # Build: llvm-mingw clang -O2 -Wall -Wextra for every test; warnings go to log/build-*.txt and are counted at the end. The
 # a6-beta13 kill numbers were measured with mingw-w64 gcc -O2 builds for x86_64 and i686 (clang -O2 for arm64), same libraries.
@@ -99,14 +99,18 @@ dualx2-rwx-s    |gate|1|1|200||dualx2.exe S|re:^done$
 dualx2-rwx-m    |gate|1|1|200||dualx2.exe M|re:^done$
 dualx2-rwx-x    |gate|1|1|200||dualx2.exe X|re:^done$
 dualx2-rwx-l    |gate|1|1|200||dualx2.exe L|stale
-# host page grain (arm64-hostgrain.c): FEX traps code pages at 4 KiB, a Mac host page is 16 KiB and Wine gives it the union of
-# its four pages. Prediction (written before any run): c and g see the new code every round; h (a data write to another
-# page of the same host page, then a code rewrite) and m's page 1 (the same after a code write) run stale code every
-# round. h and m are informational until a fix exists; then they become gate cases. By design, not yet run on a6-beta13.
+# host page grain (arm64-hostgrain.c): code rewritten next to pages that were written or untrapped on the same 16 KiB
+# span. Predicted stale for h and m's page 1, on the belief that the host page is 16 KiB; measured on a6-beta13: 0 of 200
+# stale in all four cases, because Mach9's loader runs with 4 KiB host pages (its cross-architecture entitlement; Wine's
+# +virtual trace says "host page size: 4k"), so the union of page protections never spans two Windows pages. All four
+# must stay clean: a loader or Wine change that brings a coarser host page would make c itself stale (only the code page
+# is trapped, so its neighbours would open it). t is informational: it times each write (a trap fault costs about 20 us,
+# a plain write under 1 us) and says whether the code page's write still took its fault.
 hostgrain-c     |gate|1|1|60||hostgrain.exe c|re:^done$
-hostgrain-h     |info|1|1|60||hostgrain.exe h|re:^done$
+hostgrain-h     |gate|1|1|60||hostgrain.exe h|re:^done$
 hostgrain-g     |gate|1|1|60||hostgrain.exe g|re:^done$
-hostgrain-m     |info|1|1|60||hostgrain.exe m|re:^done$
+hostgrain-m     |gate|1|1|60||hostgrain.exe m|re:^done$
+hostgrain-t     |info|1|1|60||hostgrain.exe t|re:took a trap fault
 swrule-on       |gate|1|1|60|WINE_SILVER_SHARED_WRITE=1|swrule.exe|re:^wrong 0 of
 swrule-off      |gate|1|1|60||swrule.exe|re:^answer off
 # killed threads must not leave ntdll, gdi32/win32u or winemac locks taken (fex 0009, own/wine 0010, 0014, 0017).

@@ -42,6 +42,8 @@ case "$e $a" in
   "hostgrain.exe h") [ "${FAKE_HOLE:-}" = 1 ] && { echo "case h stale 200 of 200"; exit 1; }; echo "case h stale 0 of 200"; echo done; exit 0 ;;
   "hostgrain.exe m") [ "${FAKE_HOLE:-}" = 1 ] && { echo "case m page 1 stale 200 of 200, page 2 stale 0 of 200"; exit 1; }
     echo "case m page 1 stale 0 of 200, page 2 stale 0 of 200"; echo done; exit 0 ;;
+  "hostgrain.exe t") [ "${FAKE_HOLE:-}" = 1 ] && { echo "case t page 1 write took no trap fault (its host page was open)"; echo "case t stale 200 of 200"; exit 1; }
+    echo "case t page 1 write took a trap fault (its host page stayed closed)"; echo "case t stale 0 of 200"; echo done; exit 0 ;;
   hostgrain.exe*) echo "case $a stale 0 of 200"; echo done; exit 0 ;;
   swrule.exe*) if [ -n "${WINE_SILVER_SHARED_WRITE:-}" ]; then echo "wrong 0 of 8"; else echo "answer off (class unknown)"; fi; exit 0 ;;
   killwake*) exit 0 ;;
@@ -73,9 +75,9 @@ scenario() {
   for pat in ${p[@]+"${p[@]}"}; do grep -qE "$pat" "$F/res-$name.txt" || { echo "selftest $name: no line matching: $pat"; ok=0; }; done
   if [ $ok = 1 ]; then echo "selftest $name: ok"; else bad=1; echo "  (output in $F/res-$name.txt)"; fi
 }
-scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^hostgrain-c +gate PASS;^hostgrain-h +info PASS;^kill-8b-x64-m8 +info INFO 8 runs;gating failures: 0, informational failures: 0'
+scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^hostgrain-c +gate PASS;^hostgrain-h +gate PASS;^hostgrain-t +info PASS;^kill-8b-x64-m8 +info INFO 8 runs;gating failures: 0, informational failures: 0'
 scenario stale-passes-clean 'FAKE_CLEAN=1\n' 'GATE_ONLY=dualx2' 1 '^dualx2-s-off +gate FAIL;^dualx2-m-off +gate FAIL;^dualx2-rwx-l +gate FAIL;^dualx2-s-on +gate PASS;gating failures: 5'
-scenario hostgrain-hole 'FAKE_HOLE=1\n' 'GATE_ONLY=hostgrain GATE_INFO=1' 3 '^hostgrain-c +gate PASS;^hostgrain-g +gate PASS;^hostgrain-h +info FAIL;^hostgrain-m +info FAIL;gating failures: 0, informational failures: 2'
+scenario hostgrain-hole 'FAKE_HOLE=1\n' 'GATE_ONLY=hostgrain GATE_INFO=1' 1 '^hostgrain-c +gate PASS;^hostgrain-g +gate PASS;^hostgrain-h +gate FAIL;^hostgrain-m +gate FAIL;^hostgrain-t +info FAIL;gating failures: 2, informational failures: 1'
 scenario hostgrain-ctl-stale 'FAKE_HOLE_CTL=1\n' 'GATE_ONLY=hostgrain' 1 '^hostgrain-c +gate FAIL;^hostgrain-g +gate PASS'
 scenario stuck-suspend 'FAKE_STUCK=1\n' 'GATE_ONLY=scan-x64' 1 '^kill-scan-x64 +gate FAIL 0 of 2'
 scenario control-no-crash 'FAKE_NOCRASH=1\n' 'GATE_ONLY=mmguard' 1 '^mmguard +gate PASS;^mmguard-control +gate FAIL'
