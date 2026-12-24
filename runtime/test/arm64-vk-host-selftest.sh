@@ -1,19 +1,23 @@
 #!/bin/bash
 # arm64-vk-host-selftest.sh: tests arm64-vk-host.sh itself with a fake compiler whose "programs" are scripts. No
-# Vulkan, no GPU, nothing outside a temporary folder; about 15 seconds. Run it after every change to arm64-vk-host.sh.
+# Vulkan, no GPU, nothing outside a temporary folder; about 20 seconds. Run it after every change to arm64-vk-host.sh.
 # SELFTEST_VKHOST=<path> tests another copy.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); T=${SELFTEST_VKHOST:-$HERE/arm64-vk-host.sh}
 F=$(mktemp -d "${TMPDIR:-/tmp}/arm64-vk-host-selftest.XXXXXX") || exit 2
+F=$(cd "$F" && pwd) || exit 2   # as the runner spells it: macOS's TMPDIR ends in a slash, and the checks below compare paths
 mkdir -p "$F/wine/lib/external" "$F/wine/share/vulkan/icd.d" "$F/hdr/vulkan" "$F/m9/smoke"
 : >"$F/wine/lib/external/libvulkan.1.dylib"; : >"$F/hdr/vulkan/vulkan_core.h"
 for n in vkclipcache vkcoherent vkwaveloop vkpassorder vkendbarrier vkunusedatt vkaspectcopy vkmsaspectcopy vkmiplod vkstoreorder \
-  vkmemtypes vksparse vksparsebc vksparsealias vkalias vkinvariance vkr64view vkatomic64 vktimestamp vkupdate vkoffset vknest vkhang; do
+  vkmemtypes vksparse vksparsebc vksparsealias vkalias vkinvariance vkr64view vkatomic64 vkatomic64lanes vkatomic64umax vktimestamp \
+  vksplit vkstatsfs vkdepthbias vkupdate vkoffset vknest vkhang; do
   : >"$F/m9/smoke/$n.c"; done
-# the fake compiler: its output is a script that says what it was given and ends the way $F/ctl tells it to
+# the fake compiler: its output is a script that says what it was given and ends the way $F/ctl tells it to. It reads
+# its standard input to the end, as a compiler wrapper may: the runner's table must not be there
 cat >"$F/cc" <<EOF
 #!/bin/bash
 [ -f "$F/ctl" ] && . "$F/ctl"
+cat >/dev/null
 while [ \$# -gt 0 ]; do [ "\$1" = -o ] && { o=\$2; shift; }; shift; done
 case " \${FAKE_NOBUILD:-} " in *" \$(basename "\$o") "*) echo "error: no such header"; exit 1;; esac
 cat >"\$o" <<'PROG'
@@ -22,7 +26,7 @@ cat >"\$o" <<'PROG'
 n=\$(basename "\$0"); echo "\$n \$*" >>"$F/runs"
 echo "args: \$*"; echo "cache: \${MESA_SHADER_CACHE_DISABLE:-unset} home: \${HOME:-unset} icd: \${VK_DRIVER_FILES:-unset} msl: \${MESA_KK_DEBUG:-unset} \${MESA_LOG_FILE:-unset}"
 case " \${FAKE_WRONG:-} " in *" \$n "*) echo "\$n: depth 0.5, wanted 1.0"; exit 1;; esac
-case " \${FAKE_HANG:-} " in *" \$n "*) exec sleep 60;; esac
+case " \${FAKE_HANG:-} " in *" \$n "*) echo \$\$ >"$F/hangpid"; exec sleep 60;; esac
 case " \${FAKE_NORUN:-} " in *" \$n "*) echo "\$n: no device"; exit 2;; esac
 echo "\$n: case a: ok"; echo "\$n: case b: ok"; exit 0
 PROG
@@ -42,16 +46,17 @@ check() {
   if [ $ok = 1 ]; then echo "selftest $name: ok"; else bad=1; echo "  (output in $F/res-$name.txt)"; fi
 }
 runs() { grep -c "$2" "$F/runs-$1"; }
-check clean '' '' '' 0 '^vkclipcache +PASS +2 ok lines;^vktimestamp +PASS;^vkupdate +SKIP;^vkoffset +SKIP;^vknest +SKIP;^vk-host: 19 runs'
-[ "$(runs clean 'vkoffset\|vkupdate\|vknest')" = 0 ] || { echo "selftest clean: a wait-kind program ran without VKHOST_GPUWAIT"; bad=1; }
+check clean '' '' '' 0 '^vkclipcache +PASS +vkclipcache: case b: ok;^vktimestamp +PASS;^vkdepthbias +PASS;^vkupdate +SKIP;^vkoffset +SKIP;^vknest +SKIP;^vksparse +SKIP;^vk-host: 23 runs'
+[ "$(runs clean 'vkoffset\|vkupdate\|vknest\|vksparse ')" = 0 ] || { echo "selftest clean: a wait-kind program ran without VKHOST_GPUWAIT"; bad=1; }
 grep -q 'cache: true home: unset icd: .*/share/vulkan/icd.d' "$F/out-clean/vkclipcache.log" || { echo "selftest clean: the program's environment is not the cleared one with the disk cache off"; bad=1; }
 grep -q "msl: unset unset\$" "$F/out-clean/vkclipcache.log" || { echo "selftest clean: a program that does not ask for it got the shader text settings"; bad=1; }
 grep -q "msl: msl $F/out-clean/vkstoreorder.msl\$" "$F/out-clean/vkstoreorder.log" || { echo "selftest clean: vkstoreorder ran without the shader text settings"; bad=1; }
 grep -q "args: $F/wine/lib/external/libvulkan.1.dylib\$" "$F/out-clean/vkclipcache.log" || { echo "selftest clean: the program did not get the package's loader as its only argument"; bad=1; }
 check wrong 'FAKE_WRONG="vkclipcache vkcoherent"\n' '' '' 1 '^vkclipcache +WRONG +rc 1: vkclipcache: depth 0.5;^vkcoherent +WRONG;^vkwaveloop +PASS'
 check norun 'FAKE_NORUN="vkmiplod"\n' '' 'vkmiplod vkalias' 1 '^vkmiplod +NORUN +rc 2: vkmiplod: no device;^vkalias +PASS;^vk-host: 2 runs'
-check hang 'FAKE_HANG="vksparse"\n' '' 'vksparse' 1 '^vksparse +TIMEOUT +no exit in 6 s'
-check gpuwait '' 'VKHOST_GPUWAIT=1' 'vkoffset vknest vkupdate' 0 '^vkoffset-plain +PASS;^vkoffset-robust +PASS;^vknest +PASS;^vkupdate +PASS;^vk-host: 4 runs'
+check hang 'FAKE_HANG="vksplit"\n' '' 'vksplit' 1 '^vksplit +TIMEOUT +no exit in 6 s'
+kill -0 "$(cat "$F/hangpid")" 2>/dev/null && { echo "selftest hang: the program that ran into its limit is still running"; bad=1; }
+check gpuwait '' 'VKHOST_GPUWAIT=1' 'vkoffset vknest vkupdate vksparse' 0 '^vkoffset-plain +PASS;^vkoffset-robust +PASS;^vknest +PASS;^vkupdate +PASS;^vksparse +PASS;^vk-host: 5 runs'
 grep -q "args: $F/wine/lib/external/libvulkan.1.dylib robust\$" "$F/out-gpuwait/vkoffset-robust.log" || { echo "selftest gpuwait: vkoffset did not get its case as an argument"; bad=1; }
 check not-in-table '' 'VKHOST_GPUWAIT=1' 'vkcoherent vkhang' 2 'vkhang is not in the table'
 [ "$(runs not-in-table vk)" = 0 ] || { echo "selftest not-in-table: something ran although a name was refused"; bad=1; }
@@ -62,5 +67,15 @@ printf '#!/bin/bash\nn=$(cat %s/pc 2>/dev/null || echo 0); echo $((n+1)) >%s/pc;
 check precheck-stop '' "GATE_PRECHECK=$F/pre.sh" '' 9 '^vkclipcache +PASS;^vkcoherent +PASS;GATE_PRECHECK said stop before vkwaveloop'
 [ "$(runs precheck-stop vk)" = 2 ] || { echo "selftest precheck-stop: $(runs precheck-stop vk) programs ran, wanted 2"; bad=1; }
 check nothing '' '' 'vkupdate' 2 '^vkupdate +SKIP;nothing ran'
+# a work folder that already holds something is refused: its old programs would run instead of freshly built ones
+mkdir -p "$F/out-reuse-out"; : >"$F/out-reuse-out/vkalias"; chmod +x "$F/out-reuse-out/vkalias"
+check reuse-out '' '' 'vkalias' 2 'VKHOST_OUT exists and is not empty'
+# TERM while a program runs: the runner exits 130 and the program is gone
+rm -f "$F/hangpid"; echo 'FAKE_HANG="vkalias"' >"$F/ctl"
+env VK_HEADERS="$F/hdr" VKHOST_OUT="$F/out-term" VKHOST_CC="$F/cc" /bin/bash "$T" "$F/wine" "$F/m9" vkalias >"$F/res-term.txt" 2>&1 &
+g=$!; k=0; while [ ! -s "$F/hangpid" ] && [ $k -lt 100 ]; do sleep 0.1; k=$((k + 1)); done
+kill -TERM $g; wait $g; rc=$?; sleep 0.3; rm -f "$F/ctl"
+if [ $rc = 130 ] && [ -s "$F/hangpid" ] && ! kill -0 "$(cat "$F/hangpid")" 2>/dev/null; then echo "selftest term: ok"
+else echo "selftest term: exit $rc, wanted 130, or the program it had started is still running"; bad=1; fi
 if [ $bad = 0 ]; then echo "selftest: all ok"; rm -rf "$F"; else echo "selftest: FAILED (kept $F)"; fi
 exit $bad
