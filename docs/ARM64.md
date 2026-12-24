@@ -499,10 +499,9 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
     local repositories (no build, no network): a source step that fails without a word, another pin with no
     network, the same source made under another clock, patches swapped between the two folders, another file in
     place of the bundle, and the rest (counts below)
-  - looked at and left open, none of them new: the wine part has no such check (`package` does not compare the
-    tree with the patches the script has now; `patch` is skipped whenever its record is there, whatever it
-    says), a module form the build lacks is skipped without a word when the bundle has it, and an install folder
-    older than the build is not noticed
+  - looked at then, none of them new, closed in the points below: the wine part had no such check (`patch` is
+    skipped whenever its record is there, whatever it says), a module form the build lacks was skipped without a
+    word when the bundle has it, and an install folder older than the build was not noticed
 - one of the open points closed: a change outside a module's own folder was packaged in no module, without a word.
   `changed_modules` names a module for a file in `dlls/<module>/` and the server for `server/`, and that was all:
   a shared header (three are changed now: wdm.h, unixlib.h, winternl.h) named nothing, and it only came out right
@@ -514,8 +513,30 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   on the patched tree: the module list is the same 14 as before, and with any of the four lines taken out the
   check stops and names the path. what it does not see: a new file that git does not track yet, and whether the
   modules named in a line are the right ones (that is read by a person once, when the line is written)
-- the selftest now: 36 scenarios, 42 planted breaks in the script, 42 caught (MEASURED in the cloud on bash 5.2;
-  the mac's bash 3.2 run is in the step after this one)
+  (the selftest at that point: 36 scenarios, 42 planted breaks, 42 caught; on the mac's bash 3.2 the 36 pass too)
+- the code review of that check found one thing: the stop at the end of `patch` only held on its first run (a
+  second `patch` says "already patched" and exits 0, and `build` went on). `build` checks the list itself now,
+  before Mach9's build starts
+- the wine part, by the rule of the other three (`wine_current`, in `build` before the long build and in `package`
+  before staging): the patch step runs again on a checkout of its own (a new git folder that borrows the tree's
+  objects, nothing copied, nothing of the build's tree touched) and the two trees are compared as git trees, all
+  that git would add but for the step's record. so a patch added or taken out after `patch` ran, a file changed
+  by hand and a new file all stop it, with the names of up to five files that differ; the name of the package in
+  the record is not compared, so a step that changes no wine patch (a6-beta15 was one) keeps its tree. the
+  x86_64 patch set it reads must be at its pin and clean. then `package` wants nothing in the tree newer than
+  `WINE_COMMIT`, which Mach9's build writes each time it has built wine, and runs the install itself, each time
+  (3 s on the mac), so no install folder left from an older build can get in
+  - what made this safe to do (MEASURED on the mac, step 20): the build writes nothing into the source tree
+    (status, untracked and ignored files and every mtime are those of a freshly patched tree: 49 changed, 2
+    untracked)
+  - MEASURED in the cloud on the real patched tree (8 s): passes as it is; a patch added (one more line in
+    wininet's http.c), a line added by hand to gdi32's dc.c and a new file each stop it and name the file; passes
+    again after each is undone; the tree's status is the same before and after
+- one module's files go in through `package_module` now, and a form that only the bundle or only the build has
+  stops the package (it was skipped: Mach9's file of a patched module would have stayed in). MEASURED on the mac
+  (step 20): for the 14 changed modules no such form exists, so nothing changes for this package
+- the selftest after these: 66 scenarios (the script's own `cmd_patch` runs in it, on a tiny tree with a patch of
+  each kind, an edit and a fixup), 73 planted breaks in the script, 73 caught. MEASURED in the cloud on bash 5.2
 - built again in the one folder all packages come from, and checked (MEASURED on the mac, step 19, from a clone at
   fafaacb): `package` in the copy folder now stops with "no fex build"; build 987 s with no error; the driver
   built here is the same file as the one built in the copy folder (9,546,176 bytes, same Mach-O UUID), so the

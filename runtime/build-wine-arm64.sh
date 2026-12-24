@@ -54,9 +54,10 @@
 #            writes those edits as <dir>/arm64/dxmt/NNNN-name.patch (source only, no build)
 #   fex      FEX at FEX_REF + patches/arm64/fex, built with Mach9's bin/build-fex.sh
 #   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at MESA_KK_REV + patches/arm64/mesa (none now), built with Mach9's bin/build-mesa.sh in folders of its own
-#   install  `make install-lib` of the built Wine into $AWORK/inst
+#   install  `make install-lib` of the built Wine into $AWORK/inst (package does this itself, each time)
 #   package  Mach9's bundle + the changed modules + our DXMT, FEX and driver (stops when one of the three is not
-#            built, or built from another source than this script makes now) + wine/.silver-wine and
+#            built, or built from another source than this script makes now, and when the Wine tree is not what
+#            the patch step makes now or changed after its build) + wine/.silver-wine and
 #            the source notes and patches -> $AWORK/out/<name>.tar.xz, ready to release: the home folder's
 #            name is replaced in every file (package stops if any is left), changed Mach-O files are
 #            signed ad hoc again, and the archive names no owner
@@ -611,12 +612,15 @@ cmd_patch() {
   rm -f "$AWORK/export.index"
   apply_own wine "$SRC"
   echo "$ENDFIELD_REV $SILVER_ARM64_REV" > "$record"
-  also_built_listed   # here already: package would only say it after the build
+  also_built_listed   # here already; build and package say it too
 }
 
 cmd_build() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "build runs on an Apple silicon Mac"
   [ -f "$SRC/.silver-arm64" ] || die "run fetch and patch first"
+  # before the long build, not after it: patch says these only on its first run, package only at the end
+  also_built_listed
+  wine_current
   local m="${MINGW_DIR:-$AWORK/llvm-mingw}"
   [ -x "$m/bin/arm64ec-w64-mingw32-clang" ] || die "llvm-mingw with arm64ec is not at $m (MINGW_DIR; run tools)"
   [ -x /opt/homebrew/bin/brew ] || die "Homebrew is not at /opt/homebrew (Mach9: bin/ci/brew.sh installs pins/brew-formulae)"
@@ -968,9 +972,58 @@ part_current() { # <step> <the COMMIT file of its build> <the name of the variab
   rm -rf "$tmp"
   [ "$have" = "$want" ] || die "$other"
 }
+# The Wine part by the same rule: the tree must be what the patch step makes now. The step runs again on a
+# checkout of its own (the tree's objects, no copy of them) and the two trees are compared as git trees. patch
+# itself cannot tell: it is skipped whenever its record is there, so a patch added after it ran, or a file changed
+# by hand, would go into a package under the new name, or stay out of it, without a word.
+wine_tree_id() { # <tree>: all that git would add there, but for the patch step's record
+  local id idx="$AWORK/tree-id.index"
+  rm -f "$idx"
+  GIT_INDEX_FILE="$idx" git -C "$1" add -A -- . ':!.silver-arm64' && id="$(GIT_INDEX_FILE="$idx" git -C "$1" write-tree)" &&
+    rm -f "$idx" && echo "$id"
+}
+wine_current() {
+  local have want rc names tmp="$AWORK/part-check"
+  # the x86_64 patches the step reads: the pinned ones, as fetched
+  [ "$(git -C "$PATCHES" rev-parse HEAD 2>/dev/null)" = "$ENDFIELD_REV" ] && [ -z "$(git -C "$PATCHES" status --porcelain)" ] ||
+    die "the patches in $PATCHES are not the pinned ones (run fetch)"
+  have="$(wine_tree_id "$SRC")" || die "no id of the Wine tree in $SRC"
+  rm -rf "$tmp"; git init -q "$tmp"
+  echo "$SRC/.git/objects" > "$tmp/.git/objects/info/alternates"
+  # as in part_current: set -e again inside $( ), and no "|| die" on that line
+  set +e
+  want="$(set -e; SRC="$tmp"; unset SILVER_EXPORT
+          git -C "$SRC" -c advice.detachedHead=false checkout -q -f "$WINE_REV"; cmd_patch >/dev/null; wine_tree_id "$SRC")"; rc=$?
+  set -e
+  [ "$rc" = 0 ] || { rm -rf "$tmp"; die "the patch step could not be run again"; }
+  names="$(git -C "$tmp" diff-tree -r --name-only "$have" "$want" | head -n 5 | tr '\n' ' ')"
+  rm -rf "$tmp"
+  [ "$have" = "$want" ] || die "the Wine tree in $SRC is not what the patch step makes now (run fetch, patch and build again); it differs in: $names"
+}
+
+# One changed module into the package: each form of it (PE for arm64 and arm64ec, PE for i386, the unix library)
+# that the bundle and the build both have. A form only one of them has stops the package: Mach9's file of a
+# patched module would stay in it, or a file the bundle never had would be left out.
+package_module() { # <module> <the package's wine tree> <the build's install prefix>
+  local m="$1" lib="$2/lib/wine" from="$3/lib/wine" n f copied=0
+  if [ "$m" = wineserver ]; then
+    cp "$3/bin/wineserver" "$2/bin/wineserver"; copied=1
+  else
+    case "$m" in *.*) n="$m" ;; *) n="$m.dll" ;; esac
+    for f in "aarch64-windows/$n" "i386-windows/$n" "aarch64-unix/${m%.*}.so"; do
+      # the C runtime patches are for arm64 and arm64ec code only: 32-bit programs keep Mach9's
+      case "$m:$f" in msvcrt:i386-*|ucrtbase:i386-*) continue ;; esac
+      [ -f "$lib/$f" ] || [ -f "$from/$f" ] || continue
+      [ -f "$lib/$f" ] && [ -f "$from/$f" ] || die "$f is in only one of the bundle and the build"
+      cp "$from/$f" "$lib/$f"; copied=$((copied + 1))
+    done
+  fi
+  [ "$copied" -gt 0 ] || die "$m: no file of it in both the bundle and the build"
+  echo "replaced $m ($copied files)"
+}
 cmd_package() {
-  local pkg="$AWORK/pkg" tree lib from m f n copied list=""
-  [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
+  local pkg="$AWORK/pkg" tree lib m list=""
+  [ -f "$ROOT/build/sdk/WINE_COMMIT" ] || die "run build first"
   part_current dxmt "$DXMT_OUT/COMMIT" DXMT_SILVER "$DXMT_REF"
   part_current fex "$FEX_SILVER/COMMIT" FEX_SRC_SILVER "$FEX_REF"
   part_current mesa "$MESA_OUT/COMMIT" MESA_SILVER "$MESA_KK_REV"
@@ -979,28 +1032,21 @@ cmd_package() {
   ! git -C "$SRC" diff --name-only "$WINE_REV" | grep -qx -e include/wine/server_protocol.h -e server/protocol.def ||
     die "the patches change the server protocol: every module would have to be replaced"
   also_built_listed
+  wine_current
+  # and the build must have seen that tree: Mach9's build writes WINE_COMMIT each time it has built Wine
+  [ -z "$(find "$SRC" -path "$SRC/.git" -prune -o -type f -newer "$ROOT/build/sdk/WINE_COMMIT" -print | head -n 1)" ] ||
+    die "the Wine tree changed after the last build (run build again)"
+  # installed here, each time: an install folder left from a build before this one cannot get into the package
+  cmd_install
   say "Mach9 bundle + the changed modules"
   [ "$(sha_of "$AWORK/cache/${BASE_URL##*/}")" = "$BASE_SHA256" ] || die "the Mach9 bundle in $AWORK/cache is not the pinned file (run fetch)"
   rm -rf "$pkg"; mkdir -p "$pkg" "$AWORK/out"
   tar -xJf "$AWORK/cache/${BASE_URL##*/}" -C "$pkg"
   tree="$pkg/wine/wine.app/Contents/SharedSupport/wine"
-  lib="$tree/lib/wine"; from="$INST/usr/local/lib/wine"
+  lib="$tree/lib/wine"
   [ -d "$lib/aarch64-unix" ] || die "the Mach9 bundle has another layout"
   for m in $(changed_modules); do
-    copied=0
-    if [ "$m" = wineserver ]; then
-      cp "$INST/usr/local/bin/wineserver" "$tree/bin/wineserver"; copied=1
-    else
-      case "$m" in *.*) n="$m" ;; *) n="$m.dll" ;; esac
-      for f in "aarch64-windows/$n" "i386-windows/$n" "aarch64-unix/${m%.*}.so"; do
-        # the C runtime patches are for arm64 and arm64ec code only: 32-bit programs keep Mach9's
-        case "$m:$f" in msvcrt:i386-*|ucrtbase:i386-*) continue ;; esac
-        [ -f "$lib/$f" ] && [ -f "$from/$f" ] || continue
-        cp "$from/$f" "$lib/$f"; copied=$((copied + 1))
-      done
-    fi
-    [ "$copied" -gt 0 ] || die "$m: no file of it in both the bundle and the build"
-    echo "replaced $m ($copied files)"; list="$list $m"
+    package_module "$m" "$tree" "$INST/usr/local"; list="$list $m"
   done
   package_dxmt "$lib"
   package_fex "$lib"
@@ -1082,6 +1128,6 @@ case "${1:-}" in
   mesa) cmd_mesa ;;
   install) cmd_install ;;
   package) cmd_package ;;
-  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_dxmt; cmd_fex; cmd_mesa; cmd_install; cmd_package ;;
+  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_dxmt; cmd_fex; cmd_mesa; cmd_package ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
 esac
