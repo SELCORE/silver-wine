@@ -62,6 +62,8 @@ case "$e $a" in
   gdikill*" 3") if [ "${FAKE_LIVECTL:-}" = 1 ]; then echo "gdikill: not judged: a killed thread left the process heap's lock owned, as on Windows (12 kills before it); exit with 43"; exit 43; fi
     echo "hang: the GDI probe stopped (round 1, 12 kills, 5 s)"; echo "  the process heap's lock: owned by thread 292, which is alive"
     echo "FAIL hang: the GDI probe stopped, and no killed thread owns the process heap's lock (see the list)"; exit 3 ;;
+  gdikill*" 4") if [ "${FAKE_FULLCTL:-}" = 1 ]; then echo "FAIL control: 18000 kills without the sweep and the probe saw no call fail"; exit 7; fi
+    echo "control ok: without the sweep the probe saw a call fail after 14506 kills: CreateCompatibleDC"; exit 0 ;;
   gdikill*) if [ -n "${FAKE_GDI_NJ:-}" ]; then cf=$M/cnt-gdi; c=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo $c >"$cf"
       if [ "$FAKE_GDI_NJ" = all ] || [ $c -le "$FAKE_GDI_NJ" ]; then
         [ "${FAKE_GDI_NJ_SILENT:-}" = 1 ] || echo "gdikill: not judged: a killed thread left the process heap's lock owned, as on Windows (14238 kills before it); exit with 43"
@@ -132,6 +134,7 @@ scenario gdi-43-no-line 'FAKE_GDI_NJ=all\nFAKE_GDI_NJ_SILENT=1\n' 'GATE_ONLY=gdi
 scenario gdi-hang 'FAKE_GDI_HANG=1\n' 'GATE_ONLY=gdikill-i686' 1 '^gdikill-i686 +gate FAIL 0 of 1 judged runs passed'
 scenario gdi-hang-after-nj 'FAKE_GDI_NJ=1\nFAKE_GDI_HANG=1\n' 'GATE_ONLY=gdikill-x64' 1 '^gdikill-x64 +gate FAIL 0 of 1 judged runs passed.*1 not judged'
 scenario gdi-deadctl-blind 'FAKE_DEADCTL=1\n' 'GATE_ONLY=gdikill' 1 '^gdikill-deadctl +gate FAIL;^gdikill-livectl +gate PASS;^gdikill-x64 +gate PASS'
+scenario gdi-fullctl-blind 'FAKE_FULLCTL=1\n' 'GATE_ONLY=gdikill' 1 '^gdikill-fullctl +gate FAIL;^gdikill-deadctl +gate PASS;^gdikill-livectl +gate PASS'
 scenario gdi-livectl-excused 'FAKE_LIVECTL=1\n' 'GATE_ONLY=gdikill' 1 '^gdikill-livectl +gate FAIL;^gdikill-deadctl +gate PASS'
 scenario out-no-parent '' "GATE_OUT=$F/no-such-folder/out" 2 "GATE_OUT's parent folder is missing"
 scenario 8b-crash 'FAKE_8B_CRASH=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL .* exited with an error;informational failures: 1'
@@ -201,6 +204,8 @@ arm64-kill-unixcall.c|out_raw("scan: not judged: the killed thread left the proc
 gdi-kill-probe.c|raw("gdikill: not judged: a killed thread left the process heap's lock owned, as on Windows (%ld kills before it); exit with 43\n",k); TerminateProcess(GetCurrentProcess(),43);
 gdi-kill-probe.c|raw("FAIL hang: %s, and no killed thread owns the process heap's lock (see the list)\n",what); TerminateProcess(GetCurrentProcess(),3);
 gdi-kill-probe.c|raw("ok %ld kills, %ld rounds, %lu s, probe %ld, kills in %d of the %d steps\n"
+gdi-kill-probe.c|raw("control ok: without the sweep the probe saw a call fail after %ld kills: %s\n"
+gdi-kill-probe.c|raw("FAIL a GDI call of the probe failed after %ld kills: %s (is the handle table full?)\n"
 arm64-kill-unixcall.c|wait %s, exiting\n"
 arm64-kill-unixcall.c|context %s, others ran %ld\n"
 arm64-kill-unixcall.c|w==0?"ok":"STUCK"

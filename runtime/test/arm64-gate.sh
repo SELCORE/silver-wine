@@ -147,6 +147,9 @@ swrule-off      |gate|1|1|60||swrule.exe|re:^answer off
 # 2026-12-25 (after 14238 and 14718 kills; x64 0 of 10): which of the two those were is not known.
 # gdikill-deadctl and gdikill-livectl are the controls of the heap reading: the first kills a thread that holds the
 # heap's lock and must come out as not judged, the second leaves that thread alive and must fail.
+# The test deletes what the killed threads left (some 4 objects a kill; the handle table holds 65536) and its probe
+# fails the run when a call of its own fails. gdikill-fullctl is the control of both: without the deleting the probe
+# must see the table fill up before the 18000 kills are done.
 # try-fault-suspend: no wrong server reply, no stall, and its own working set stays flat (tryfault-memctl is the
 # control of that memory check: it touches 768 MB and must be caught). By design (passed before in the a6-beta10 regression runs:
 # killwake, gdi-kill-probe 6 of 6 per arch, try-fault-suspend in its earlier form).
@@ -156,6 +159,7 @@ gdikill-x64     |gate|1|1|330||gdikill-x64.exe 18000 300|judged:^ok [0-9]+ kills
 gdikill-i686    |gate|1|1|330||gdikill-i686.exe 18000 300|judged:^ok [0-9]+ kills
 gdikill-deadctl |gate|1|1|60||gdikill-x64.exe 600 40 2|rcre:43:^gdikill: not judged
 gdikill-livectl |gate|1|1|60||gdikill-x64.exe 600 40 3|rcre:3:^FAIL hang
+gdikill-fullctl |gate|1|1|330||gdikill-x64.exe 18000 300 4|judged:^control ok: without the sweep
 tryfault-x64    |gate|1|1|60||tryfault-x64.exe 20 1|re:^ok:
 tryfault-a64    |gate|1|1|60||tryfault-a64.exe 20 1|re:^ok:
 tryfault-memctl |gate|1|1|60||tryfault-x64.exe 0 2|caught

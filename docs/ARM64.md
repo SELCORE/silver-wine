@@ -375,13 +375,22 @@ only binary that differs.
   it was killed and fails if the kills did not spread. the gate has a rule for it (`judged:<re>`, shared with the
   kill-scan rows: at least one judged run, every judged run passes, a lane without one gets up to two more runs) and
   two control rows, `gdikill-deadctl` (a thread that holds the heap's lock is killed: must say not judged) and
-  `gdikill-livectl` (that thread stays alive: must fail). 49 gating rows now
+  `gdikill-livectl` (that thread stays alive: must fail)
 - checked in the cloud so far, on debian's wine 9.0, which has none of our kill patches and runs only the x86_64
   build (MEASURED): the plain mode
   fails in the first round in 5 of 5 runs with "HeapLock ok, new thread starts ok, heap lock free" and the
   gdi steps stuck, which is the fault 0014 and 0017 fix; the two controls come out as meant; 8 planted breaks in the
   program are all caught by one of the controls, 15 in the gate's rule by its selftest (45 scenarios). not yet run
   on the mac, so how often a real run is "not judged" and whether the 1 in 12 was the heap's lock is still open
+- a likely cause, INFERRED and not shown on the mac yet: the test never deleted what a killed thread had made, about
+  4 objects per kill by the step list, and the gdi handle table holds 65536 (`GDI_MAX_HANDLE_COUNT`; on debian's wine
+  9.0 a program gets 65468 objects, then every create returns NULL with error 0 and the calls return at once,
+  MEASURED). 65468 / 4.5 is about 14500 kills, and the two failures came after 14238 and 14718. past that point
+  every call fails at once, the threads spend their time in string conversion on the process heap instead of in gdi,
+  and a kill inside the heap's lock becomes likely; the runs that passed would have tested nothing in their last
+  fifth. so (g9) each thread notes what it has made, a thread made before the first kill deletes what the killed
+  ones left after every round, and the probe fails the run when a call of its own fails. third control row,
+  `gdikill-fullctl`: without the deleting the probe must see the table fill up. 50 gating rows, 46 selftest scenarios
 
 ## todo
 
