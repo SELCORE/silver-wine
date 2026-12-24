@@ -923,21 +923,27 @@ wine_patch() { # <file>
 # A package carries our DXMT, FEX and driver, each built from the source this script makes now. A part whose step
 # failed or never ran, or that is left from other patches, stops the package here: up to a6-beta15 a missing part
 # stayed Mach9's own file without a word (after a fex step that failed, a package with none of our FEX patches).
-part_current() { # <step> <the COMMIT file of its build> <its source clone>
-  local have
+part_current() { # <step> <the COMMIT file of its build> <the name of the variable that holds its source clone>
+  local have want tmp="$AWORK/part-check"
   have="$(cat "$2" 2>/dev/null)" || die "no $1 build in ${2%/*} (run $1)"
-  "$1_source" >/dev/null
-  [ "$have" = "$(git -C "$3" rev-parse silver)" ] || die "the $1 build in ${2%/*} is of another source than this script makes (run $1 again)"
+  # the source is made again in a clone of the clone: what the build steps use, and anything tried by hand in it,
+  # stays as it is. set -e: bash turns it off inside $( ), and a source half made must not give an id
+  rm -rf "$tmp"
+  git clone -q --shared --no-checkout "${!3}" "$tmp" || die "no clone of ${!3} could be made"
+  want="$(set -e; eval "$3=\$tmp"; "$1_source" >/dev/null; git -C "$tmp" rev-parse silver)" ||
+    die "the $1 source could not be made again"
+  rm -rf "$tmp"
+  [ "$have" = "$want" ] || die "the $1 build in ${2%/*} is of another source than this script makes (run $1 again)"
 }
 cmd_package() {
   local pkg="$AWORK/pkg" tree lib from m f n copied list=""
   [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
-  part_current dxmt "$DXMT_OUT/COMMIT" "$DXMT_SILVER"
-  part_current fex "$FEX_SILVER/COMMIT" "$FEX_SRC_SILVER"
+  part_current dxmt "$DXMT_OUT/COMMIT" DXMT_SILVER
+  part_current fex "$FEX_SILVER/COMMIT" FEX_SRC_SILVER
   # the note first: with another pin the driver's source would have to be downloaded only to say no
   [ "$(cat "$MESA_PIN_NOTE" 2>/dev/null)" = "$MESA_KK_REV" ] ||
     die "the driver in $MESA_OUT is not built from Mesa $MESA_KK_REV (run mesa again)"
-  part_current mesa "$MESA_OUT/COMMIT" "$MESA_SILVER"
+  part_current mesa "$MESA_OUT/COMMIT" MESA_SILVER
   # A changed server protocol would need every module replaced (checked here: a die inside
   # $(changed_modules) would only end that subshell).
   ! git -C "$SRC" diff --name-only "$WINE_REV" | grep -qx -e include/wine/server_protocol.h -e server/protocol.def ||

@@ -480,10 +480,12 @@ athei/wine and nothing else.
 - so `package` no longer treats a part as optional. our DXMT, FEX and driver must each be built, and built from the
   source the script makes now: the step's source function runs again (a local checkout plus the patches, as one
   commit with fixed dates, so the same source always has the same id) and its id must be the one the build
-  recorded. missing, or left from other patches: `package` stops before it stages anything and names the step to
-  run. the driver's pin note is checked there too. `runtime/test/arm64-package-selftest.sh` tests exactly those
-  lines of the script on three tiny local repositories (no build, no network): 15 scenarios, and 14 planted breaks
-  in the script all caught, among them "a part packaged under a condition again"
+  recorded. it runs in a throwaway clone of the step's clone, so the clones the build steps use, and anything
+  tried by hand in them, stay as they are (the first form reset them; the code review found that). missing, or
+  left from other patches: `package` stops before it stages anything and names the step to run. the driver's pin
+  note is checked there too. `runtime/test/arm64-package-selftest.sh` tests exactly those lines of the script on
+  three tiny local repositories (no build, no network): 18 scenarios, and 17 planted breaks in the script all
+  caught, among them "a part packaged under a condition again"
 - the same compare showed that bytes depend on the build folder's name: wine's PE files carry the path (same sizes,
   other bytes) and DXMT's winemetal.so differs in 24014 bytes of code at the same size when built in the copy
   (same source commit; it looks like addresses that moved, nobody took it apart). so a package is

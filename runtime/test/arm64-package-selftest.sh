@@ -67,8 +67,12 @@ want() { # <scenario> <exit wanted> [<text wanted>], right after run
   else echo "selftest $1: exit $rc, wanted $2${3:+ and \"$3\"}; the output:"; sed 's/^/    /' "$T/out"; bad=1; fi
 }
 
+state() { for r in "$DXMT_SILVER" "$FEX_SRC_SILVER" "$MESA_SILVER"; do git -C "$r" rev-parse HEAD silver; git -C "$r" status --porcelain; done; }
 setup; build dxmt fex mesa
+before="$(state)"
 run parts; want all-built 0
+if [ "$(state)" = "$before" ] && [ ! -e "$AWORK/part-check" ]; then echo "selftest clones-untouched: ok"
+else echo "selftest clones-untouched: the check moved a source clone the build steps use, or left its own clone behind"; bad=1; fi
 sleep 1; run parts; want a-second-later 0   # the source made again a second later has the same commit id
 
 rm -rf "$FEX_SILVER"; mkdir -p "$FEX_SILVER"   # as the fex step leaves it when its build fails
@@ -80,12 +84,19 @@ run parts; want mesa-missing 1 "no mesa build in $MESA_OUT (run mesa)"
 build mesa
 run parts; want built-again 0
 
+echo 'int v = 3;' >"$FEX_SRC_SILVER/src/c.c"   # a change tried by hand in the clone, in no patch and in no build
+run parts; want hand-edit 0
+if grep -q 'v = 3' "$FEX_SRC_SILVER/src/c.c"; then echo "selftest hand-edit-kept: ok"
+else echo "selftest hand-edit-kept: the check threw the hand-made change away"; bad=1; fi
+git -C "$FEX_SRC_SILVER" checkout -q -- src/c.c
+
 change "$FEX_PATCHES/0002-b.patch" b
 run parts; want fex-patch-added 1 "the fex build in $FEX_SILVER is of another source"
 build fex
 run parts; want fex-rebuilt 0
 change "$OWN/dxmt/0002-a.patch" a   # the file 0001-a of the other folder already changed: does not fit
 run parts; want dxmt-patch-unfit 1 "own/dxmt/0002-a.patch does not fit"
+grep -qF "the dxmt source could not be made again" "$T/out" || { echo "selftest dxmt-patch-unfit: the second line is missing"; bad=1; }
 rm "$OWN/dxmt/0002-a.patch"; change "$OWN/dxmt/0002-c.patch" c
 run parts; want dxmt-patch-added 1 "the dxmt build in $DXMT_OUT is of another source"
 rm "$OWN/dxmt/0002-c.patch"; change "$UPSTREAM/dxmt/0001-a.patch" b; change "$OWN/dxmt/0001-b.patch" a
