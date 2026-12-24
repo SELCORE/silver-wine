@@ -322,7 +322,8 @@ fresh clone at 4546029: `silver-wine-arm64-mach9-0.8.0-a6-beta14.tar.xz`, 103,89
 - cleanup pass on the four test files (four separate reads: reuse, simplification, efficiency, altitude; no verdict changed): the fault test's `SetDIBits` call is one `put()` so the setup check and the faulting call cannot drift apart, its `mem()` gives one number, writecopy got `make_file()` and `check4()` instead of the same lines twice and ten times, the memory control row no longer spins its two threads for 2 s (`0 2`). the programs print the same lines before and after on linux wine 9.0 (MEASURED; that old wine fails 12 of writecopy's 64 checks there, the same leak into the file, so the failing paths were compared too)
 - the a6-beta14 that counts (fresh clone at 4546029, 2026-12-25 00:20 to 00:38, all MEASURED on the mac): gate selftest all ok on bash 3.2.57 (170 s). `GATE_PRESSURE=1` ends in 10 s with "stopped before the first prefix: memory pressure level 1, the limit is 1", exit 9, no prefix folder; the default limit passes. the mach9 smoke set as before (only fex alias_view_rx fails, the known answer-off limit). writecopy from the refactored source prints line for line what the first a6-beta14 printed, 69 of 69 on three arches. main-quit 30 of 30 exit 42. full gate with `GATE_INFO=1`: 47 of 47 gating rows, no informational failure, 582 s, 101 build warnings, kill-8b waited 2 of 40; memory pressure normal in all 57 samples of the sampler beside it, swap at most 1.6 GB (the old fault test took it to 17-26 GB), free disk never under 36 GB. the fault test in that prefix: 5,750,771 faulting calls in 20 s on x86_64 (working set 30 to 37 MB), 7,123,745 on arm64 (26 to 29 MB), control caught at 802 MB. file compare against the first a6-beta14: 2045 files each, 36 differ: `ntdll.so` (code, same size: the second form of 0018), `SOURCES-SILVER.patch` (the new hunk) and `SOURCES-SILVER.txt`, and 33 with build stamps only. the kosmickrisp driver and vkd3d-proton are byte-identical to a6-beta13's, so the shader caches carry over
 
-a6-beta15 candidate (2026-12-25, built as a6-beta15-c1 in scratch, not uploaded, not started with the game): a6-beta14
+a6-beta15 (2026-12-25, built first as a6-beta15-c1 and then under its own name, not uploaded, not started with the
+game; the last entry of this list has the final build): a6-beta14
 with a newer vulkan driver and nothing else. wine, fex, dxmt and vkd3d-proton stay as they are, so the driver is the
 only binary that differs.
 
@@ -424,6 +425,24 @@ only binary that differs.
   retry is in the loop head. the test program reads kstyle once into named flags (the control 4 bug was a raw
   `ks>=2`). the selftest's fake program prints only lines the real one has. in the cloud: both selftests pass
   (46 and 20 scenarios), planted breaks 19 of 19 for the gate rule, 39 of 39 for the runner, 8 of 8 for the program
+- the final build (MEASURED on the mac, one fresh clone at the commit of that cleanup): both selftests pass on
+  bash 3.2 (46 and 20 scenarios). `package` alone in the old work folder refuses ("not built from Mesa 446b875...
+  (run mesa again)", no package written), then `mesa` (4 s, nothing to rebuild) and `package` (2 min 14 s) give
+  silver-wine-arm64-mach9-0.8.0-a6-beta15.tar.xz, 104,067,872 bytes, sha256
+  1098b4cad822aac826b5e3c4ce3ef8eb0ce92695cc48ba31a5778a39778247b1. against a6-beta14: 2044 files for 2045 (the
+  mesa patch note is gone), three differ: the driver and the two notes. against a6-beta15-c1: only the two notes,
+  the driver is the same bytes. checks on it:
+  - vk runner: 23 plain rows and `diskcache` PASS in one run, then the wait rows one at a time (vksparse, vkoffset
+    twice, vkupdate, vknest) all PASS
+  - gdi kill test: on a6-beta11 4 of 4 runs fail (exit 3, heap lock free; they stop in the deleting step now or in
+    the probe), on a6-beta15 20 of 20 i686 and 10 of 10 x86_64 runs of 18000 kills pass, none not judged, kills in
+    25 of 25 steps (24 once), 3.8 objects deleted per kill, peak memory 2.3 to 2.9 GB i686 and 1.1 GB x86_64
+  - full gate with the informational rows: exit 0, 613 s, 50 of 50 gating rows, no informational failure, memory
+    pressure normal in all 60 samples
+  - mach9's wine-side smoke set: the same as a6-beta14 (all pass but fex alias_view_rx, which is known and off by
+    default here; main-quit 30 of 30)
+  - no cache folder appeared in the home folder
+  not measured: anything in the game. the driver has never run under it
 
 ## todo
 
