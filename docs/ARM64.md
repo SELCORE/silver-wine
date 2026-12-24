@@ -443,6 +443,16 @@ only binary that differs.
     default here; main-quit 30 of 30)
   - no cache folder appeared in the home folder
   not measured: anything in the game. the driver has never run under it
+- mach9's other wine-side smoke programs on it (MEASURED on the mac, mach9 23e0ec8, each built and run the way its
+  check in bin/bundle-wine.sh does, 21 programs we had never run): attach, childenv, overlapped, vcruntime, reloc,
+  unixfault, unixload, steamclient, ecimport, linger, exepath, dlopen (59 of 59 dylibs load), streamout and
+  sharedres pass on every arch they have; unixhold and tlscount are parts of checks that already passed. skipped:
+  clrhost (needs wine mono, which the package does not have) and dxmthold (only used by a case that opens a
+  window). three checks fail, the same way on a6-beta14, because they look for things mach9 added after v0.8.0:
+  gdi32 has no `D3DKMTSetProcessSchedulingPriorityClass` export (steam calls it when it stops a game; v0.8.0's own
+  gdi32 has the same 49 D3DKMT exports as ours), and compatdb has no built-in rule that puts d3d8 on mtld3d (ours
+  is the same file as v0.8.0's), which d3dversion's no-rule d3d8 leg and hello's default-tree lines want. neither
+  is the driver and neither is new; this game uses d3d11 and d3d12
 
 a6-beta16 candidate (2026-12-25, source only so far: not built, not run): a6-beta15 with one more wine fix from
 athei/wine and nothing else.
