@@ -352,9 +352,10 @@ the exit code as mach9's bundle step does (0 PASS, 1 or 3 WRONG, else NORUN). ro
 does not end (vkupdate, vkoffset, vknest, vksparse) only run with `VKHOST_GPUWAIT=1`; vkhang and vkhidden are not in
 the table and a name outside it is refused. `arm64-vk-host-selftest.sh` tests the runner with a fake compiler.
 
-first run, 2026-12-25, on a6-beta14's driver (the 12/19 pin `MESA_REV` 6ecb972 + mesa/0001), mach9 at 23e0ec8, twice,
-the same verdicts both times (MEASURED): 5 PASS (vkalias, vkinvariance, vkr64view, vkatomic64, vktimestamp) and
-12 WRONG, which is the list of what the driver step has to fix:
+first runs, 2026-12-25, on a6-beta14's driver (the 12/19 pin `MESA_REV` 6ecb972 + mesa/0001), mach9 at 23e0ec8
+(MEASURED; the first twelve WRONG rows twice with the same verdicts, the last three once): 8 PASS (vkalias,
+vkinvariance, vkr64view, vkatomic64, vkatomic64lanes, vkatomic64umax, vktimestamp, vkstatsfs) and 15 WRONG, which is
+the list of what the driver step has to fix:
 
 - vkclipcache: a pipeline that differs from an earlier one only in depthClipEnable gets the earlier one's shaders from
   a pipeline cache and writes the wrong depth (0.900 for 0.750, 1.000 for 0.850, all 256 pixels), from a shared cache
@@ -370,10 +371,15 @@ the same verdicts both times (MEASURED): 5 PASS (vkalias, vkinvariance, vkr64vie
 - vkstoreorder: the first of an invocation's two stores to a texel stays (tessellation evaluation, two views)
 - vksparsebc, vksparsealias: sparse BC textures and aliased sparse images
 - vkmemtypes: expects another vendor id for one game (not ours) and other memory type bits
+- vkpassorder: consecutive render passes on one target, 16 cases (texels lost in a resolve, fewer barriers than passes)
+- vksplit: one scenario of a render pass split into several encoders
+- vkdepthbias: 61 of 130 depth bias cases on a D24 target
 
-not judged in that run: vkpassorder did not link (the runner lacked `-lobjc`, fixed), vksparse ran into its own
-watchdog (its bind stalls metal for 4 s on a driver that maps in the wrong order; it is a wait row now), and the three
-wait rows were skipped as meant. nothing visible happened on the mac and memory pressure stayed normal.
+not judged: vksparse ran into its own watchdog in the first run (its bind stalls metal for 4 s on a driver that maps
+in the wrong order; it is a wait row now) and the wait rows were skipped as meant. in the first run vkpassorder did
+not link (the runner lacked `-lobjc`). nothing visible happened on the mac and memory pressure stayed normal. the
+runner's selftest passes on macos's bash 3.2, with macos's own TMPDIR too (it ends in a slash, which an earlier
+form of the selftest tripped over).
 
 ## trying a package
 
