@@ -11,6 +11,7 @@
 #                   default 4, 0 = never). Read once a second during every run: a test that eats memory must not take
 #                   the machine down with it. Without a reading the gate refuses to start (exit 2), unless the limit
 #                   is 0. GATE_PRESSURE_CMD replaces the command that prints the level (selftest)
+#   GATE_HOSTCC     the host compiler for unixcall.exe's unix library (default: xcrun clang)
 #   GATE_ONLY       regular expression: run only the cases whose id matches. A partial run never counts as a gate pass:
 #                   it ends with exit 3 when everything it ran passed, and exit 2 when no case matched
 #   GATE_INFO=1     also run the informational cases (they never change the exit code; they print what they saw)
@@ -26,7 +27,8 @@
 # and it has no idea who else uses the machine: GATE_PRECHECK is the place for that.
 # Defaults: about 10 minutes (593 s and 546 s, two full runs on a6-beta13 on 2026-12-24), up to 4 Wine processes
 # at once during the lane cases, one at a time otherwise; about 3 GB under GATE_OUT by du (the lane prefixes are copies of the first, clones where the volume can).
-# Build: llvm-mingw clang -O2 -Wall -Wextra for every test; warnings go to log/build-*.txt and are counted at the end. The
+# Build: llvm-mingw clang -O2 -Wall -Wextra for every test (and the host compiler, -O2, for the one unix library);
+# warnings go to log/build-*.txt and are counted at the end. The
 # a6-beta13 kill numbers were measured with mingw-w64 gcc -O2 builds for x86_64 and i686 (clang -O2 for arm64), same libraries.
 set -u
 W=${1:?usage: arm64-gate.sh <wine dir>}; W=$(cd "$W" && pwd) || exit 2
@@ -34,7 +36,7 @@ W=${1:?usage: arm64-gate.sh <wine dir>}; W=$(cd "$W" && pwd) || exit 2
 HERE=$(cd "$(dirname "$0")" && pwd)
 # the memory pressure stop must be able to read the level, or be switched off by name: a stop that cannot fire is refused
 PRESSURE=${GATE_PRESSURE:-4}; PCMD=${GATE_PRESSURE_CMD:-/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level}
-case $PRESSURE in ''|*[!0-9]*) echo "gate: GATE_PRESSURE is not a number: $PRESSURE" >&2; exit 2;; esac
+case $PRESSURE in *[!0-9]*) echo "gate: GATE_PRESSURE is not a number: $PRESSURE" >&2; exit 2;; esac
 if [ "$PRESSURE" != 0 ]; then case $($PCMD 2>/dev/null) in ''|*[!0-9]*)
   echo "gate: no memory pressure reading from: $PCMD (GATE_PRESSURE=0 runs without that stop)" >&2; exit 2;; esac; fi
 if [ -n "${GATE_OUT:-}" ]; then   # checked before anything is made there
@@ -68,8 +70,9 @@ fails=0; infofails=0; summary=(); ran=0; total=0; lanepids=()
 #          scan         re:exiting, but a run that says "scan: not judged" and exits with 43 (the killed thread left the
 #                       process heap's lock, so the scan's own output could not run) is not judged; at least one run must be
 # Each block says where its expectation comes from: "a6-beta13" = a count measured on that package (2026-12-24) before
-# the case became a row here; "by design" = what the test is for. The whole table then passed on a6-beta13 in two full
-# runs (docs/ARM64.md). A real run that disagrees is a finding to report, not a new expectation.
+# the case became a row here; "by design" = what the test is for. The table as it was then passed on a6-beta13 in two
+# full runs (docs/ARM64.md); main-quit, which a6-beta13 fails, and the fault test's present form came with a6-beta14.
+# A real run that disagrees is a finding to report, not a new expectation.
 # The expected-stale cases fail on a clean pass too: that would mean the default changed or the test stopped testing.
 # The table is a plain here-document inside a function (bash 3.2 misparses quotes in one inside $(...)).
 cases() {
@@ -138,14 +141,14 @@ swrule-off      |gate|1|1|60||swrule.exe|re:^answer off
 # killwake: every killed waiter ends and the waker keeps going. gdi-kill-probe: 18000 kills and the probe never stops.
 # try-fault-suspend: no wrong server reply, no stall, and its own working set stays flat (tryfault-memctl is the
 # control of that memory check: it touches 768 MB and must be caught). By design (passed before in the a6-beta10 regression runs:
-# killwake, gdi-kill-probe 6 of 6 per arch, try-fault-suspend).
+# killwake, gdi-kill-probe 6 of 6 per arch, try-fault-suspend in its earlier form).
 killwake-x64    |gate|1|1|120||killwake-x64.exe|rc:0
 killwake-i686   |gate|1|1|120||killwake-i686.exe|rc:0
 gdikill-x64     |gate|1|1|330||gdikill-x64.exe 18000 300|re:^ok [0-9]+ kills
 gdikill-i686    |gate|1|1|330||gdikill-i686.exe 18000 300|re:^ok [0-9]+ kills
 tryfault-x64    |gate|1|1|60||tryfault-x64.exe 20 1|re:^ok:
 tryfault-a64    |gate|1|1|60||tryfault-a64.exe 20 1|re:^ok:
-tryfault-memctl |gate|1|1|60||tryfault-x64.exe 2 2|caught
+tryfault-memctl |gate|1|1|60||tryfault-x64.exe 0 2|caught
 # the C runtime's copies and string calls stay inside their buffers: no fault, no wrong result. The controls must fail
 # (reading past a buffer crashes; a wrong strlen is caught), or the two tests prove nothing. By design.
 mmguard         |gate|1|1|60||mmguard.exe|re:^ok$
@@ -212,8 +215,7 @@ build x86_64-w64-mingw32-clang strguard.exe arm64-strguard.c
 build aarch64-w64-mingw32-clang unixcall.exe mach9-unixcall.c
 # unixcall.exe loads its unix library from beside it by its path: host code, built with the host compiler. Without the
 # library the program cannot test anything, so its rows fail as "did not build" then.
-HOSTCC=${GATE_HOSTCC:-xcrun clang}
-if ! $HOSTCC -O2 -shared -o "$OUT/x/unixhold.so" "$HERE/mach9-unixhold.c" -framework CoreFoundation >"$OUT/log/build-unixhold.so.txt" 2>&1; then
+if ! ${GATE_HOSTCC:-xcrun clang} -O2 -shared -o "$OUT/x/unixhold.so" "$HERE/mach9-unixhold.c" -framework CoreFoundation >"$OUT/log/build-unixhold.so.txt" 2>&1; then
   rm -f "$OUT/x/unixcall.exe"; echo "unixhold.so did not build (log/build-unixhold.so.txt)" >>"$OUT/log/build-unixcall.exe.txt"; fi
 
 # ---- one Wine run: prints the output, then "rc <n>", "HANG" or "STOPPED" ----
@@ -293,9 +295,9 @@ while IFS='|' read -r id kind lanes runs lim ev cmd rule; do
   done
   wait; lanepids=()
   if stopping; then
-    case $(cat "$OUT/STOP") in
+    why=$(cat "$OUT/STOP"); case $why in
       precheck) note "gate: stopped by GATE_PRECHECK during $id"; table; exit 9;;
-      pressure*) note "gate: stopped during $id: memory $(cat "$OUT/STOP"), the limit is $PRESSURE (GATE_PRESSURE)"; table; exit 9;;
+      pressure*) note "gate: stopped during $id: memory $why, the limit is $PRESSURE (GATE_PRESSURE)"; table; exit 9;;
     esac
     exit 130; fi
   n=$(count ''); ok=$(count '^pass')

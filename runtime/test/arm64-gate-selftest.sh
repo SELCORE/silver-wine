@@ -56,7 +56,7 @@ case "$e $a" in
   swrule.exe*) if [ -n "${WINE_SILVER_SHARED_WRITE:-}" ]; then echo "wrong 0 of 8"; else echo "answer off (class unknown)"; fi; exit 0 ;;
   killwake*) exit 0 ;;
   gdikill*) echo "ok 18000 kills, 30 rounds, 40 s, probe 9"; exit 0 ;;
-  "tryfault-x64.exe 2 2") echo "conversion check: 16 lines, first pixel 5a5a5a"
+  tryfault*" 2") echo "conversion check: 16 lines, first pixel 5a5a5a"
     [ "${FAKE_MEM_BLIND:-}" = 1 ] && { echo "memory: not measured, the working set reads 0"; echo "control: the memory check did not fire"; exit 0; }
     echo "FAIL memory: working set 40 MB at the start, peak 810 MB (limit: 512 MB more)"; exit 5 ;;
   tryfault*) echo "conversion check: 16 lines, first pixel 5a5a5a"
@@ -71,12 +71,11 @@ esac
 echo "fake: unknown $e $a"; exit 3
 EOF
 printf '#!/bin/bash\nexit 0\n' >"$F/wine/bin/wineserver"
-for c in x86_64 i686 aarch64; do
-  # shellcheck disable=SC2016 # the $ belong to the generated script
-  printf '#!/bin/bash\n[ -f "%s/nocc-%s" ] && exit 1\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { touch "$2"; shift; }; shift; done\n' "$F" "$c" >"$F/mingw/bin/$c-w64-mingw32-clang"
-done
+# fakecc <name> <path>: a compiler that makes an empty output file, and fails while $F/nocc-<name> is there
 # shellcheck disable=SC2016 # the $ belong to the generated script
-printf '#!/bin/bash\n[ -f "%s/nohostcc" ] && exit 1\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { touch "$2"; shift; }; shift; done\n' "$F" >"$F/hostcc"
+fakecc() { printf '#!/bin/bash\n[ -f "%s/nocc-%s" ] && exit 1\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { touch "$2"; shift; }; shift; done\n' "$F" "$1" >"$2"; }
+for c in x86_64 i686 aarch64; do fakecc "$c" "$F/mingw/bin/$c-w64-mingw32-clang"; done
+fakecc host "$F/hostcc"
 # the fake pressure reading: FAKE_PRESSURE in $F/ctl is the level; "rise" is 1 until a test program has started and 4
 # from then on, however many readings the gate takes before it (so only the reading during a run can stop it)
 # shellcheck disable=SC2016 # the $ belong to the generated script
@@ -90,12 +89,14 @@ scenario() {
   local name=$1 ctl=$2 env=$3 want=$4 pats=$5 out=$F/out-$1 rc p ev
   printf '%b' "$ctl" >"$F/ctl"; read -ra ev <<<"$env"
   env LLVM_MINGW="$F/mingw" GATE_OUT="$out" GATE_REPS=2 ${ev[@]+"${ev[@]}"} /bin/bash "$GATE" "$F/wine" >"$F/res-$name.txt" 2>&1; rc=$?
-  rm -f "$F/ctl" "$F"/nocc-* "$F"/cnt-* "$F/nohostcc"
+  rm -f "$F/ctl" "$F"/nocc-* "$F"/cnt-*
   local ok=1; [ "$rc" = "$want" ] || { echo "selftest $name: gate exit $rc, wanted $want"; ok=0; }
   IFS=';' read -ra p <<<"$pats"
   for pat in ${p[@]+"${p[@]}"}; do grep -qE "$pat" "$F/res-$name.txt" || { echo "selftest $name: no line matching: $pat"; ok=0; }; done
   if [ $ok = 1 ]; then echo "selftest $name: ok"; else bad=1; echo "  (output in $F/res-$name.txt)"; fi
 }
+# a stop is not a verdict: the run it cut short must not be kept as a failed run
+nofaillog() { ! ls "$F/out-$1/log/"*-fail-* >/dev/null 2>&1 || { echo "selftest $1: the run that was stopped is logged as a failed run"; bad=1; }; }
 scenario clean '' 'GATE_INFO=1' 0 '^heaplock-i686 +gate PASS 2 of 2;^heapnolock-a64 +gate PASS 2 of 2;^kill-8a-x64-m8 +gate PASS 8 of 8, [0-9]+ with an orphaned heap lock;^dualx2-s-off +gate PASS;^dualx2-rwx-l +gate PASS;^mmguard-control +gate PASS;^hostgrain-c +gate PASS;^hostgrain-h +gate PASS;^hostgrain-v +gate PASS;^hostgrain-t +info PASS;^kill-scan-x64 +gate PASS 2 of 2 judged, 0 not judged;^kill-8b-x64-m8 +info INFO 8 runs, 4 waited;^main-quit +gate PASS 2 of 2;^tryfault-x64 +gate PASS;^tryfault-memctl +gate PASS;gating failures: 0, informational failures: 0'
 scenario stale-passes-clean 'FAKE_CLEAN=1\n' 'GATE_ONLY=dualx2' 1 '^dualx2-s-off +gate FAIL;^dualx2-m-off +gate FAIL;^dualx2-rwx-l +gate FAIL;^dualx2-s-on +gate PASS;gating failures: 5'
 scenario hostgrain-hole 'FAKE_HOLE=1\n' 'GATE_ONLY=hostgrain GATE_INFO=1' 1 '^hostgrain-c +gate PASS;^hostgrain-g +gate PASS;^hostgrain-h +gate FAIL;^hostgrain-m +gate FAIL;^hostgrain-t +info FAIL;gating failures: 2, informational failures: 1'
@@ -111,7 +112,7 @@ scenario 8b-crash 'FAKE_8B_CRASH=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 
 scenario heaplock-missed 'FAKE_HL_NO=1\n' 'GATE_ONLY=heap' 1 '^heaplock-x64 +gate FAIL 0 of 2;^heaplock-a64 +gate FAIL;^heapnolock-x64 +gate PASS;partial run \(GATE_ONLY=heap\): 6 of [0-9]+ gating cases ran'
 scenario partial '' 'GATE_ONLY=^swrule' 3 '^swrule-on +gate PASS;partial run \(GATE_ONLY=.swrule\): 2 of [0-9]+ gating cases ran; not a gate pass'
 scenario main-quit-crash 'FAKE_MQ_BUS=1\n' 'GATE_ONLY=main-quit' 1 '^main-quit +gate FAIL 0 of 2'
-sel main-quit-no-library && touch "$F/nohostcc"
+sel main-quit-no-library && touch "$F/nocc-host"
 scenario main-quit-no-library '' 'GATE_ONLY=main-quit' 1 '^main-quit +gate FAIL unixcall.exe did not build'
 # the fault test watches its own memory: a run that grew fails, and a memory check that cannot fire fails its control
 scenario tryfault-grew 'FAKE_TF_LEAK=1\n' 'GATE_ONLY=tryfault' 1 '^tryfault-x64 +gate FAIL;^tryfault-a64 +gate FAIL;^tryfault-memctl +gate PASS'
@@ -121,7 +122,7 @@ scenario memctl-blind 'FAKE_MEM_BLIND=1\n' 'GATE_ONLY=tryfault' 1 '^tryfault-x64
 scenario pressure-high 'FAKE_PRESSURE=4\n' 'GATE_ONLY=^swrule' 9 'stopped during swrule-on: memory pressure level 4, the limit is 4 '
 grep -qE '^swrule-o[nf]+ +gate' "$F/res-pressure-high.txt" 2>/dev/null && { echo "selftest pressure-high: a case was judged under critical memory pressure"; bad=1; }
 scenario pressure-rises 'FAKE_PRESSURE=rise\nFAKE_8A_HANG=1\n' 'GATE_ONLY=8a-a64-m1 GATE_LANES=1 GATE_REPS=1' 9 'stopped during kill-8a-a64-m1: memory pressure level 4'
-ls "$F/out-pressure-rises/log/"*-fail-* >/dev/null 2>&1 && { echo "selftest pressure-rises: the run that was stopped is logged as a failed run"; bad=1; }
+nofaillog pressure-rises
 scenario pressure-warning 'FAKE_PRESSURE=2\n' 'GATE_ONLY=^swrule' 3 '^swrule-on +gate PASS'
 scenario pressure-limit-2 'FAKE_PRESSURE=2\n' 'GATE_ONLY=^swrule GATE_PRESSURE=2' 9 'memory pressure level 2, the limit is 2 '
 scenario pressure-off 'FAKE_PRESSURE=4\n' 'GATE_ONLY=^swrule GATE_PRESSURE=0' 3 '^swrule-on +gate PASS'
@@ -138,7 +139,7 @@ scenario no-compiler '' 'GATE_ONLY=a64' 1 '^kill-8a-a64-m1 +gate FAIL kill-a64.e
 # shellcheck disable=SC2016 # the $ belong to the generated script
 printf '#!/bin/bash\nn=$(cat %s/pc 2>/dev/null || echo 0); echo $((n+1)) >%s/pc; [ $n -lt 4 ]\n' "$F" "$F" >"$F/pre.sh"; chmod +x "$F/pre.sh"
 scenario precheck-stop '' "GATE_PRECHECK=$F/pre.sh" 9 'stopped by GATE_PRECHECK'
-ls "$F/out-precheck-stop/log/"*-fail-* >/dev/null 2>&1 && { echo "selftest precheck-stop: the run that was stopped is logged as a failed run"; bad=1; }
+nofaillog precheck-stop
 scenario out-in-checkout '' "GATE_OUT=$HERE/../../gate-out-test" 2 'GATE_OUT is inside the checkout'
 [ ! -e "$HERE/../../gate-out-test" ] || { echo "selftest: the refused GATE_OUT was created"; bad=1; }
 # a reused, non-empty GATE_OUT is refused (old results, prefixes and stop files would mix in)

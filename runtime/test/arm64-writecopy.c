@@ -23,6 +23,15 @@ static void check(const char *ctx, const char *name, int ok, const char *got)
 }
 static char got4[8];
 static const char *g4(const char *p) { memcpy(got4, p, 4); got4[4] = 0; return got4; }
+static void check4(const char *ctx, const char *name, const char *p, const char *want) { check(ctx, name, !memcmp(p, want, 4), g4(p)); }
+
+/* a fresh file of 4 pages, each starting with "file" */
+static void make_file(const char *name, DWORD page)
+{
+    DWORD size, j; HANDLE file = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
+    for (j = 0; j < 4; j++) { SetFilePointer(file, j * page, NULL, FILE_BEGIN); WriteFile(file, "file", 4, &size, NULL); }
+    SetFilePointer(file, 4 * page, NULL, FILE_BEGIN); SetEndOfFile(file); CloseHandle(file);
+}
 
 static void view_writecopy(DWORD page)
 {
@@ -35,16 +44,13 @@ static void view_writecopy(DWORD page)
         { GENERIC_READ, PAGE_READONLY, FILE_MAP_READ, PAGE_WRITECOPY },
     };
     char path[MAX_PATH], name[MAX_PATH], buf[4], ctx[16];
-    DWORD old, prot, size, i, j; SIZE_T written; char *view, *other; HANDLE file, map; BOOL ret;
+    DWORD old, prot, size, i; SIZE_T written; char *view, *other; HANDLE file, map; BOOL ret;
 
     GetTempPathA(MAX_PATH, path); GetTempFileNameA(path, "map", 0, name);
     for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
         BOOL writable = (tests[i].file_access & GENERIC_WRITE) != 0;
         sprintf(ctx, "case %lu", i);
-        file = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
-        for (j = 0; j < 4; j++) { SetFilePointer(file, j * page, NULL, FILE_BEGIN); WriteFile(file, "file", 4, &size, NULL); }
-        SetFilePointer(file, 4 * page, NULL, FILE_BEGIN); SetEndOfFile(file); CloseHandle(file);
-
+        make_file(name, page);
         file = CreateFileA(name, tests[i].file_access, 0, NULL, OPEN_EXISTING, 0, 0);
         map = CreateFileMappingA(file, NULL, tests[i].map_prot, 0, 0, NULL);
         view = map ? MapViewOfFile(map, tests[i].view_access, 0, 0, 0) : NULL;
@@ -59,33 +65,34 @@ static void view_writecopy(DWORD page)
             if ((tests[i].view_access & FILE_MAP_EXECUTE) && !tests[i].prot)
                 check(ctx, "writeprocessmemory", WriteProcessMemory(GetCurrentProcess(), view + page, "view", 4, &written), NULL);
             else memcpy(view + page, "view", 4);
-            check(ctx, "view-has-write", !memcmp(view + page, "view", 4), g4(view + page));
-            check(ctx, "other-view-unchanged", !memcmp(other + page, "file", 4), g4(other + page));
+            check4(ctx, "view-has-write", view + page, "view");
+            check4(ctx, "other-view-unchanged", other + page, "file");
             if (tests[i].prot) {
                 VirtualProtect(view + page, page, prot, &old);
-                check(ctx, "kept-under-old-protection", !memcmp(view + page, "view", 4), g4(view + page));
+                check4(ctx, "kept-under-old-protection", view + page, "view");
                 VirtualProtect(view + page, page, tests[i].prot, &old);
-                check(ctx, "kept-when-copy-on-write-again", !memcmp(view + page, "view", 4), g4(view + page));
+                check4(ctx, "kept-when-copy-on-write-again", view + page, "view");
                 memcpy(view + page, "copy", 4);
-                check(ctx, "other-view-unchanged-2", !memcmp(other + page, "file", 4), g4(other + page));
+                check4(ctx, "other-view-unchanged-2", other + page, "file");
             }
         }
         if (writable && tests[i].view_access != FILE_MAP_COPY) {
             memcpy(other, "next", 4); memcpy(other + 2 * page, "next", 4);
-            check(ctx, "first-page-follows-file", !memcmp(view, "next", 4), g4(view));
-            check(ctx, "third-page-follows-file", !memcmp(view + 2 * page, "next", 4), g4(view + 2 * page));
+            check4(ctx, "first-page-follows-file", view, "next");
+            check4(ctx, "third-page-follows-file", view + 2 * page, "next");
         }
         UnmapViewOfFile(other); UnmapViewOfFile(view); CloseHandle(map);
         SetFilePointer(file, page, NULL, FILE_BEGIN); ReadFile(file, buf, 4, &size, NULL);
-        check(ctx, "file-unchanged", !memcmp(buf, "file", 4), g4(buf));
+        check4(ctx, "file-unchanged", buf, "file");
         CloseHandle(file);
     }
     DeleteFileA(name);
 }
 
-/* ours, not in Wine's test: the file is opened WITHOUT write access and the section is read-only. WriteProcessMemory
- * (which makes the page copy-on-write itself) and VirtualProtect(PAGE_WRITECOPY) + a plain store, each on its own
- * fresh file. Whatever the calls return, the file and a second view must keep their bytes. Prints what the write did. */
+/* ours, not in Wine's test: the file is opened WITHOUT write access and the section is read-only (copy-on-write in the
+ * last case). WriteProcessMemory (which makes the page copy-on-write itself), VirtualProtect(PAGE_WRITECOPY) + a plain
+ * store, and a plain store into a FILE_MAP_COPY view, each on its own fresh file. Whatever the calls return, the file
+ * and a second view must keep their bytes. Prints what the write did. */
 static void readonly_file(DWORD page)
 {
     static const struct { DWORD file_access, map_prot, view_access; int wpm; } tests[] = {
@@ -95,15 +102,12 @@ static void readonly_file(DWORD page)
         { GENERIC_READ, PAGE_WRITECOPY, FILE_MAP_COPY, 0 },
     };
     char path[MAX_PATH], name[MAX_PATH], buf[4], ctx[16], msg[64];
-    DWORD old, size, i, j; SIZE_T written; char *view, *other; HANDLE file, map; BOOL ret;
+    DWORD old, size, i; SIZE_T written; char *view, *other; HANDLE file, map; BOOL ret;
 
     GetTempPathA(MAX_PATH, path); GetTempFileNameA(path, "mro", 0, name);
     for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
         sprintf(ctx, "ro %lu", i);
-        file = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0);
-        for (j = 0; j < 4; j++) { SetFilePointer(file, j * page, NULL, FILE_BEGIN); WriteFile(file, "file", 4, &size, NULL); }
-        SetFilePointer(file, 4 * page, NULL, FILE_BEGIN); SetEndOfFile(file); CloseHandle(file);
-
+        make_file(name, page);
         file = CreateFileA(name, tests[i].file_access, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0);
         map = CreateFileMappingA(file, NULL, tests[i].map_prot, 0, 0, NULL);
         view = map ? MapViewOfFile(map, tests[i].view_access, 0, 0, 0) : NULL;
@@ -114,18 +118,18 @@ static void readonly_file(DWORD page)
             ret = WriteProcessMemory(GetCurrentProcess(), view + page, "view", 4, &written);
             sprintf(msg, "WriteProcessMemory %s (error %lu)", ret ? "ok" : "failed", ret ? 0 : GetLastError());
         } else if (tests[i].view_access == FILE_MAP_COPY) {
-            memcpy(view + page, "view", 4); ret = TRUE; sprintf(msg, "store into a FILE_MAP_COPY view");
+            memcpy(view + page, "view", 4); sprintf(msg, "store into a FILE_MAP_COPY view");
         } else {
             ret = VirtualProtect(view + page, page, PAGE_WRITECOPY, &old);
             if (ret) memcpy(view + page, "view", 4);
             sprintf(msg, "VirtualProtect(PAGE_WRITECOPY) %s (error %lu)", ret ? "ok" : "failed", ret ? 0 : GetLastError());
         }
         printf("INFO %s %s, view now has %s\n", ctx, msg, g4(view + page));
-        check(ctx, "other-view-unchanged", !memcmp(other + page, "file", 4), g4(other + page));
+        check4(ctx, "other-view-unchanged", other + page, "file");
         UnmapViewOfFile(other); UnmapViewOfFile(view); CloseHandle(map); CloseHandle(file);
         file = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0);
         SetFilePointer(file, page, NULL, FILE_BEGIN); ReadFile(file, buf, 4, &size, NULL); CloseHandle(file);
-        check(ctx, "file-unchanged", !memcmp(buf, "file", 4), g4(buf));
+        check4(ctx, "file-unchanged", buf, "file");
     }
     DeleteFileA(name);
 }
