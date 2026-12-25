@@ -97,3 +97,36 @@ void cs_wave(uint3 id : SV_DispatchThreadID) {
     for (uint i = 0; i < work; i++) a = frac(WaveActiveSum(a) * 0.37 + WavePrefixSum(a) * 0.11 + WaveReadLaneFirst(a) + 0.1);
     dst[id.xy] = a + 0.01;
 }
+
+// the same reads through descriptor tables, where the driver has a size to check
+StructuredBuffer<float4> trows : register(t3);
+Buffer<float4> typed : register(t4);
+cbuffer Big : register(b1) { float4 big[4096]; };
+
+[numthreads(8, 8, 1)]
+void cs_trows(uint3 id : SV_DispatchThreadID) {
+    float4 a = 0;
+    uint k = id.x * 7 + id.y * 131;
+    for (uint i = 0; i < work; i++) { a += trows[k & 65535]; k = k * 5 + 17 + i; }
+    dst[id.xy] = a / work + 0.01;
+}
+[numthreads(8, 8, 1)]
+void cs_typed(uint3 id : SV_DispatchThreadID) {
+    float4 a = 0;
+    uint k = id.x * 7 + id.y * 131;
+    for (uint i = 0; i < work; i++) { a += typed[k & 65535]; k = k * 5 + 17 + i; }
+    dst[id.xy] = a / work + 0.01;
+}
+[numthreads(8, 8, 1)]
+void cs_cbv(uint3 id : SV_DispatchThreadID) {
+    float4 a = 0;
+    uint k = id.x * 7 + id.y * 131;
+    for (uint i = 0; i < work; i++) { a += big[k & 4095]; k = k * 5 + 17 + i; }
+    dst[id.xy] = a / work + 0.01;
+}
+[numthreads(8, 8, 1)]
+void cs_fetch(uint3 id : SV_DispatchThreadID) {
+    float4 a = 0;
+    for (uint i = 0; i < work; i++) a += src.Load(int3(id.xy + uint2(i % 4, i / 4), 0));
+    dst[id.xy] = a / work + 0.01;
+}

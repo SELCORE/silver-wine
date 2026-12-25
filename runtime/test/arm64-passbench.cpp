@@ -67,6 +67,7 @@ static struct Kernel {
 } kernels[] = {
 #define K(n, w) {#n, g_cs_##n, sizeof(g_cs_##n), w}
     K(alu, 256), K(rows, 48), K(raw, 48), K(many, 32), K(atomic, 16), K(group, 24), K(wave, 24),
+    K(trows, 48), K(typed, 48), K(cbv, 48), K(fetch, 16),
 #undef K
 };
 static ID3D12DescriptorHeap *h_srv, *h_rtv, *h_dsv;
@@ -338,6 +339,8 @@ static bool kernel(const Kernel &k) {
         l.l->SetComputeRootDescriptorTable(1, gpu(s.base));
         l.l->SetComputeRootDescriptorTable(2, gpu(s.base + TEX + TEX - 1));
         l.l->SetComputeRootDescriptorTable(3, gpu(s.base));
+        l.l->SetComputeRootDescriptorTable(7, gpu(4 * TEX));
+        l.l->SetComputeRootDescriptorTable(8, gpu(4 * TEX + 2));
         l.l->SetComputeRootShaderResourceView(4, buf_rows->GetGPUVirtualAddress());
         l.l->SetComputeRootShaderResourceView(5, buf_rows->GetGPUVirtualAddress());
         l.l->SetComputeRootUnorderedAccessView(6, buf_sums->GetGPUVirtualAddress());
@@ -541,7 +544,8 @@ static void setup() {
 
     D3D12_DESCRIPTOR_RANGE r0 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0}, r1 = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0};
     D3D12_DESCRIPTOR_RANGE r2 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, TEX - 1, 0, 1, 0};
-    D3D12_ROOT_PARAMETER p[7] = {};
+    D3D12_DESCRIPTOR_RANGE r3 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 3, 0, 0}, r4 = {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 1, 0, 0};
+    D3D12_ROOT_PARAMETER p[9] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[0].Constants.Num32BitValues = 4;
     p[1].DescriptorTable = {1, &r0};
@@ -552,11 +556,13 @@ static void setup() {
     p[5].Descriptor.ShaderRegister = 2;
     p[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     p[6].Descriptor.ShaderRegister = 1;
+    p[7].DescriptorTable = {1, &r3};
+    p[8].DescriptorTable = {1, &r4};
     D3D12_STATIC_SAMPLER_DESC sm = {};
     sm.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sm.AddressU = sm.AddressV = sm.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sm.MaxLOD = 1000;
-    D3D12_ROOT_SIGNATURE_DESC rd = {7, p, 1, &sm, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    D3D12_ROOT_SIGNATURE_DESC rd = {9, p, 1, &sm, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ID3DBlob *blob, *err = NULL;
     CK(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err));
     CK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rs)));
@@ -596,11 +602,11 @@ static void setup() {
     bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
     bd.SampleDesc.Count = 1;
     bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    buf_rows = committed(bd, D3D12_HEAP_TYPE_DEFAULT, NPS);
+    buf_rows = committed(bd, D3D12_HEAP_TYPE_DEFAULT, NPS | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
     bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     buf_sums = committed(bd, D3D12_HEAP_TYPE_DEFAULT, UA);
 
-    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4 * TEX, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4 * TEX + 3, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     CK(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&h_srv)));
     hd = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4 * TEX};
     CK(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&h_rtv)));
@@ -608,6 +614,15 @@ static void setup() {
     CK(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&h_dsv)));
     i_srv = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     i_rtv = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    D3D12_SHADER_RESOURCE_VIEW_DESC bs = {DXGI_FORMAT_UNKNOWN, D3D12_SRV_DIMENSION_BUFFER, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    bs.Buffer.NumElements = 65536;
+    bs.Buffer.StructureByteStride = 16;
+    dev->CreateShaderResourceView(buf_rows, &bs, cpu(h_srv, 4 * TEX, i_srv));
+    bs.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    bs.Buffer.StructureByteStride = 0;
+    dev->CreateShaderResourceView(buf_rows, &bs, cpu(h_srv, 4 * TEX + 1, i_srv));
+    D3D12_CONSTANT_BUFFER_VIEW_DESC bc = {buf_rows->GetGPUVirtualAddress(), 65536};
+    dev->CreateConstantBufferView(&bc, cpu(h_srv, 4 * TEX + 2, i_srv));
     dev->CreateDepthStencilView(committed(tex_desc(DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL),
                                           D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_DEPTH_WRITE),
                                 NULL, h_dsv->GetCPUDescriptorHandleForHeapStart());
