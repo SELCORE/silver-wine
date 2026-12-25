@@ -431,8 +431,9 @@ static bool many_submits(const char *name, UINT count, bool one) {
     return report(name, t, black(s, 1));
 }
 
-/* draws or dispatches whose sizes the GPU reads from a buffer: one call with a
- * count buffer (draws), or a call each without barriers in between (dispatches).
+/* draws or dispatches whose sizes the GPU reads from a buffer, a call each, no
+ * barriers in between. One call for all with a count buffer is left out: the GPU
+ * never finished it on D3DMetal 4.0b4.
  * direct: the same dispatches with their sizes in the list */
 static bool many_indirect(const char *name, UINT count, bool compute, bool direct) {
     Set s(0, UAV);
@@ -445,7 +446,6 @@ static bool many_indirect(const char *name, UINT count, bool compute, bool direc
     ID3D12Resource *b = committed(d, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     UINT *m;
     CK(b->Map(0, NULL, (void **)&m));
-    m[0] = count;
     for (UINT i = 0; i < count; i++) {
         UINT *a = m + 64 + i * 4;
         if (compute) a[0] = a[1] = 8, a[2] = 1, a[3] = 0;
@@ -477,7 +477,7 @@ static bool many_indirect(const char *name, UINT count, bool compute, bool direc
         } else {
             l.l->SetPipelineState(p_grid);
             constants(l.l, false, 8, 1);
-            if (!skip) l.l->ExecuteIndirect(sig, count, b, 256, b, 0);
+            for (UINT i = 0; i < count && !skip; i++) l.l->ExecuteIndirect(sig, 1, b, 256 + i * 16, NULL, 0);
         }
         ok = timed(name, l, s, 1);
     }
