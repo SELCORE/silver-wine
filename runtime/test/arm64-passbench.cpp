@@ -8,6 +8,8 @@
  * "empty" is the cost of a submit with next to nothing in it: take it off the others.
  * Each case is recorded once and submitted <rounds> times; the time is submit to
  * fence. RESULT <case> <median ms> <min ms> ok|BLACK. Exit 0 = no case was black.
+ * submits / one_submit: 128 small lists one by one or in one call. free / indirect: the
+ * same dispatches with sizes from the list or from a buffer.
  * PASSBENCH_SKIP=1 leaves the draws and dispatches out: that run has to fail.
  *
  * Build:
@@ -400,6 +402,87 @@ static bool many_dispatches(const char *name, UINT count) {
     return timed(name, l, s, 1);
 }
 
+/* the same small lists handed over one by one, or all in one call */
+static bool many_submits(const char *name, UINT count, bool one) {
+    Set s(0, PLAIN);
+    std::vector<List *> ls;
+    std::vector<ID3D12CommandList *> cs;
+    for (UINT i = 0; i < count; i++) {
+        List *l = new List(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        pass(l->l, s, i % 2, 64, 1, 0);
+        CK(l->l->Close());
+        ls.push_back(l);
+        cs.push_back(l->l);
+    }
+    std::vector<double> t;
+    for (UINT r = 0; r < ROUNDS + 2; r++) {
+        double a = now_ms();
+        if (one) {
+            gq.q->ExecuteCommandLists(count, cs.data());
+            CK(gq.q->Signal(gq.f, ++gq.v));
+        } else for (auto l : ls) gq.run(l->l);
+        gq.wait();
+        if (r >= 2) t.push_back(now_ms() - a);
+    }
+    for (auto l : ls) delete l;
+    return report(name, t, black(s, 1));
+}
+
+/* draws or dispatches whose sizes the GPU reads from a buffer: one call with a
+ * count buffer (draws), or a call each without barriers in between (dispatches).
+ * direct: the same dispatches with their sizes in the list */
+static bool many_indirect(const char *name, UINT count, bool compute, bool direct) {
+    Set s(0, UAV);
+    D3D12_RESOURCE_DESC d = {};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    d.Width = 256 + count * 16;
+    d.Height = d.DepthOrArraySize = d.MipLevels = 1;
+    d.SampleDesc.Count = 1;
+    d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource *b = committed(d, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    UINT *m;
+    CK(b->Map(0, NULL, (void **)&m));
+    m[0] = count;
+    for (UINT i = 0; i < count; i++) {
+        UINT *a = m + 64 + i * 4;
+        if (compute) a[0] = a[1] = 8, a[2] = 1, a[3] = 0;
+        else a[0] = 8 * 8 * 6, a[1] = 1, a[2] = a[3] = 0;
+    }
+    b->Unmap(0, NULL);
+    D3D12_INDIRECT_ARGUMENT_DESC a = {compute ? D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW};
+    D3D12_COMMAND_SIGNATURE_DESC sd = {16, 1, &a, 0};
+    ID3D12CommandSignature *sig;
+    CK(dev->CreateCommandSignature(&sd, NULL, IID_PPV_ARGS(&sig)));
+    bool ok;
+    {
+        List l(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        pass(l.l, s, 0, 64, 1, 0);
+        pass(l.l, s, 1, 64, 1, 0);
+        if (compute) {
+            move(l.l, s.t[0], RT, NPS);
+            move(l.l, s.t[1], RT, UA);
+            l.l->SetPipelineState(p_cs);
+            constants(l.l, true, 1, 1);
+            l.l->SetComputeRootDescriptorTable(1, gpu(s.base));
+            l.l->SetComputeRootDescriptorTable(2, gpu(s.base + TEX + 1));
+            for (UINT i = 0; i < count && !skip; i++) {
+                if (direct) l.l->Dispatch(8, 8, 1);
+                else l.l->ExecuteIndirect(sig, 1, b, 256 + i * 16, NULL, 0);
+            }
+            move(l.l, s.t[1], UA, RT);
+            move(l.l, s.t[0], NPS, RT);
+        } else {
+            l.l->SetPipelineState(p_grid);
+            constants(l.l, false, 8, 1);
+            if (!skip) l.l->ExecuteIndirect(sig, count, b, 256, b, 0);
+        }
+        ok = timed(name, l, s, 1);
+    }
+    sig->Release();
+    b->Release();
+    return ok;
+}
+
 /* a vertex-heavy graphics chain and a compute chain on a compute queue of high
  * priority, as AMD's frame generation makes it: one after the other, or at once */
 static bool two_queues(const char *name, bool together) {
@@ -557,6 +640,11 @@ int main(int argc, char **argv) {
     if (want("draws")) ok &= many_draws("draws", 4000);
     if (want("passes")) ok &= many_passes("passes", 128);
     if (want("dispatches")) ok &= many_dispatches("dispatches", 1024);
+    if (want("submits")) ok &= many_submits("submits", 128, false);
+    if (want("one_submit")) ok &= many_submits("one_submit", 128, true);
+    if (want("free")) ok &= many_indirect("free", 1024, true, true);
+    if (want("indirect")) ok &= many_indirect("indirect", 1024, true, false);
+    if (want("indirect_draws")) ok &= many_indirect("indirect_draws", 4000, false, false);
     if (!ran) {
         P("no such case: %s\n", only);
         return 2;
