@@ -405,14 +405,25 @@ static bool many_dispatches(const char *name, UINT count) {
     return timed(name, l, s, 1);
 }
 
-/* the same small lists handed over one by one, or all in one call */
-static bool many_submits(const char *name, UINT count, bool one) {
-    Set s(0, PLAIN);
+/* the same small lists handed over one by one, or all in one call. tiny: one small
+ * dispatch each instead of a render pass with clears, so the list itself is the cost */
+static bool many_submits(const char *name, UINT count, bool one, bool tiny) {
+    Set s(0, UAV);
     std::vector<List *> ls;
     std::vector<ID3D12CommandList *> cs;
     for (UINT i = 0; i < count; i++) {
         List *l = new List(D3D12_COMMAND_LIST_TYPE_DIRECT);
-        pass(l->l, s, i % 2, 64, 1, 0);
+        if (tiny && i > 1) {
+            move(l->l, s.t[0], RT, NPS);
+            move(l->l, s.t[2], RT, UA);
+            l->l->SetPipelineState(p_cs);
+            constants(l->l, true, 1, 1);
+            l->l->SetComputeRootDescriptorTable(1, gpu(s.base));
+            l->l->SetComputeRootDescriptorTable(2, gpu(s.base + TEX + 2));
+            if (!skip) l->l->Dispatch(8, 8, 1);
+            move(l->l, s.t[2], UA, RT);
+            move(l->l, s.t[0], NPS, RT);
+        } else pass(l->l, s, i % 2, 64, 1, 0);
         CK(l->l->Close());
         ls.push_back(l);
         cs.push_back(l->l);
@@ -655,8 +666,10 @@ int main(int argc, char **argv) {
     if (want("draws")) ok &= many_draws("draws", 4000);
     if (want("passes")) ok &= many_passes("passes", 128);
     if (want("dispatches")) ok &= many_dispatches("dispatches", 1024);
-    if (want("submits")) ok &= many_submits("submits", 128, false);
-    if (want("one_submit")) ok &= many_submits("one_submit", 128, true);
+    if (want("submits")) ok &= many_submits("submits", 128, false, false);
+    if (want("one_submit")) ok &= many_submits("one_submit", 128, true, false);
+    if (want("tiny_submits")) ok &= many_submits("tiny_submits", 128, false, true);
+    if (want("tiny_lists")) ok &= many_submits("tiny_lists", 128, true, true);
     if (want("free")) ok &= many_indirect("free", 1024, true, true);
     if (want("indirect")) ok &= many_indirect("indirect", 1024, true, false);
     if (want("indirect_draws")) ok &= many_indirect("indirect_draws", 4000, false, false);
