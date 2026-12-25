@@ -50,15 +50,14 @@
 #            Mach9's docs/internals.md "Requirements" lists: Xcode's Metal toolchain, Homebrew at
 #            /opt/homebrew with pins/brew-formulae, llvm-mingw with arm64ec at MINGW_DIR, Rust (see tools)
 #   dxmt     Mach9's DXMT commit + ARM64_DXMT_EDITS, built with Mach9's bin/build-dxmt.sh against the Wine
-#            that build made (the first run also builds LLVM 15's static libraries). Optional: without it
-#            the package keeps Mach9's DXMT. export-dxmt <dir> writes those edits as
-#            <dir>/arm64/dxmt/NNNN-name.patch (source only, no build)
-#   fex      FEX at FEX_REF, built with Mach9's bin/build-fex.sh. Optional: without it the package keeps
-#            Mach9's FEX
-#   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at MESA_KK_REV + patches/arm64/mesa (none now), built with Mach9's bin/build-mesa.sh in folders of its own. Optional:
-#            without it the package keeps Mach9's driver
-#   install  `make install-lib` of the built Wine into $AWORK/inst
-#   package  Mach9's bundle + the changed modules (+ DXMT and the driver when their steps ran) + wine/.silver-wine and
+#            that build made (the first run also builds LLVM 15's static libraries). export-dxmt <dir>
+#            writes those edits as <dir>/arm64/dxmt/NNNN-name.patch (source only, no build)
+#   fex      FEX at FEX_REF + patches/arm64/fex, built with Mach9's bin/build-fex.sh
+#   mesa     the Vulkan driver (KosmicKrisp, under vkd3d-proton) at MESA_KK_REV + patches/arm64/mesa (none now), built with Mach9's bin/build-mesa.sh in folders of its own
+#   install  `make install-lib` of the built Wine into $AWORK/inst (package does this itself, each time)
+#   package  Mach9's bundle + the changed modules + our DXMT, FEX and driver (stops when one of the three is not
+#            built, or built from another source than this script makes now, and when the Wine tree is not what
+#            the patch step makes now or changed after its build) + wine/.silver-wine and
 #            the source notes and patches -> $AWORK/out/<name>.tar.xz, ready to release: the home folder's
 #            name is replaced in every file (package stops if any is left), changed Mach-O files are
 #            signed ad hoc again, and the archive names no owner
@@ -71,7 +70,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta15}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung); a6-beta5 adds wine's own fix for a wineserver that hangs when many processes start at once; a6-beta6 what a stress test on purpose found: patches/arm64/fex, patches/arm64/own; a6-beta7 the next round of it (32-bit DX11 readbacks, memory of killed threads, debug registers, a suspend crash) and a newer MESA_REV (less memory per DX12 pipeline); a6-beta8 three wait fixes (msync WaitAll on an abandoned mutex, WaitAny on two handles of one object, wait entries of killed threads); a6-beta9 drops the MemoryWineSharedWrite answer from a6-beta6 (fex then checked code in shared sections on every block entry and the game crawled at 1-2 fps from its first frame); a6-beta10 killed threads no longer leave locks taken (wait-on-address queues, ntdll mutexes, malloc), names too long for macos fail like windows, timed waits end on time and a low fragmentation heap for small blocks; a6-beta11 fex reports only views with a second view of their section, faster memcpy for x86 programs, hardware tso stays on during short syscalls, and checked code compiles in linear time; a6-beta12 threads killed in win32u or winemac locks no longer hang drawing, a thread killed in a unix call or a fault caught by __TRY no longer changes the signal mask of every thread (macos longjmp), and FEX_PROFILESTATS works past 40 threads; a6-beta13 no crawl after the title: wine answers MemoryWineSharedWrite only with WINE_SILVER_SHARED_WRITE=1, fex 0011 one 512 MB code buffer for 64-bit programs, fex 0012 threads share one new buffer when it fills; a6-beta14 three ntdll fixes from athei/wine (arm64ec exception record, cross-process flush flag, private copy-on-write of read-only views) and own/wine 0018 (the macos main thread, which has no TEB, no longer dies of SIGBUS when a quit signal reaches it); a6-beta15 the vulkan driver from athei/mesa of 2026-12-24 (MESA_KK_REV: its own disk cache, the fixes arm64-vk-host.sh checks), no mesa patch of ours left
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta16}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung); a6-beta5 adds wine's own fix for a wineserver that hangs when many processes start at once; a6-beta6 what a stress test on purpose found: patches/arm64/fex, patches/arm64/own; a6-beta7 the next round of it (32-bit DX11 readbacks, memory of killed threads, debug registers, a suspend crash) and a newer MESA_REV (less memory per DX12 pipeline); a6-beta8 three wait fixes (msync WaitAll on an abandoned mutex, WaitAny on two handles of one object, wait entries of killed threads); a6-beta9 drops the MemoryWineSharedWrite answer from a6-beta6 (fex then checked code in shared sections on every block entry and the game crawled at 1-2 fps from its first frame); a6-beta10 killed threads no longer leave locks taken (wait-on-address queues, ntdll mutexes, malloc), names too long for macos fail like windows, timed waits end on time and a low fragmentation heap for small blocks; a6-beta11 fex reports only views with a second view of their section, faster memcpy for x86 programs, hardware tso stays on during short syscalls, and checked code compiles in linear time; a6-beta12 threads killed in win32u or winemac locks no longer hang drawing, a thread killed in a unix call or a fault caught by __TRY no longer changes the signal mask of every thread (macos longjmp), and FEX_PROFILESTATS works past 40 threads; a6-beta13 no crawl after the title: wine answers MemoryWineSharedWrite only with WINE_SILVER_SHARED_WRITE=1, fex 0011 one 512 MB code buffer for 64-bit programs, fex 0012 threads share one new buffer when it fills; a6-beta14 three ntdll fixes from athei/wine (arm64ec exception record, cross-process flush flag, private copy-on-write of read-only views) and own/wine 0018 (the macos main thread, which has no TEB, no longer dies of SIGBUS when a quit signal reaches it); a6-beta15 the vulkan driver from athei/mesa of 2026-12-24 (MESA_KK_REV: its own disk cache, the fixes arm64-vk-host.sh checks), no mesa patch of ours left; a6-beta16 winemac looks at the cursor on the screen while the game hides it and hides it again (upstream/wine 0010 from athei/wine)
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -176,9 +175,12 @@ fetch_at() { # <dir> <repo> <commit>: a shallow checkout of one commit
   [ "$(git -C "$1" rev-parse HEAD)" = "$3" ] || die "$2 is not at $3"
 }
 
+patches_pinned() { # the x86_64 patch set is at its pin, and nothing in its folder is changed or added
+  [ "$(git -C "$PATCHES" rev-parse HEAD 2>/dev/null)" = "$ENDFIELD_REV" ] && [ -z "$(git -C "$PATCHES" status --porcelain 2>/dev/null)" ]
+}
 fetch_patches() {
   [ -n "$ENDFIELD_REV" ] || die "no ENDFIELD_REV in build-wine.sh"
-  [ "$(git -C "$PATCHES" rev-parse HEAD 2>/dev/null)" = "$ENDFIELD_REV" ] && return 0
+  patches_pinned && return 0
   say "Endfield_FineWine patches ($ENDFIELD_REV)"
   fetch_at "$PATCHES" https://github.com/stoicswe/Endfield_FineWine.git "$ENDFIELD_REV"
 }
@@ -613,11 +615,15 @@ cmd_patch() {
   rm -f "$AWORK/export.index"
   apply_own wine "$SRC"
   echo "$ENDFIELD_REV $SILVER_ARM64_REV" > "$record"
+  changed_modules >/dev/null
 }
 
 cmd_build() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "build runs on an Apple silicon Mac"
   [ -f "$SRC/.silver-arm64" ] || die "run fetch and patch first"
+  # before the long build, not after it: patch says the first only when it does its work, package at the end
+  changed_modules >/dev/null
+  wine_current
   local m="${MINGW_DIR:-$AWORK/llvm-mingw}"
   [ -x "$m/bin/arm64ec-w64-mingw32-clang" ] || die "llvm-mingw with arm64ec is not at $m (MINGW_DIR; run tools)"
   [ -x /opt/homebrew/bin/brew ] || die "Homebrew is not at /opt/homebrew (Mach9: bin/ci/brew.sh installs pins/brew-formulae)"
@@ -648,17 +654,16 @@ cmd_build() {
 # runs with a PATH of its own.
 DXMT_SILVER="$AWORK/dxmt-silver"
 DXMT_OUT="$ROOT/build/dxmt/dist"
-cmd_dxmt() {
-  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "dxmt runs on an Apple silicon Mac"
-  [ -f "$ROOT/build/sdk/WINE_COMMIT" ] || die "run build first (DXMT links against that Wine)"
-  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" t f log="$AWORK/build-dxmt.log" tools="$AWORK/dxmt-tools"
-  xcrun -f metal >/dev/null 2>&1 || die "no Metal compiler (xcodebuild -downloadComponent MetalToolchain; with the command line tools selected, set DEVELOPER_DIR to Xcode)"
-  mkdir -p "$tools"
-  for t in meson ninja cmake; do
-    [ -x "/opt/homebrew/bin/$t" ] || die "$t is missing (run tools)"
-    ln -sfn "/opt/homebrew/bin/$t" "$tools/$t"
-  done
-  say "DXMT source ($DXMT_REF) + Silver edits"
+# The commit a source function ends with: fixed names and dates, so the same source always gets the same commit id.
+# That id is what a build records (COMMIT) and how package tells a build of another source (part_current).
+silver_commit() { # <clone> [-a]
+  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
+  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+    git -C "$1" -c commit.gpgsign=false commit -q ${2:+"$2"} -m "silver-wine edits"
+}
+# DXMT_REF with the dxmt patches and edits as one commit in a local clone, for build-dxmt.sh.
+dxmt_source() {
+  local f
   [ -d "$DXMT_SILVER/.git" ] || git clone -q --no-checkout https://github.com/athei/dxmt "$DXMT_SILVER"
   git -C "$DXMT_SILVER" cat-file -e "$DXMT_REF^{commit}" 2>/dev/null || git -C "$DXMT_SILVER" fetch -q --tags origin
   git -C "$DXMT_SILVER" checkout -q -f -B silver "$DXMT_REF"
@@ -668,9 +673,20 @@ cmd_dxmt() {
     edit "$f" "$DXMT_SILVER"
   done <<< "$ARM64_DXMT_EDITS"
   apply_own dxmt "$DXMT_SILVER"
-  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
-  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
-    git -C "$DXMT_SILVER" -c commit.gpgsign=false commit -q -a -m "silver-wine edits"
+  silver_commit "$DXMT_SILVER" -a
+}
+cmd_dxmt() {
+  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "dxmt runs on an Apple silicon Mac"
+  [ -f "$ROOT/build/sdk/WINE_COMMIT" ] || die "run build first (DXMT links against that Wine)"
+  local m="${MINGW_DIR:-$AWORK/llvm-mingw}" t log="$AWORK/build-dxmt.log" tools="$AWORK/dxmt-tools"
+  xcrun -f metal >/dev/null 2>&1 || die "no Metal compiler (xcodebuild -downloadComponent MetalToolchain; with the command line tools selected, set DEVELOPER_DIR to Xcode)"
+  mkdir -p "$tools"
+  for t in meson ninja cmake; do
+    [ -x "/opt/homebrew/bin/$t" ] || die "$t is missing (run tools)"
+    ln -sfn "/opt/homebrew/bin/$t" "$tools/$t"
+  done
+  say "DXMT source ($DXMT_REF) + Silver edits"
+  dxmt_source
   say "Mach9's DXMT build; log: $log"
   rm -f "$DXMT_OUT/COMMIT"
   PATH="$tools:/usr/bin:/bin:/usr/sbin:/sbin" WINE_BUILD_ROOT="$ROOT" WINE_SRC="$SRC" MINGW_DIR="$m" \
@@ -731,9 +747,7 @@ fex_source() {
     git -C "$FEX_SRC_SILVER" apply --index "$p" || die "${p##*/} does not fit"
     echo "applied fex/${p##*/}"
   done
-  GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
-  GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
-    git -C "$FEX_SRC_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
+  silver_commit "$FEX_SRC_SILVER"
 }
 cmd_fex() {
   [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "fex runs on an Apple silicon Mac"
@@ -773,13 +787,9 @@ package_fex() { # <lib/wine of the package>
 # built against stays as it is.
 MESA_SILVER="$AWORK/mesa-silver"
 MESA_OUT="$AWORK/mesa-build/dist"
-MESA_PIN_NOTE="$AWORK/mesa-build.pin"   # the MESA_KK_REV that $MESA_OUT was built from, written once the build is checked
 MESA_DRIVER=libvulkan_kosmickrisp.dylib
-cmd_mesa() {
-  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "mesa runs on an Apple silicon Mac"
-  [ -x "$ROOT/scripts/bin/build-mesa.sh" ] || die "run fetch first"
-  local p from="$MESA_REPO" log="$AWORK/build-mesa.log"
-  say "Mesa source ($MESA_KK_REV) + patches/arm64/mesa"
+mesa_source() {
+  local p from="$MESA_REPO"
   # the Wine build left a clone of the same repository: saves the download
   [ -d "$ROOT/src-mesa/.git" ] && from="$ROOT/src-mesa"
   [ -d "$MESA_SILVER/.git" ] || git clone -q --no-checkout "$from" "$MESA_SILVER"
@@ -790,12 +800,16 @@ cmd_mesa() {
     git -C "$MESA_SILVER" apply --index "$p" || die "${p##*/} does not fit"
     echo "applied ${p##*/}"
   done
-  git -C "$MESA_SILVER" diff --cached --quiet ||
-    GIT_AUTHOR_NAME=silver-wine GIT_AUTHOR_EMAIL=silver-wine@localhost GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
-    GIT_COMMITTER_NAME=silver-wine GIT_COMMITTER_EMAIL=silver-wine@localhost GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
-      git -C "$MESA_SILVER" -c commit.gpgsign=false commit -q -m "silver-wine edits"
+  git -C "$MESA_SILVER" diff --cached --quiet || silver_commit "$MESA_SILVER"
+}
+cmd_mesa() {
+  [ "$(uname -s) $(uname -m)" = "Darwin arm64" ] || die "mesa runs on an Apple silicon Mac"
+  [ -x "$ROOT/scripts/bin/build-mesa.sh" ] || die "run fetch first"
+  local log="$AWORK/build-mesa.log"
+  say "Mesa source ($MESA_KK_REV) + patches/arm64/mesa"
+  mesa_source
   say "Mach9's Mesa build; log: $log"
-  rm -f "$MESA_OUT/COMMIT" "$MESA_PIN_NOTE"
+  rm -f "$MESA_OUT/COMMIT"
   # Homebrew's bison first: this Mesa's host tools have a grammar (vtn_asm.y) that macOS's bison 2.3 cannot build,
   # and the Mesa script of MACH9_REV names a bison only for the driver's stage (Mach9 fixed that later, in 3dadff0)
   [ -x /opt/homebrew/opt/bison/bin/bison ] || die "no bison at /opt/homebrew/opt/bison/bin (run tools)"
@@ -803,16 +817,12 @@ cmd_mesa() {
     MESA_SRC="$AWORK/mesa-src" MESA_BUILD_DIR="$AWORK/mesa-build" "$ROOT/scripts/bin/build-mesa.sh" > "$log" 2>&1 ||
     { tail -n 30 "$log"; die "the Mesa build failed (see $log)"; }
   [ "$(cat "$MESA_OUT/COMMIT")" = "$(git -C "$MESA_SILVER" rev-parse silver)" ] || die "$MESA_OUT is not this Mesa"
-  echo "$MESA_KK_REV" > "$MESA_PIN_NOTE"
   echo "KosmicKrisp in $MESA_OUT/lib/$MESA_DRIVER"
 }
 
 # Only the driver: Zink and the Vulkan loader of the bundle stay Mach9's.
 package_mesa() { # <lib/external of the package>
   [ -f "$1/$MESA_DRIVER" ] || die "the bundle has no lib/external/$MESA_DRIVER"
-  # a driver left in the build folder from another MESA_KK_REV must not go into this package under this name
-  [ "$(cat "$MESA_PIN_NOTE" 2>/dev/null)" = "$MESA_KK_REV" ] ||
-    die "the driver in $MESA_OUT is not built from Mesa $MESA_KK_REV (run mesa again)"
   # the bundle must be the one MESA_KK_REV was chosen for, or the package would differ in more than we know
   grep -qa "git-${MESA_BUNDLE_REV:0:10}" "$1/$MESA_DRIVER" || die "the bundle's driver is not from Mesa $MESA_BUNDLE_REV"
   cp "$MESA_OUT/lib/$MESA_DRIVER" "$1/$MESA_DRIVER"
@@ -829,18 +839,71 @@ cmd_install() {
   [ -d "$INST/usr/local/lib/wine/aarch64-unix" ] || die "no lib/wine/aarch64-unix in $INST/usr/local"
 }
 
-# The Wine modules the patches touch, from the files that differ from the pinned commit:
-# dlls/<module>/... -> <module>, server/... -> wineserver. ucrtbase is built from dlls/msvcrt's sources
-# (PARENTSRC) and is the C runtime x86 programs use (vcruntime140 forwards to it), so a change to msvcrt
-# replaces it too; the older msvcr* made the same way stay Mach9's.
+# What else is built from a path the patches change, as "<path> <id> [<module>...]": for a file outside dlls/ and
+# server/ (a shared header) the modules that use the changed lines, for the folder of a module whose sources other
+# modules are built from too (PARENTSRC) the ones of them the package replaces as well. A module's own folder
+# names only that module, so a path that should be here and is not would leave its change out of the package
+# without a word. <id> is git's id of the file or folder as it was read when the line was written (the word
+# deleted for one the patches remove): after a later change to it the line counts as missing, until somebody has
+# read the change and put in the id the stop names. No module after the id: the change was read and only modules
+# that are changed themselves are built from it. One line for a path, and every line is for a path that is changed
+# (a module's folder may have one too): a line nothing reads stops the run.
+# dlls/msvcrt: ucrtbase is the C runtime x86 programs use (vcruntime140 forwards to it). The change is a faster
+# strlen and its like, no fix, so the older msvcr* made from the same sources stay Mach9's.
+ARM64_ALSO_BUILT="dlls/msvcrt bc1e29aca46baa10dc4ceac1292317de5788a465 ucrtbase
+include/ddk/wdm.h 980cab99d23de8797d343518e0202965eb0adc8a ntoskrnl.exe
+include/wine/unixlib.h ad55eb16dfd95ce4ce8e2fd5564038a338562572 ntdll win32u
+include/winternl.h 399484089594a58c68c40fea9fc807972d3cdaba ntdll"
+
+# The Wine modules to package, one a line, from the paths that differ from the pinned commit in the tree as it is
+# (new files too): dlls/<module>/... -> <module>, server/... -> wineserver, and what ARM64_ALSO_BUILT names for the
+# path. It prints them all or dies: at a path that needs a line there and has none for what it holds now, at a
+# line that is there twice or that nothing reads, at a changed server protocol (every module would have to be
+# replaced), at a tree with no change. So it is called on a line of its own or as x="$(changed_modules)", where
+# the die ends the run, never as "for m in $(changed_modules)".
 changed_modules() {
-  local f
+  local tree paths parents f m need keys="" used="" n lp lid lmods has mods id out=""
+  tree="$(wine_tree_id "$SRC")" || die "no id of the Wine tree in $SRC"
+  paths="$(git -C "$SRC" diff-tree -r --name-only "$WINE_REV" "$tree")" || die "no list of the changed files in $SRC"
+  [ -n "$paths" ] || die "the Wine tree in $SRC has no change"
+  # the folders other modules take sources from
+  parents="$(sed -n 's|^PARENTSRC[[:space:]]*=[[:space:]]*\.\./\([^[:space:]]*\)[[:space:]]*$|\1|p' "$SRC"/dlls/*/Makefile.in | sort -u)"
+  # what a line of the table can be for, as "<1 when it must have one> <path>": a module's folder (it must when
+  # others take sources from it) and a file that is in no module's folder and not the server's
   while IFS= read -r f; do
+    need=1
     case "$f" in
-      dlls/*/*) f="${f#dlls/}"; echo "${f%%/*}" ;;
-      server/*) echo wineserver ;;
+      include/wine/server_protocol.h|server/protocol.def)
+        die "the patches change the server protocol: every module would have to be replaced" ;;
+      dlls/*/*) m="${f#dlls/}"; m="${m%%/*}"; out="$out$m"$'\n'; f="dlls/$m"
+        case $'\n'"$parents"$'\n' in *$'\n'"$m"$'\n'*) ;; *) need=0 ;; esac ;;
+      server/*) out="${out}wineserver"$'\n'; continue ;;
     esac
-  done < <(git -C "$SRC" diff --name-only "$WINE_REV") | awk '{ print } $0 == "msvcrt" { print "ucrtbase" }' | sort -u
+    keys="$keys$need $f"$'\n'
+  done <<< "$paths"
+  keys="$(printf '%s' "$keys" | sort -u)"
+  while read -r need f; do
+    [ -n "$f" ] || continue   # no such path at all: only the server is changed
+    n=0; has=""; mods=""
+    while read -r lp lid lmods; do
+      case "$lp" in "$f") n=$((n+1)); has="$lid"; mods="$lmods" ;; esac
+    done <<< "$ARM64_ALSO_BUILT"
+    [ "$n" -le 1 ] || die "ARM64_ALSO_BUILT has $n lines for $f"
+    [ "$n$need" != 00 ] || continue   # a module's own folder with no line: that module, named above
+    id="$(git -C "$SRC" rev-parse -q --verify "$tree:$f" 2>/dev/null)" || id=deleted
+    [ "$has" = "$id" ] ||
+      die "$f is changed and ARM64_ALSO_BUILT does not say which modules built from it are packaged (its id now: $id)"
+    used="$used$f"$'\n'
+    # shellcheck disable=SC2086  # one line for each module after the id
+    [ -z "$mods" ] || out="$out$(printf '%s\n' $mods)"$'\n'
+  done <<< "$keys"
+  while read -r lp lid lmods; do
+    [ -n "$lp" ] || continue
+    case $'\n'"$used" in *$'\n'"$lp"$'\n'*) ;;
+      *) die "ARM64_ALSO_BUILT has a line for $lp, which nothing reads (no changed module folder, no changed file outside the modules and the server)" ;;
+    esac
+  done <<< "$ARM64_ALSO_BUILT"
+  printf '%s' "$out" | sort -u
 }
 
 # A build leaves the home folder's path in debug information, __FILE__ strings and C++ names made from
@@ -902,50 +965,118 @@ sys.exit(1 if bad else 0)
 PY
 }
 
-# Everything the patch command changed in the Wine source, new files included, as one patch on WINE_REV
-# (made in an index of its own). .silver-arm64 is only this script's note.
+# A Wine tree as it is, as a git tree (made in an index of its own): the files of the pinned commit and all that
+# git would add, but for .silver-arm64, which is only this script's note. read-tree first: a file of the commit
+# is then looked at also where an ignore rule names it.
+wine_tree_id() { # <tree>
+  local idx="$AWORK/tree-id.index"
+  rm -f "$idx"
+  GIT_INDEX_FILE="$idx" git -C "$1" read-tree "$WINE_REV" && GIT_INDEX_FILE="$idx" git -C "$1" add -A -- . ':!.silver-arm64' &&
+    GIT_INDEX_FILE="$idx" git -C "$1" write-tree && rm -f "$idx"
+}
+# Everything the patch command changed in the Wine source, new files included, as one patch on WINE_REV.
 wine_patch() { # <file>
-  local idx="$AWORK/sources.index"
-  rm -f "$idx"
-  GIT_INDEX_FILE="$idx" git -C "$SRC" read-tree "$WINE_REV"
-  GIT_INDEX_FILE="$idx" git -C "$SRC" add -A -- . ':!.silver-arm64'
-  GIT_INDEX_FILE="$idx" git -C "$SRC" -c core.abbrev=12 diff --no-color --cached "$WINE_REV" > "$1"
-  rm -f "$idx"
+  local id
+  id="$(wine_tree_id "$SRC")" || die "no id of the Wine tree in $SRC"
+  git -C "$SRC" -c core.abbrev=12 diff --no-color "$WINE_REV" "$id" > "$1"
   grep -q '^diff --git ' "$1" || die "no Wine changes for $1"
 }
 
+# A package carries our DXMT, FEX and driver, each built from the source this script makes now. A part whose step
+# failed or never ran, or that is left from other patches, stops the package here: up to a6-beta15 a missing part
+# stayed Mach9's own file without a word (after a fex step that failed, a package with none of our FEX patches).
+part_current() { # <step> <the COMMIT file of its build> <the name of the variable with its source clone> <its pinned commit>
+  local have want rc tmp="$AWORK/part-check" other="the $1 build in ${2%/*} is of another source than this script makes (run $1 again)"
+  have="$(cat "$2" 2>/dev/null)" || die "no $1 build in ${2%/*} (run $1)"
+  # a pin the clone has never seen: no build there is of it, and making the source would begin with a download
+  git -C "${!3}" cat-file -e "$4^{commit}" 2>/dev/null || die "$other"
+  # the source is made again in a clone of the clone: what the build steps use, and anything tried by hand in it,
+  # stays as it is
+  rm -rf "$tmp"
+  git clone -q --shared --no-checkout "${!3}" "$tmp" || die "no clone of ${!3} could be made"
+  # a source half made must not give an id (the clone even starts with the build's own silver): set -e again
+  # inside $( ), and no "|| die" on that line, where bash would ignore it
+  set +e
+  want="$(set -e; eval "$3=\$tmp"; "$1_source" >/dev/null; git -C "$tmp" rev-parse silver)"; rc=$?
+  set -e
+  [ "$rc" = 0 ] || die "the $1 source could not be made again"
+  rm -rf "$tmp"
+  [ "$have" = "$want" ] || die "$other"
+}
+# The Wine part by the same rule: the tree must be what the patch step makes now. The step runs again on a
+# checkout of its own (the tree's objects, no copy of them) and the two trees are compared (wine_tree_id). patch
+# itself cannot tell: it is skipped whenever its record is there, so a patch added after it ran, or a file changed
+# by hand, would go into a package under the new name, or stay out of it, without a word.
+wine_current() {
+  local have want rc names tmp="$AWORK/part-check"
+  # a commit on top would pass the compare of the trees, and the build reads the commit too (git describe)
+  [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" = "$WINE_REV" ] || die "the Wine tree in $SRC is not at the pinned commit (run fetch)"
+  # the x86_64 patches the step reads: the pinned ones, as fetched
+  patches_pinned || die "the patches in $PATCHES are not the pinned ones (run fetch)"
+  have="$(wine_tree_id "$SRC")" || die "no id of the Wine tree in $SRC"
+  rm -rf "$tmp"; git init -q "$tmp"
+  echo "$SRC/.git/objects" > "$tmp/.git/objects/info/alternates"
+  # as in part_current: set -e again inside $( ), and no "|| die" on that line
+  set +e
+  want="$(set -e; SRC="$tmp"; unset SILVER_EXPORT
+          git -C "$SRC" -c advice.detachedHead=false checkout -q -f "$WINE_REV"; cmd_patch >/dev/null; wine_tree_id "$SRC")"; rc=$?
+  set -e
+  [ "$rc" = 0 ] || { rm -rf "$tmp"; die "the patch step could not be run again"; }
+  # sed, not head: head ends the pipe after five lines, and under pipefail a long list would end the script here
+  names="$(git -C "$tmp" diff-tree -r --name-only "$have" "$want" | sed -n '1,5p' | tr '\n' ' ')" || true
+  rm -rf "$tmp"
+  [ "$have" = "$want" ] || die "the Wine tree in $SRC is not what the patch step makes now (run fetch, patch and build again); it differs in: $names"
+}
+
+# One changed module into the package: each form of it (PE for arm64 and arm64ec, PE for i386, the unix library)
+# that the bundle and the build both have. A form only one of them has stops the package: Mach9's file of a
+# patched module would stay in it, or a file the bundle never had would be left out.
+package_module() { # <module> <the package's wine tree> <the build's install prefix>
+  local m="$1" lib="$2/lib/wine" from="$3/lib/wine" n f copied=0
+  if [ "$m" = wineserver ]; then
+    cp "$3/bin/wineserver" "$2/bin/wineserver"; copied=1
+  else
+    case "$m" in *.*) n="$m" ;; *) n="$m.dll" ;; esac
+    for f in "aarch64-windows/$n" "i386-windows/$n" "aarch64-unix/${m%.*}.so"; do
+      # the C runtime patches are for arm64 and arm64ec code only: 32-bit programs keep Mach9's
+      case "$m:$f" in msvcrt:i386-*|ucrtbase:i386-*) continue ;; esac
+      [ -f "$lib/$f" ] || [ -f "$from/$f" ] || continue
+      [ -f "$lib/$f" ] && [ -f "$from/$f" ] || die "$f is in only one of the bundle and the build"
+      cp "$from/$f" "$lib/$f"; copied=$((copied + 1))
+    done
+  fi
+  [ "$copied" -gt 0 ] || die "$m: no file of it in both the bundle and the build"
+  echo "replaced $m ($copied files)"
+}
 cmd_package() {
-  local pkg="$AWORK/pkg" tree lib from m f n copied list="" dxmt=0 mesa=0 fex=0
-  [ -d "$INST/usr/local/lib/wine" ] || die "run install first"
-  # A changed server protocol would need every module replaced (checked here: a die inside
-  # $(changed_modules) would only end that subshell).
-  ! git -C "$SRC" diff --name-only "$WINE_REV" | grep -qx -e include/wine/server_protocol.h -e server/protocol.def ||
-    die "the patches change the server protocol: every module would have to be replaced"
+  local pkg="$AWORK/pkg" out="$AWORK/out/$NAME.tar.xz" tree lib mods m list=""
+  rm -f "$out" "$out.sha256"   # a run that stops must not leave the package of a run before it under its name
+  [ -f "$ROOT/build/sdk/WINE_COMMIT" ] || die "run build first"
+  part_current dxmt "$DXMT_OUT/COMMIT" DXMT_SILVER "$DXMT_REF"
+  part_current fex "$FEX_SILVER/COMMIT" FEX_SRC_SILVER "$FEX_REF"
+  part_current mesa "$MESA_OUT/COMMIT" MESA_SILVER "$MESA_KK_REV"
+  # DXMT links against the Wine build, so its build must be the later one (find: it compares to the nanosecond)
+  [ -n "$(find "$DXMT_OUT/COMMIT" -newer "$ROOT/build/sdk/WINE_COMMIT")" ] || die "the dxmt build is older than the Wine build it links against (run dxmt again)"
+  wine_current
+  mods="$(changed_modules)"
+  # and the build must have seen that tree: Mach9's build writes WINE_COMMIT each time it has built Wine
+  [ -z "$(find "$SRC" -path "$SRC/.git" -prune -o -type f -newer "$ROOT/build/sdk/WINE_COMMIT" -print | head -n 1)" ] ||
+    die "the Wine tree changed after the last build (run build again)"
+  # installed here, each time: an install folder left from a build before this one cannot get into the package
+  cmd_install
   say "Mach9 bundle + the changed modules"
+  [ "$(sha_of "$AWORK/cache/${BASE_URL##*/}")" = "$BASE_SHA256" ] || die "the Mach9 bundle in $AWORK/cache is not the pinned file (run fetch)"
   rm -rf "$pkg"; mkdir -p "$pkg" "$AWORK/out"
   tar -xJf "$AWORK/cache/${BASE_URL##*/}" -C "$pkg"
   tree="$pkg/wine/wine.app/Contents/SharedSupport/wine"
-  lib="$tree/lib/wine"; from="$INST/usr/local/lib/wine"
+  lib="$tree/lib/wine"
   [ -d "$lib/aarch64-unix" ] || die "the Mach9 bundle has another layout"
-  for m in $(changed_modules); do
-    copied=0
-    if [ "$m" = wineserver ]; then
-      cp "$INST/usr/local/bin/wineserver" "$tree/bin/wineserver"; copied=1
-    else
-      case "$m" in *.*) n="$m" ;; *) n="$m.dll" ;; esac
-      for f in "aarch64-windows/$n" "i386-windows/$n" "aarch64-unix/${m%.*}.so"; do
-        # the C runtime patches are for arm64 and arm64ec code only: 32-bit programs keep Mach9's
-        case "$m:$f" in msvcrt:i386-*|ucrtbase:i386-*) continue ;; esac
-        [ -f "$lib/$f" ] && [ -f "$from/$f" ] || continue
-        cp "$from/$f" "$lib/$f"; copied=$((copied + 1))
-      done
-    fi
-    [ "$copied" -gt 0 ] || die "$m: no file of it in both the bundle and the build"
-    echo "replaced $m ($copied files)"; list="$list $m"
+  for m in $mods; do
+    package_module "$m" "$tree" "$INST/usr/local"; list="$list $m"
   done
-  if [ -f "$DXMT_OUT/COMMIT" ]; then package_dxmt "$lib"; dxmt=1; fi
-  if [ -f "$FEX_SILVER/COMMIT" ]; then package_fex "$lib"; fex=1; fi
-  if [ -f "$MESA_OUT/COMMIT" ]; then package_mesa "$tree/lib/external"; mesa=1; fi
+  package_dxmt "$lib"
+  package_fex "$lib"
+  package_mesa "$tree/lib/external"
   cat > "$pkg/wine/.silver-wine" <<EOF
 name=$NAME
 rev=$SILVER_ARM64_REV
@@ -971,39 +1102,33 @@ EOF
     echo "All of these changes as one patch against that Wine commit: SOURCES-SILVER.patch next to this file."
     echo "To build them: apply it to that commit and build with Mach9 $MACH9_TAG's bin/build-wine.sh"
     echo "($MACH9_REPO at $MACH9_REV, WINE_SRC=<the patched source>)."
-    if [ "$dxmt" = 1 ]; then
-      git -C "$DXMT_SILVER" -c core.abbrev=12 diff --no-color "$DXMT_REF" "$(cat "$DXMT_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-DXMT.patch"
-      echo "Replaced DXMT files: dxgi, d3d10core, d3d11, winemetal (.dll) and winemetal.so, built from"
-      echo "https://github.com/athei/dxmt at $DXMT_REF with these edits (from the same place):"
-      sed -e '/^$/d' -e 's/^/  /' <<< "$ARM64_DXMT_EDITS"
-      echo "and these fixes from other projects (patches/arm64/upstream/dxmt there):"
-      list_upstream dxmt
-      echo "and these of our own (patches/arm64/own/dxmt there):"
-      list_own dxmt
-      echo "as one patch: SOURCES-SILVER-DXMT.patch. To build them: commit it on top of that commit in a clone"
-      echo "and run Mach9's bin/build-dxmt.sh with DXMT_REPO=<the clone> DXMT_REF=<the commit>."
-      echo "nvngx.dll and nvapi64.dll are Mach9's own. License of DXMT: LGPL 2.1."
-    fi
-    if [ "$fex" = 1 ]; then
-      git -C "$FEX_SRC_SILVER" -c core.abbrev=12 diff --no-color "$FEX_REF" "$(cat "$FEX_SILVER/COMMIT")" > "$pkg/wine/SOURCES-SILVER-FEX.patch"
-      echo "Replaced FEX files: libarm64ecfex, xtajit64, libwow64fex, xtajit (.dll), built from"
-      echo "https://github.com/athei/FEX at $FEX_REF with SOURCES-SILVER-FEX.patch."
-      echo "To build them: commit that patch on top of that commit in a clone and run Mach9's bin/build-fex.sh"
-      echo "with FEX_REPO=<the clone> FEX_REF=<the commit>. License: MIT (share/licenses/fex)."
-    fi
-    if [ "$mesa" = 1 ]; then
-      git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_KK_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"
-      echo "Replaced Vulkan driver: lib/external/$MESA_DRIVER (KosmicKrisp), built from"
-      if [ -s "$pkg/wine/SOURCES-SILVER-MESA.patch" ]; then
-        echo "$MESA_REPO at $MESA_KK_REV with SOURCES-SILVER-MESA.patch."
-        echo "To build it: commit that patch on top of that commit in a clone and run Mach9's bin/build-mesa.sh"
-        echo "with MESA_REPO=<the clone> MESA_REF=<the commit>. License: MIT, as Mesa (share/licenses/mesa)."
-      else
-        rm -f "$pkg/wine/SOURCES-SILVER-MESA.patch"
-        echo "$MESA_REPO at $MESA_KK_REV, unchanged."
-        echo "To build it: run Mach9's bin/build-mesa.sh with MESA_REF=<that commit> and Homebrew's bison first"
-        echo "on PATH. License: MIT, as Mesa (share/licenses/mesa)."
-      fi
+    git -C "$DXMT_SILVER" -c core.abbrev=12 diff --no-color "$DXMT_REF" "$(cat "$DXMT_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-DXMT.patch"
+    echo "Replaced DXMT files: dxgi, d3d10core, d3d11, winemetal (.dll) and winemetal.so, built from"
+    echo "https://github.com/athei/dxmt at $DXMT_REF with these edits (from the same place):"
+    sed -e '/^$/d' -e 's/^/  /' <<< "$ARM64_DXMT_EDITS"
+    echo "and these fixes from other projects (patches/arm64/upstream/dxmt there):"
+    list_upstream dxmt
+    echo "and these of our own (patches/arm64/own/dxmt there):"
+    list_own dxmt
+    echo "as one patch: SOURCES-SILVER-DXMT.patch. To build them: commit it on top of that commit in a clone"
+    echo "and run Mach9's bin/build-dxmt.sh with DXMT_REPO=<the clone> DXMT_REF=<the commit>."
+    echo "nvngx.dll and nvapi64.dll are Mach9's own. License of DXMT: LGPL 2.1."
+    git -C "$FEX_SRC_SILVER" -c core.abbrev=12 diff --no-color "$FEX_REF" "$(cat "$FEX_SILVER/COMMIT")" > "$pkg/wine/SOURCES-SILVER-FEX.patch"
+    echo "Replaced FEX files: libarm64ecfex, xtajit64, libwow64fex, xtajit (.dll), built from"
+    echo "https://github.com/athei/FEX at $FEX_REF with SOURCES-SILVER-FEX.patch."
+    echo "To build them: commit that patch on top of that commit in a clone and run Mach9's bin/build-fex.sh"
+    echo "with FEX_REPO=<the clone> FEX_REF=<the commit>. License: MIT (share/licenses/fex)."
+    git -C "$MESA_SILVER" -c core.abbrev=12 diff --no-color "$MESA_KK_REV" "$(cat "$MESA_OUT/COMMIT")" > "$pkg/wine/SOURCES-SILVER-MESA.patch"
+    echo "Replaced Vulkan driver: lib/external/$MESA_DRIVER (KosmicKrisp), built from"
+    if [ -s "$pkg/wine/SOURCES-SILVER-MESA.patch" ]; then
+      echo "$MESA_REPO at $MESA_KK_REV with SOURCES-SILVER-MESA.patch."
+      echo "To build it: commit that patch on top of that commit in a clone and run Mach9's bin/build-mesa.sh"
+      echo "with MESA_REPO=<the clone> MESA_REF=<the commit>. License: MIT, as Mesa (share/licenses/mesa)."
+    else
+      rm -f "$pkg/wine/SOURCES-SILVER-MESA.patch"
+      echo "$MESA_REPO at $MESA_KK_REV, unchanged."
+      echo "To build it: run Mach9's bin/build-mesa.sh with MESA_REF=<that commit> and Homebrew's bison first"
+      echo "on PATH. License: MIT, as Mesa (share/licenses/mesa)."
     fi
     echo "After the build the home folder name in debug paths was replaced and the changed files signed ad hoc."
     echo "License: the Endfield_FineWine patches are under the GNU GPL version 3, so this package as a"
@@ -1012,9 +1137,10 @@ EOF
   cp "$PATCHES/LICENSE" "$pkg/wine/LICENSE-Endfield_FineWine" 2>/dev/null || true
   scrub_home "$pkg/wine"
   (cd "$pkg" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname '' --gname '' \
-    --options xz:compression-level=9 -cJf "$AWORK/out/$NAME.tar.xz" wine)
-  (cd "$AWORK/out" && sha_of "$NAME.tar.xz" > "$NAME.tar.xz.sha256")
-  echo "$AWORK/out/$NAME.tar.xz ($(du -h "$AWORK/out/$NAME.tar.xz" | cut -f1), sha256 $(cat "$AWORK/out/$NAME.tar.xz.sha256"))"
+    --options xz:compression-level=9 -cJf "$out.part" wine)
+  mv "$out.part" "$out"
+  sha_of "$out" > "$out.sha256"
+  echo "$out ($(du -h "$out" | cut -f1), sha256 $(cat "$out.sha256"))"
 }
 
 case "${1:-}" in
@@ -1029,6 +1155,6 @@ case "${1:-}" in
   mesa) cmd_mesa ;;
   install) cmd_install ;;
   package) cmd_package ;;
-  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_dxmt; cmd_fex; cmd_mesa; cmd_install; cmd_package ;;
+  all) cmd_fetch; cmd_tools; cmd_patch; cmd_build; cmd_dxmt; cmd_fex; cmd_mesa; cmd_package ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
 esac

@@ -443,13 +443,195 @@ only binary that differs.
     default here; main-quit 30 of 30)
   - no cache folder appeared in the home folder
   not measured: anything in the game. the driver has never run under it
+- mach9's other wine-side smoke programs on it (MEASURED on the mac, mach9 23e0ec8, each built and run the way its
+  check in bin/bundle-wine.sh does, 21 programs we had never run): attach, childenv, overlapped, vcruntime, reloc,
+  unixfault, unixload, steamclient, ecimport, linger, exepath, dlopen (59 of 59 dylibs load), streamout and
+  sharedres pass on every arch they have; unixhold and tlscount are parts of checks that already passed. skipped:
+  clrhost (needs wine mono, which the package does not have) and dxmthold (only used by a case that opens a
+  window). three checks fail, the same way on a6-beta14, because they look for things mach9 added after v0.8.0:
+  gdi32 has no `D3DKMTSetProcessSchedulingPriorityClass` export (steam calls it when it stops a game; v0.8.0's own
+  gdi32 has the same 49 D3DKMT exports as ours), and compatdb has no built-in rule that puts d3d8 on mtld3d (ours
+  is the same file as v0.8.0's), which d3dversion's no-rule d3d8 leg and hello's default-tree lines want. neither
+  is the driver and neither is new; this game uses d3d11 and d3d12
+
+a6-beta16 candidate (2026-12-25, built and checked without the game, not uploaded, never started with the game):
+a6-beta15 with one more wine fix from athei/wine and nothing else.
+
+- `upstream/wine/0010` (f4e66b8, 2026-12-23, as it is): macos can show the arrow while appkit still records the
+  blank cursor, also with the pointer at rest and no event that tells wine (pad play), so the mac cursor stayed
+  over a game that hides it. every 0.25 s, while the game hides the cursor and wine is the active app, winemac
+  compares the cursor on the screen with its blank one (by image size, no system cursor has that size) and sets
+  the blank one again when the pointer is over a wine window. this is the "mac cursor shows during play" report;
+  the x86_64 wine has its own `silver_cursor_hold` for it, the arm64 one had nothing
+- fit (MEASURED in the cloud, the `patch` step on a fresh tree): upstream's diff applies after `upstream/wine/0003`
+  with offsets only (45 lines), the file here is that diff made again at its place, and every later edit and
+  patch of ours still applies (55 applied lines, exit 0). against the tree before it only the lines of this patch
+  are new, in cocoa_app.h and cocoa_app.m
+- what no game-free test can show: that it works. it only runs while a wine window hides the cursor and wine is
+  the active app, so it needs the game on the screen in front of a person. the gate and the file compare can only
+  say that nothing else moved
+- the first package of it was wrong, and the file compare is what caught it (MEASURED on the mac). it was built in
+  a copy of the work folder (the one a6-beta15's driver was built in). FEX's cmake trees still named the folder
+  they were copied from, so the `fex` step failed, after it had emptied its output folder as it always does first.
+  `package` then found no FEX build and took that for "no FEX of ours wanted": the package came out with mach9's
+  own FEX, without one of the twelve FEX patches (no 512 MB code buffer, no shared new buffer, none of the kill
+  fixes), under our name and with exit 0. i had told the mac to skip the failed step because i believed the folder
+  still held the FEX that a6-beta14 built. that package is deleted and was never run
+- so `package` no longer treats a part as optional. our DXMT, FEX and driver must each be built, and built from the
+  source the script makes now: the step's source function runs again (a local checkout of the pin plus the
+  patches, as one commit with fixed names and dates, so the same source always has the same id) and its id must be
+  the one the build recorded. it runs in a throwaway clone of the step's clone, so the clones the build steps use,
+  and anything tried by hand in them, stay as they are (the first form reset them; the code review found that).
+  missing, or left from other patches or another pin: `package` stops before it stages anything and names the step
+  to run
+- cleanup pass on that check (four reviewers), what changed:
+  - a hole: the id was read in `x="$(set -e; ...)" || die`, and bash ignores `set -e` in a command that is tested
+    by `||` (MEASURED, bash 5.2: the lines after a failing one ran and the id came out). the throwaway clone also
+    starts with the build's own `silver` branch, so a source function that failed half way without a word would
+    have given the build's own id: "same source". now the line is not under `||` and its exit code is read after it
+  - one rule for the three parts: a pin the clone has never seen is refused before anything is made (no download
+    in the middle of `package`). that was a special case for the driver with a note file written by the mesa step
+    (`mesa-build.pin`); the note is gone, the mesa step only removes its old `COMMIT` before it builds, as the
+    DXMT and FEX steps do in their way
+  - the three source functions end in one helper for the commit with the fixed names and dates
+  - `package` checks the sha256 of the mach9 bundle again before it unpacks it (it was only checked at `fetch`)
+  - `runtime/test/arm64-package-selftest.sh` tests those lines of the script, taken from it as text, on tiny
+    local repositories (no build, no network): a source step that fails without a word, another pin with no
+    network, the same source made under another clock, patches swapped between the two folders, another file in
+    place of the bundle, and the rest (counts below)
+  - looked at then, none of them new, closed in the points below: the wine part had no such check (`patch` is
+    skipped whenever its record is there, whatever it says), a module form the build lacks was skipped without a
+    word when the bundle has it, and an install folder older than the build was not noticed
+- one of the open points closed: a change outside a module's own folder was packaged in no module, without a word.
+  `changed_modules` names a module for a file in `dlls/<module>/` and the server for `server/`, and that was all:
+  a shared header (three are changed now: wdm.h, unixlib.h, winternl.h) named nothing, and it only came out right
+  because the modules that use the changed lines are changed themselves. the one case that was known, ucrtbase
+  being built from msvcrt's sources, was a line of awk. now `ARM64_ALSO_BUILT` lists each such path with the
+  modules built from it, those modules are packaged, and `patch` (at its end) and `package` (before staging) stop
+  at a changed path that needs a line and has none: a file outside `dlls/` and `server/`, or the folder of a
+  module that others take sources from (PARENTSRC, read from the tree's Makefile.in files). MEASURED in the cloud
+  on the patched tree: the module list is the same 14 as before, and with any of the four lines taken out the
+  check stops and names the path. what it does not see: a new file that git does not track yet, and whether the
+  modules named in a line are the right ones (that is read by a person once, when the line is written)
+  (the selftest at that point: 36 scenarios, 42 planted breaks, 42 caught; on the mac's bash 3.2 the 36 pass too)
+- the code review of that check found one thing: the stop at the end of `patch` only held on its first run (a
+  second `patch` says "already patched" and exits 0, and `build` went on). `build` checks the list itself now,
+  before Mach9's build starts
+- the wine part, by the rule of the other three (`wine_current`, in `build` before the long build and in `package`
+  before staging): the patch step runs again on a checkout of its own (a new git folder that borrows the tree's
+  objects, nothing copied, nothing of the build's tree touched) and the two trees are compared as git trees, all
+  that git would add but for the step's record. so a patch added or taken out after `patch` ran, a file changed
+  by hand and a new file all stop it, with the names of up to five files that differ; the name of the package in
+  the record is not compared, so a step that changes no wine patch (a6-beta15 was one) keeps its tree. the
+  x86_64 patch set it reads must be at its pin and clean. then `package` wants nothing in the tree newer than
+  `WINE_COMMIT`, which Mach9's build writes each time it has built wine, and runs the install itself, each time
+  (3 s on the mac), so no install folder left from an older build can get in
+  - what made this safe to do (MEASURED on the mac, step 20): the build writes nothing into the source tree
+    (status, untracked and ignored files and every mtime are those of a freshly patched tree: 49 changed, 2
+    untracked)
+  - MEASURED in the cloud on the real patched tree (8 s): passes as it is; a patch added (one more line in
+    wininet's http.c), a line added by hand to gdi32's dc.c and a new file each stop it and name the file; passes
+    again after each is undone; the tree's status is the same before and after
+- one module's files go in through `package_module` now, and a form that only the bundle or only the build has
+  stops the package (it was skipped: Mach9's file of a patched module would have stayed in). MEASURED on the mac
+  (step 20): for the 14 changed modules no such form exists, so nothing changes for this package
+- the selftest after these: 66 scenarios (the script's own `cmd_patch` runs in it, on a tiny tree with a patch of
+  each kind, an edit and a fixup), 73 planted breaks in the script, 73 caught. MEASURED in the cloud on bash 5.2
+- on the mac (MEASURED, step 21, clone at 81fa325): the 66 scenarios pass on bash 3.2; `package` with these checks
+  takes 148 s for 139 s and gives the gated tree again (2044 files, 0 differ); and with one new file planted in
+  the built wine tree it stops after 9 s with the file's name, before the install and before anything is staged
+- the code review of the wine check found three things, each fixed with a scenario that fails on the old form:
+  the line that cuts the list of differing files to five used `head`, which ends the pipe early, so under
+  pipefail a long list ended the script with no message (now `sed`); a changed file in the x86_64 patch folder
+  made the check say "run fetch", and fetch did not get that folder again while its commit was right (now one
+  test, `patches_pinned`, for both); and the tree id was made from an empty index, where an ignore rule hides
+  even a file the commit has (now the commit is read into the index first, as the source patch always did).
+  70 scenarios
+- cleanup pass on the wine check and the module list (four reviewers), what changed:
+  - the module list is made in one place, and that place prints the list or stops. it was a list function and a
+    check beside it that every caller had to remember, and `package` read the list in `for m in $(...)`, where
+    bash goes on with an empty list when the command fails. `package` takes the list into a variable on a line of
+    its own now, so a stop in it is a stop of the run
+  - the list is read from the tree that `wine_current` has just compared (the pinned commit against the tree id),
+    no longer from `git diff` over tracked files. a new file names its module too, a new header stops like a
+    changed one, and it stops when nothing is changed at all or when the server protocol is (that was a check of
+    its own)
+  - a line of `ARM64_ALSO_BUILT` carries the id of what it was written for: git's id of the header, or of the
+    folder for shared sources. the line said "these modules are built from this path" for the changes of that
+    day, and a later patch that touches the same header at a place another module uses would have passed on the
+    old line. now a changed path whose id is not the line's stops `patch`, `build` and `package` and prints the
+    new id; a person reads the change, then writes the id in
+  - `package` removes the package of that name and its sha256 file first and writes under `.part` until tar has
+    ended, so a run that stops leaves no package of an earlier run under the name (the wrong first package above
+    is why: a name must not say more than the run that made it)
+  - the dxmt build must be newer than the wine build it links against. READ in mach9's scripts: build-wine.sh
+    writes `WINE_COMMIT` when it has staged its sdk, and nothing in `install` does; build-dxmt.sh never takes a
+    build against a tree with uncommitted changes (ours always is one) as current, so `dxmt` run again is an
+    incremental build, and it writes its `COMMIT` last
+  - the wine tree must be at the pinned commit: a commit made on top of it was compared as part of "the commit"
+  - the source patch in the package is the diff of the pinned commit against that same tree id (it made an
+    index of its own for it)
+  - left as they are: mach9's i386 msvcrt and ucrtbase being kept is still a line of code and not data in the
+    table, nothing compares what the patch step's record says, and mach9's `scripts` checkout has no pin check
+  - MEASURED in the cloud on the real patched tree: the same 14 modules (3 s), the wine check passes, the source
+    patch is byte for byte the one the old lines made (177,872 bytes); a header and msvcrt's folder changed after
+    their line and a new header each stop with the id, a new file in advapi32 adds advapi32 to the list, and the
+    tree is as before after each. the selftest: 81 scenarios, 87 planted breaks in the script, 87 caught (bash 5.2)
+- the code review of that pass found four things, all in how the table is read, each with a scenario that fails on
+  the form before:
+  - a line for a module's own folder, or for anything under `server/`, was read by nothing and nobody was told
+    (the list function before the pass read the table for every changed path). now a module's folder may have a
+    line, and a line that nothing reads stops the run: one for a path no patch changes, a file inside a module's
+    folder, the server
+  - two lines for one path: the last one counted and the modules of the other were gone. now it stops
+  - a line with an id and no module made the id a module's name. such a line is allowed now and means "read, and
+    only modules that are changed themselves are built from it"
+  - a header that a patch removes had no id to write, so no line could get it past the stop. its id is the word
+    `deleted`
+  - MEASURED in the cloud on the real patched tree: the same 14 modules; a header changed after its line, msvcrt
+    changed after its line, a new header and a header of the commit removed each stop (the last with
+    "its id now: deleted"); the tree as before after each. the selftest: 89 scenarios
+  - the fix made one scenario blind, and the planted breaks are what showed it. the scenario with a patch step
+    that fails without a word failed an edit the tree then lacked; with the new rule that run stops anyway, at
+    the table line nothing reads, so the script with `set -e` taken out of the second run passed all 89. the
+    scenario now fails one more edit after the ones the tree has: were the failure not seen, the step would end
+    at the very tree that is there and the check would pass. the script was right all along, the test was not
+    (MEASURED: with the scenario as it is now, 95 planted breaks in the script, 95 caught, bash 5.2)
+- on the mac (MEASURED, step 22, clones at 724696d and 7ec243b): the 89 scenarios pass on bash 3.2 (11 s);
+  `package` takes 151 s and gives the gated tree again (2044 files, 0 differ) with nothing left behind (no `.part`,
+  no check folder) and `WINE_COMMIT` untouched; the build records stand in the order the new check wants (dxmt's
+  34 s after wine's); with a new header planted in the built tree it stops after 13 s, nothing staged, and the out
+  folder then holds no package of that name (the gated one was put back from its copy)
+- built again in the one folder all packages come from, and checked (MEASURED on the mac, step 19, from a clone at
+  fafaacb): `package` in the copy folder now stops with "no fex build"; build 987 s with no error; the driver
+  built here is the same file as the one built in the copy folder (9,546,176 bytes, same Mach-O UUID), so the
+  folder's name is not in the driver; package 104,070,944 bytes, sha256
+  6e3734a32d08773de2a3726c1973e420892809d536ea06a6f8264df66eb594cf
+  - against a6-beta15: 2044 files for 2044, 37 differ. code in one: winemac.so (712,368 -> 713,040 bytes, the
+    patch's two strings are in it and in a6-beta15's not). link stamps in 33: five more mach-o files (wineserver,
+    ntdll.so, win32u.so, winebus.so, winecoreaudio.so) with __text, __cstring and __const the same and every
+    other byte in LC_UUID, __LINKEDIT or the signature, and 28 PE files with exactly 4 bytes each (link time and
+    checksum). three notes. FEX's four dlls differ in the stamp only, DXMT's d3d10core, d3d11, dxgi and
+    winemetal.so are the same files, the driver is the same file
+  - full gate with the informational rows: exit 0, 614 s, 50 of 50, no informational failure. mach9's smoke set
+    and the 21-program sweep: line for line as on a6-beta15 (the same known fex alias_view_rx line, the same
+    three checks newer than our base)
+  - shader store: a store filled with a6-beta15's driver (160 misses, 81 files) is read whole with a6-beta16's
+    (80 hits, 0 misses). there is no control for it, the two drivers being one file
+  - not measured: anything in the game, and the cursor fix itself (see above)
+- the same compare showed that bytes depend on the build folder's name: wine's PE files carry the path (same sizes,
+  other bytes) and DXMT's winemetal.so differs in 24014 bytes of code at the same size when built in the copy
+  (same source commit; it looks like addresses that moved, nobody took it apart). so a package is
+  built in the one folder all packages were built in. the driver's Mach-O UUID is what its shader cache is keyed
+  on (READ in kk_instance.c and kk_physical_device.c: LC_UUID, the options, the gpu family, the macos build), so
+  a driver file with other bytes would make every install build its shader store once more; the driver turned
+  out not to depend on the folder (step 19 above)
 
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
 - port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata, vram, encoder_hold edits)
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
-- next wine-only candidate: athei/wine f4e66b8 (2026-12-23), winemac checks the cursor on the screen every 0.25 s while the game hides it and sets the blank one again. macos can show the arrow while appkit still records the blank cursor, also with the pointer at rest, which is the "mac cursor shows during pad play" report. applies to `WINE_REV` with offsets (READ, dry run on the two plain files; not built)
 - the driver step is the a6-beta15 candidate above. one thing it fixes that our own patch made worse: the 12/19 pin lacks "kk: Hash all the graphics state the shaders are built from", so two pipelines that differ only in depth clip/clamp, attachment maps, alpha to coverage or lines get one cache key and one is built from the other's shaders. stock mach9 only looks up when the app passes a pipeline cache; with our disk cache patch on (the launcher sets `MESA_SHADER_CACHE_DIR`) every pipeline is looked up, so a4 to a6-beta14 are more exposed (READ; whether the game has such a pair is not known). mach9's `smoke/vkclipcache.c` is the test and it fails on a6-beta14 (MEASURED, below)
 
 ## the gate
@@ -473,6 +655,7 @@ checks one driver fault that upstream fixed, so the table is run before and afte
 the exit code as mach9's bundle step does (0 PASS, 1 or 3 WRONG, else NORUN). rows whose fault leaves gpu work that
 does not end (vkupdate, vkoffset, vknest, vksparse) only run with `VKHOST_GPUWAIT=1`; vkhang and vkhidden are not in
 the table and a name outside it is refused. `arm64-vk-host-selftest.sh` tests the runner with a fake compiler.
+`arm64-package-selftest.sh` tests the part check of the build script's package step (see a6-beta16).
 
 first runs, 2026-12-25, on a6-beta14's driver (the 12/19 pin `MESA_REV` 6ecb972 + mesa/0001), mach9 at 23e0ec8
 (MEASURED; the first twelve WRONG rows twice with the same verdicts, the last three once): 8 PASS (vkalias,
