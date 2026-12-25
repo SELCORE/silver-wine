@@ -9,11 +9,11 @@
  * fence. RESULT <case> <median ms> <min ms> ok|BLACK. Exit 0 = no case was black.
  * PASSBENCH_SKIP=1 leaves the draws and dispatches out: that run has to fail.
  *
- * Build (dxc from the public DirectXShaderCompiler release):
- *   H=arm64-passbench.hlsl; for e in vs_full:vs vs_grid:vs ps_flat:ps ps_taps:ps cs_taps:cs; do
- *     dxc -nologo -T ${e#*:}_6_0 -E ${e%:*} -Fh pb_${e%:*}.h -Vn g_${e%:*} $H; done
- *   x86_64-w64-mingw32-clang++ -O1 -std=c++17 -I. arm64-passbench.cpp \
- *     -o passbench.exe -static -ld3d12 -ldxgi
+ * Build:
+ *   x86_64-w64-mingw32-clang++ -O1 -std=c++17 arm64-passbench.cpp -o passbench.exe \
+ *     -static -ld3d12 -ldxgi
+ * arm64-passbench.h holds the shaders of arm64-passbench.hlsl, each compiled with
+ *   dxc -T <vs|ps|cs>_6_0 -E <name> arm64-passbench.hlsl
  * On ARM64 Wine give it a MESA_SHADER_CACHE_DIR of its own.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -27,11 +27,7 @@
 #include <string.h>
 #include <algorithm>
 #include <vector>
-#include "pb_vs_full.h"
-#include "pb_vs_grid.h"
-#include "pb_ps_flat.h"
-#include "pb_ps_taps.h"
-#include "pb_cs_taps.h"
+#include "arm64-passbench.h"
 
 #define P(...)                                                                                                         \
     do {                                                                                                               \
