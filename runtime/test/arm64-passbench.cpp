@@ -5,6 +5,7 @@
  *
  *   passbench [case [w h rounds]]      without a case: all of them
  *
+ * "empty" is the cost of a submit with next to nothing in it: take it off the others.
  * Each case is recorded once and submitted <rounds> times; the time is submit to
  * fence. RESULT <case> <median ms> <min ms> ok|BLACK. Exit 0 = no case was black.
  * PASSBENCH_SKIP=1 leaves the draws and dispatches out: that run has to fail.
@@ -54,6 +55,18 @@ static const DXGI_FORMAT FMT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 static ID3D12Device *dev;
 static ID3D12RootSignature *rs;
 static ID3D12PipelineState *p_full, *p_grid, *p_cs;
+static ID3D12Resource *buf_rows, *buf_sums;
+static struct Kernel {
+    const char *name;
+    const void *code;
+    SIZE_T size;
+    UINT work;
+    ID3D12PipelineState *p;
+} kernels[] = {
+#define K(n, w) {#n, g_cs_##n, sizeof(g_cs_##n), w}
+    K(alu, 256), K(rows, 48), K(raw, 48), K(many, 32), K(atomic, 16), K(group, 24), K(wave, 24),
+#undef K
+};
 static ID3D12DescriptorHeap *h_srv, *h_rtv, *h_dsv;
 static UINT W = 1800, H = 1169, ROUNDS = 12, i_srv, i_rtv;
 static bool skip;
@@ -297,6 +310,96 @@ static bool independent(const char *name, UINT taps) {
     return report(name, t, black(s, TEX - 1));
 }
 
+static bool timed(const char *name, List &l, Set &s, UINT last) {
+    CK(l.l->Close());
+    std::vector<double> t;
+    for (UINT r = 0; r < ROUNDS + 2; r++) {
+        double a = now_ms();
+        gq.run(l.l);
+        gq.wait();
+        if (r >= 2) t.push_back(now_ms() - a);
+    }
+    return report(name, t, black(s, last));
+}
+
+/* the same kind of shader work four times over the whole target */
+static bool kernel(const Kernel &k) {
+    Set s(0, UAV);
+    List l(D3D12_COMMAND_LIST_TYPE_DIRECT);
+    pass(l.l, s, 0, 64, 1, 0);
+    for (UINT i = 0; i < TEX - 1; i++) move(l.l, s.t[i], RT, NPS);
+    move(l.l, s.t[TEX - 1], RT, UA);
+    for (UINT i = 0; i < 4 && !skip; i++) {
+        D3D12_RESOURCE_BARRIER u = {D3D12_RESOURCE_BARRIER_TYPE_UAV};
+        l.l->SetPipelineState(k.p);
+        constants(l.l, true, 1, k.work);
+        l.l->SetComputeRootDescriptorTable(1, gpu(s.base));
+        l.l->SetComputeRootDescriptorTable(2, gpu(s.base + TEX + TEX - 1));
+        l.l->SetComputeRootDescriptorTable(3, gpu(s.base));
+        l.l->SetComputeRootShaderResourceView(4, buf_rows->GetGPUVirtualAddress());
+        l.l->SetComputeRootShaderResourceView(5, buf_rows->GetGPUVirtualAddress());
+        l.l->SetComputeRootUnorderedAccessView(6, buf_sums->GetGPUVirtualAddress());
+        l.l->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+        l.l->ResourceBarrier(1, &u);
+    }
+    for (UINT i = 0; i < TEX - 1; i++) move(l.l, s.t[i], NPS, RT);
+    move(l.l, s.t[TEX - 1], UA, RT);
+    return timed(k.name, l, s, TEX - 1);
+}
+
+/* many small things: draws with a table change each, passes that keep what the
+ * target holds, dispatches that wait for each other */
+static bool many_draws(const char *name, UINT count) {
+    Set s(0, PLAIN);
+    List l(D3D12_COMMAND_LIST_TYPE_DIRECT);
+    for (UINT i = 1; i < TEX; i++) move(l.l, s.t[i], RT, PS);
+    pass(l.l, s, 0, 64, 1, 0);
+    l.l->SetPipelineState(p_grid);
+    for (UINT i = 0; i < count && !skip; i++) {
+        constants(l.l, false, 8, 1 + i % 4);
+        l.l->SetGraphicsRootDescriptorTable(1, gpu(s.base + 1 + i % (TEX - 1)));
+        l.l->DrawInstanced(8 * 8 * 6, 1, 0, 0);
+    }
+    for (UINT i = 1; i < TEX; i++) move(l.l, s.t[i], PS, RT);
+    return timed(name, l, s, 0);
+}
+
+static bool many_passes(const char *name, UINT count) {
+    Set s(0, PLAIN);
+    List l(D3D12_COMMAND_LIST_TYPE_DIRECT);
+    pass(l.l, s, 0, 64, 1, 0);
+    pass(l.l, s, 1, 64, 1, 0);
+    l.l->SetPipelineState(p_grid);
+    constants(l.l, false, 8, 1);
+    for (UINT i = 0; i < count && !skip; i++) {
+        D3D12_CPU_DESCRIPTOR_HANDLE r = cpu(h_rtv, s.base + i % 2, i_rtv), d = h_dsv->GetCPUDescriptorHandleForHeapStart();
+        l.l->OMSetRenderTargets(1, &r, FALSE, &d);
+        l.l->DrawInstanced(8 * 8 * 6, 1, 0, 0);
+    }
+    return timed(name, l, s, 1);
+}
+
+static bool many_dispatches(const char *name, UINT count) {
+    Set s(0, UAV);
+    List l(D3D12_COMMAND_LIST_TYPE_DIRECT);
+    pass(l.l, s, 0, 64, 1, 0);
+    pass(l.l, s, 1, 64, 1, 0);
+    move(l.l, s.t[0], RT, NPS);
+    move(l.l, s.t[1], RT, UA);
+    l.l->SetPipelineState(p_cs);
+    constants(l.l, true, 1, 1);
+    l.l->SetComputeRootDescriptorTable(1, gpu(s.base));
+    l.l->SetComputeRootDescriptorTable(2, gpu(s.base + TEX + 1));
+    for (UINT i = 0; i < count && !skip; i++) {
+        D3D12_RESOURCE_BARRIER u = {D3D12_RESOURCE_BARRIER_TYPE_UAV};
+        l.l->Dispatch(8, 8, 1);
+        l.l->ResourceBarrier(1, &u);
+    }
+    move(l.l, s.t[1], UA, RT);
+    move(l.l, s.t[0], NPS, RT);
+    return timed(name, l, s, 1);
+}
+
 /* a vertex-heavy graphics chain and a compute chain on a compute queue of high
  * priority, as AMD's frame generation makes it: one after the other, or at once */
 static bool two_queues(const char *name, bool together) {
@@ -354,16 +457,23 @@ static void setup() {
     cq.make(D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_QUEUE_PRIORITY_HIGH);
 
     D3D12_DESCRIPTOR_RANGE r0 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0}, r1 = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0};
-    D3D12_ROOT_PARAMETER p[3] = {};
+    D3D12_DESCRIPTOR_RANGE r2 = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, TEX - 1, 0, 1, 0};
+    D3D12_ROOT_PARAMETER p[7] = {};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[0].Constants.Num32BitValues = 4;
     p[1].DescriptorTable = {1, &r0};
     p[2].DescriptorTable = {1, &r1};
+    p[3].DescriptorTable = {1, &r2};
+    p[4].ParameterType = p[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    p[4].Descriptor.ShaderRegister = 1;
+    p[5].Descriptor.ShaderRegister = 2;
+    p[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    p[6].Descriptor.ShaderRegister = 1;
     D3D12_STATIC_SAMPLER_DESC sm = {};
     sm.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sm.AddressU = sm.AddressV = sm.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sm.MaxLOD = 1000;
-    D3D12_ROOT_SIGNATURE_DESC rd = {3, p, 1, &sm, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    D3D12_ROOT_SIGNATURE_DESC rd = {7, p, 1, &sm, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ID3DBlob *blob, *err = NULL;
     CK(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err));
     CK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rs)));
@@ -393,6 +503,19 @@ static void setup() {
     c.pRootSignature = rs;
     c.CS = {g_cs_taps, sizeof(g_cs_taps)};
     CK(dev->CreateComputePipelineState(&c, IID_PPV_ARGS(&p_cs)));
+    for (auto &k : kernels) {
+        c.CS = {k.code, k.size};
+        CK(dev->CreateComputePipelineState(&c, IID_PPV_ARGS(&k.p)));
+    }
+    D3D12_RESOURCE_DESC bd = {};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bd.Width = 65536 * 16;
+    bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    buf_rows = committed(bd, D3D12_HEAP_TYPE_DEFAULT, NPS);
+    bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    buf_sums = committed(bd, D3D12_HEAP_TYPE_DEFAULT, UA);
 
     D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4 * TEX, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     CK(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&h_srv)));
@@ -428,6 +551,12 @@ int main(int argc, char **argv) {
     if (want("compute_free")) ok &= independent("compute_free", 16);
     if (want("queues_apart")) ok &= two_queues("queues_apart", false);
     if (want("queues_both")) ok &= two_queues("queues_both", true);
+    for (auto &k : kernels)
+        if (want(k.name)) ok &= kernel(k);
+    if (want("empty")) ok &= many_draws("empty", 1);
+    if (want("draws")) ok &= many_draws("draws", 4000);
+    if (want("passes")) ok &= many_passes("passes", 128);
+    if (want("dispatches")) ok &= many_dispatches("dispatches", 1024);
     if (!ran) {
         P("no such case: %s\n", only);
         return 2;

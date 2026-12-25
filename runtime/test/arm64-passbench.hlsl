@@ -37,3 +37,63 @@ float4 ps_taps(V i) : SV_Target { return taps(i.uv); }
 
 [numthreads(8, 8, 1)]
 void cs_taps(uint3 id : SV_DispatchThreadID) { dst[id.xy] = taps((id.xy + 0.5) * inv); }
+
+// one kind of shader work each, over the whole target; work = loop count
+StructuredBuffer<float4> rows : register(t1);
+ByteAddressBuffer raw : register(t2);
+Texture2D<float4> many[] : register(t0, space1);
+RWByteAddressBuffer sums : register(u1);
+groupshared float4 gs[64];
+
+[numthreads(8, 8, 1)]
+void cs_alu(uint3 id : SV_DispatchThreadID) {
+    float4 a = float4(id.xy * inv, 0.3, 0.7);
+    for (uint i = 0; i < work; i++) a = frac(a.yzwx * 1.31 + sqrt(abs(a.zwxy)) * 0.7 + 0.013 * i);
+    dst[id.xy] = a + 0.01;
+}
+[numthreads(8, 8, 1)]
+void cs_rows(uint3 id : SV_DispatchThreadID) {
+    float4 a = 0;
+    uint k = id.x * 7 + id.y * 131;
+    for (uint i = 0; i < work; i++) { a += rows[k & 65535]; k = k * 5 + 17 + i; }
+    dst[id.xy] = a / work + 0.01;
+}
+[numthreads(8, 8, 1)]
+void cs_raw(uint3 id : SV_DispatchThreadID) {
+    float4 a = 0;
+    uint k = id.x * 7 + id.y * 131;
+    for (uint i = 0; i < work; i++) { a += asfloat(raw.Load4((k & 65535) * 16)); k = k * 5 + 17 + i; }
+    dst[id.xy] = a / work + 0.01;
+}
+[numthreads(8, 8, 1)]
+void cs_many(uint3 id : SV_DispatchThreadID) {
+    float4 a = 0;
+    for (uint i = 0; i < work; i++) {
+        uint k = (id.x / 8 + id.y / 8 + i) & 7;
+        a += many[NonUniformResourceIndex(k)].SampleLevel(s, (id.xy + 0.5) * inv + inv * i, 0);
+    }
+    dst[id.xy] = a / work + 0.01;
+}
+[numthreads(8, 8, 1)]
+void cs_atomic(uint3 id : SV_DispatchThreadID) {
+    uint a = 0, o;
+    for (uint i = 0; i < work; i++) { sums.InterlockedAdd(((id.x * 13 + id.y * 7 + i * 97) & 65535) * 4, 1, o); a += o & 1; }
+    dst[id.xy] = float4(a, 1, 1, 1) / work + 0.01;
+}
+[numthreads(8, 8, 1)]
+void cs_group(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    gs[gi] = float4(id.xy * inv, 1, 1);
+    for (uint i = 0; i < work; i++) {
+        GroupMemoryBarrierWithGroupSync();
+        float4 v = gs[(gi + 9 + i) & 63];
+        GroupMemoryBarrierWithGroupSync();
+        gs[gi] = v * 0.99 + 0.01;
+    }
+    dst[id.xy] = gs[gi] + 0.01;
+}
+[numthreads(8, 8, 1)]
+void cs_wave(uint3 id : SV_DispatchThreadID) {
+    float a = id.x * inv.x;
+    for (uint i = 0; i < work; i++) a = frac(WaveActiveSum(a) * 0.37 + WavePrefixSum(a) * 0.11 + WaveReadLaneFirst(a) + 0.1);
+    dst[id.xy] = a + 0.01;
+}
