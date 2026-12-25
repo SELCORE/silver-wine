@@ -8,8 +8,9 @@
  * "empty" is the cost of a submit with next to nothing in it: take it off the others.
  * Each case is recorded once and submitted <rounds> times; the time is submit to
  * fence. RESULT <case> <median ms> <min ms> ok|BLACK. Exit 0 = no case was black.
- * submits / one_submit: 128 small lists one by one or in one call. free / indirect: the
- * same dispatches with sizes from the list or from a buffer.
+ * [tiny_]submits[_new] / [tiny_]lists[_new]: 128 small lists one by one or in one call;
+ * _new records them again for each round, and <case>_rec is the time that takes (CPU).
+ * free / indirect: the same dispatches with sizes from the list or from a buffer.
  * PASSBENCH_SKIP=1 leaves the draws and dispatches out: that run has to fail.
  *
  * Build:
@@ -29,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <string>
 #include <vector>
 #include "arm64-passbench.h"
 
@@ -104,12 +106,22 @@ struct Queue {
 struct List {
     ID3D12CommandAllocator *a;
     ID3D12GraphicsCommandList *l;
-    explicit List(D3D12_COMMAND_LIST_TYPE t) {
+    D3D12_COMMAND_LIST_TYPE type;
+    explicit List(D3D12_COMMAND_LIST_TYPE t) : type(t) {
         CK(dev->CreateCommandAllocator(t, IID_PPV_ARGS(&a)));
         CK(dev->CreateCommandList(0, t, a, NULL, IID_PPV_ARGS(&l)));
+        bind();
+    }
+    void bind() {
         l->SetDescriptorHeaps(1, &h_srv);
         l->SetComputeRootSignature(rs);
-        if (t == D3D12_COMMAND_LIST_TYPE_DIRECT) l->SetGraphicsRootSignature(rs);
+        if (type == D3D12_COMMAND_LIST_TYPE_DIRECT) l->SetGraphicsRootSignature(rs);
+    }
+    /* only once the GPU is done with it */
+    void reset() {
+        CK(a->Reset());
+        CK(l->Reset(a, NULL));
+        bind();
     }
     ~List() {
         l->Release();
@@ -354,19 +366,43 @@ static bool kernel(const Kernel &k) {
 
 /* many small things: draws with a table change each, passes that keep what the
  * target holds, dispatches that wait for each other */
+static void small_draws(ID3D12GraphicsCommandList *l, Set &s, UINT count) {
+    for (UINT i = 1; i < TEX; i++) move(l, s.t[i], RT, PS);
+    pass(l, s, 0, 64, 1, 0);
+    l->SetPipelineState(p_grid);
+    for (UINT i = 0; i < count && !skip; i++) {
+        constants(l, false, 8, 1 + i % 4);
+        l->SetGraphicsRootDescriptorTable(1, gpu(s.base + 1 + i % (TEX - 1)));
+        l->DrawInstanced(8 * 8 * 6, 1, 0, 0);
+    }
+    for (UINT i = 1; i < TEX; i++) move(l, s.t[i], PS, RT);
+}
+
 static bool many_draws(const char *name, UINT count) {
     Set s(0, PLAIN);
     List l(D3D12_COMMAND_LIST_TYPE_DIRECT);
-    for (UINT i = 1; i < TEX; i++) move(l.l, s.t[i], RT, PS);
-    pass(l.l, s, 0, 64, 1, 0);
-    l.l->SetPipelineState(p_grid);
-    for (UINT i = 0; i < count && !skip; i++) {
-        constants(l.l, false, 8, 1 + i % 4);
-        l.l->SetGraphicsRootDescriptorTable(1, gpu(s.base + 1 + i % (TEX - 1)));
-        l.l->DrawInstanced(8 * 8 * 6, 1, 0, 0);
-    }
-    for (UINT i = 1; i < TEX; i++) move(l.l, s.t[i], PS, RT);
+    small_draws(l.l, s, count);
     return timed(name, l, s, 0);
+}
+
+/* the same, recorded for each round */
+static bool new_draws(const char *name, UINT count) {
+    Set s(0, PLAIN);
+    List l(D3D12_COMMAND_LIST_TYPE_DIRECT);
+    CK(l.l->Close());
+    std::vector<double> t, rec;
+    for (UINT r = 0; r < ROUNDS + 2; r++) {
+        l.reset();
+        double a = now_ms();
+        small_draws(l.l, s, count);
+        CK(l.l->Close());
+        double b = now_ms();
+        gq.run(l.l);
+        gq.wait();
+        if (r >= 2) t.push_back(now_ms() - b), rec.push_back(b - a);
+    }
+    report((std::string(name) + "_rec").c_str(), rec, false);
+    return report(name, t, black(s, 0));
 }
 
 static bool many_passes(const char *name, UINT count) {
@@ -405,40 +441,51 @@ static bool many_dispatches(const char *name, UINT count) {
     return timed(name, l, s, 1);
 }
 
-/* the same small lists handed over one by one, or all in one call. tiny: one small
- * dispatch each instead of a render pass with clears, so the list itself is the cost */
-static bool many_submits(const char *name, UINT count, bool one, bool tiny) {
+/* small lists handed over one by one, or all in one call. tiny: one small dispatch each
+ * instead of a render pass with clears, so the list itself is the cost. A driver may keep
+ * what a list holds and record it again when it comes a second time, which a game never
+ * does, so again = false records every list anew for each round (<case>_rec: that time) */
+static void small_list(ID3D12GraphicsCommandList *l, Set &s, UINT i, bool tiny) {
+    if (!tiny || i < 2) return pass(l, s, i % 2, 64, 1, 0);
+    move(l, s.t[0], RT, NPS);
+    move(l, s.t[2], RT, UA);
+    l->SetPipelineState(p_cs);
+    constants(l, true, 1, 1);
+    l->SetComputeRootDescriptorTable(1, gpu(s.base));
+    l->SetComputeRootDescriptorTable(2, gpu(s.base + TEX + 2));
+    if (!skip) l->Dispatch(8, 8, 1);
+    move(l, s.t[2], UA, RT);
+    move(l, s.t[0], NPS, RT);
+}
+
+static bool many_submits(const char *name, UINT count, bool one, bool tiny, bool again) {
     Set s(0, UAV);
     std::vector<List *> ls;
     std::vector<ID3D12CommandList *> cs;
     for (UINT i = 0; i < count; i++) {
-        List *l = new List(D3D12_COMMAND_LIST_TYPE_DIRECT);
-        if (tiny && i > 1) {
-            move(l->l, s.t[0], RT, NPS);
-            move(l->l, s.t[2], RT, UA);
-            l->l->SetPipelineState(p_cs);
-            constants(l->l, true, 1, 1);
-            l->l->SetComputeRootDescriptorTable(1, gpu(s.base));
-            l->l->SetComputeRootDescriptorTable(2, gpu(s.base + TEX + 2));
-            if (!skip) l->l->Dispatch(8, 8, 1);
-            move(l->l, s.t[2], UA, RT);
-            move(l->l, s.t[0], NPS, RT);
-        } else pass(l->l, s, i % 2, 64, 1, 0);
-        CK(l->l->Close());
-        ls.push_back(l);
-        cs.push_back(l->l);
+        ls.push_back(new List(D3D12_COMMAND_LIST_TYPE_DIRECT));
+        cs.push_back(ls[i]->l);
+        small_list(ls[i]->l, s, i, tiny);
+        CK(ls[i]->l->Close());
     }
-    std::vector<double> t;
+    std::vector<double> t, rec;
     for (UINT r = 0; r < ROUNDS + 2; r++) {
         double a = now_ms();
+        if (!again && r) for (UINT i = 0; i < count; i++) {
+            ls[i]->reset();
+            small_list(ls[i]->l, s, i, tiny);
+            CK(ls[i]->l->Close());
+        }
+        double b = now_ms();
         if (one) {
             gq.q->ExecuteCommandLists(count, cs.data());
             CK(gq.q->Signal(gq.f, ++gq.v));
         } else for (auto l : ls) gq.run(l->l);
         gq.wait();
-        if (r >= 2) t.push_back(now_ms() - a);
+        if (r >= 2) t.push_back(now_ms() - b), rec.push_back(b - a);
     }
     for (auto l : ls) delete l;
+    if (!again) report((std::string(name) + "_rec").c_str(), rec, false);
     return report(name, t, black(s, 1));
 }
 
@@ -664,12 +711,13 @@ int main(int argc, char **argv) {
         if (want(k.name)) ok &= kernel(k);
     if (want("empty")) ok &= many_draws("empty", 1);
     if (want("draws")) ok &= many_draws("draws", 4000);
+    if (want("draws_new")) ok &= new_draws("draws_new", 4000);
     if (want("passes")) ok &= many_passes("passes", 128);
     if (want("dispatches")) ok &= many_dispatches("dispatches", 1024);
-    if (want("submits")) ok &= many_submits("submits", 128, false, false);
-    if (want("one_submit")) ok &= many_submits("one_submit", 128, true, false);
-    if (want("tiny_submits")) ok &= many_submits("tiny_submits", 128, false, true);
-    if (want("tiny_lists")) ok &= many_submits("tiny_lists", 128, true, true);
+    for (int f = 0; f < 8; f++) {
+        std::string n = std::string(f & 1 ? "tiny_" : "") + (f & 2 ? "lists" : "submits") + (f & 4 ? "_new" : "");
+        if (want(n.c_str())) ok &= many_submits(n.c_str(), 128, f & 2, f & 1, !(f & 4));
+    }
     if (want("free")) ok &= many_indirect("free", 1024, true, true);
     if (want("indirect")) ok &= many_indirect("indirect", 1024, true, false);
     if (want("indirect_draws")) ok &= many_indirect("indirect_draws", 4000, false, false);
