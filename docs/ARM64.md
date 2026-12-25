@@ -641,6 +641,9 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
     INFERRED: the title's gpu work changed with the game's update, not with this package. not proven: that takes
     a6-beta13 on the updated game, or this package with the window known to be in front. a6-beta16 costing more
     than a6-beta13 on the new shaders is not ruled out
+  - looked at and not it (MEASURED, read-only): the game's graphics settings file is rewritten at every start
+    with the same content (six kept copies, 12/23 to 12/25), and vkd3d made the swapchain once, 3600 x 2338, with
+    no resize or recreate line later in either start. the game's inner render scale is in no log
   - no compile wave: the metal compiler was busy once at 30 s and idle after, where a6-beta13's start kept it at
     nine cores for all 15 minutes. the driver's store was empty for this driver (it keeps it under a new folder
     name, `mach9_shader_cache`) and got 234 files, 5.8 MB. the game's own pipeline precompile threads never
