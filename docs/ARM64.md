@@ -454,7 +454,8 @@ only binary that differs.
   is the same file as v0.8.0's), which d3dversion's no-rule d3d8 leg and hello's default-tree lines want. neither
   is the driver and neither is new; this game uses d3d11 and d3d12
 
-a6-beta16 candidate (2026-12-25, built and checked without the game, not uploaded, never started with the game):
+a6-beta16 (2026-12-25; on the beta's arm64 slot since 13:43 KST, started once with the game, both at the end of
+this part):
 a6-beta15 with one more wine fix from athei/wine and nothing else.
 
 - `upstream/wine/0010` (f4e66b8, 2026-12-23, as it is): macos can show the arrow while appkit still records the
@@ -618,7 +619,7 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
     three checks newer than our base)
   - shader store: a store filled with a6-beta15's driver (160 misses, 81 files) is read whole with a6-beta16's
     (80 hits, 0 misses). there is no control for it, the two drivers being one file
-  - not measured: anything in the game, and the cursor fix itself (see above)
+  - not measured by then: anything in the game, and the cursor fix itself (see above)
 - the same compare showed that bytes depend on the build folder's name: wine's PE files carry the path (same sizes,
   other bytes) and DXMT's winemetal.so differs in 24014 bytes of code at the same size when built in the copy
   (same source commit; it looks like addresses that moved, nobody took it apart). so a package is
@@ -626,6 +627,44 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   on (READ in kk_instance.c and kk_physical_device.c: LC_UUID, the options, the gpu family, the macos build), so
   a driver file with other bytes would make every install build its shader store once more; the driver turned
   out not to depend on the folder (step 19 above)
+- first start with the game (MEASURED on the mac, 2026-12-25 13:21-13:32 KST: a copy of the game folder, wine's
+  sound driver off, tpshell 0, stopped by a 610 s cap; next to the a6-beta13 package's start of the day before):
+  - window after 30 s, first frame after 40 s (a6-beta13: 30 and 41), the title reached, no crash, no hang, no
+    device-removed line. stopped with `wineserver -k`, every process gone a second later, no crash report: the bus
+    error at quit that a6-beta13 has did not come (one stop, so that says little yet)
+  - 117-120 fps from the second minute, gpu time 6.10 ms a frame (a6-beta13: 6.09). then, 110 s after the first
+    frame, a hitch of about 1.5 s and 90-91 fps to the end: gpu 7.8 ms, a third of the frames one refresh late,
+    the game's cpu unchanged
+  - what the records say about that step: in those minutes no other program took or dropped a playback assertion
+    and none rose by half a core, so "something else on the mac" is not what they show. the game itself fetched a
+    content update at the title, new global shaders among it, and its files landed 3 to 6 s before the step.
+    INFERRED: the title's gpu work changed with the game's update, not with this package. not proven: that takes
+    a6-beta13 on the updated game, or this package with the window known to be in front. a6-beta16 costing more
+    than a6-beta13 on the new shaders is not ruled out
+  - looked at and not it (MEASURED, read-only): the game's graphics settings file is rewritten at every start
+    with the same content (six kept copies, 12/23 to 12/25), and vkd3d made the swapchain once, 3600 x 2338, with
+    no resize or recreate line later in either start. the game's inner render scale is in no log
+  - no compile wave: the metal compiler was busy once at 30 s and idle after, where a6-beta13's start kept it at
+    nine cores for all 15 minutes. the driver's store was empty for this driver (it keeps it under a new folder
+    name, `mach9_shader_cache`) and got 234 files, 5.8 MB. the game's own pipeline precompile threads never
+    showed up in this start (twelve of them at 42-45% the day before), so the wave of the day before was the game
+    precompiling and this time it did not; why is open (the shipping game writes no log that says). the system's
+    metal cache was warm from the day before (+7.6 MB against +234 MB). the old folder name `mesa_shader_cache`
+    is still written by the second mesa in the package (libgallium, built at the older pin): 17 files while the
+    launcher was up
+  - game memory 2.5 GB resident at most (a6-beta13: 3.2), pressure normal throughout, no window-server fence
+    line, no sound thread in the game in 20 checks
+- on the beta (2026-12-25 13:43 KST): the gated package as it is (sha256 above), the arm64 slot only. the other
+  entries of the manifest are as before and the file fetched back from the server has the same hash. no github
+  release, no binary here. every arm64 beta install builds its driver store once more after this (small at the
+  title, see the start above; in the world not measured)
+- the upload went out before the read of the records above was in: i took a guess ("probably another program")
+  for a go. the read then said it was not another program. the owner chose to keep it; a6-beta13's file stays on
+  the server to go back to
+- found on the way in the test tools on the mac (scratch, not in this repo): the memory watchdog's sum skipped
+  the game process (its name has a space in it), fixed with a test that fails on the old form; a sound check ran
+  the new driver without `MESA_SHADER_CACHE_DIR`, so the driver made its default cache folder in the home
+  directory (moved into the test folder, nothing deleted), and the scripts now set the variable and check it
 
 ## todo
 
