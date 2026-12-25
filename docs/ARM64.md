@@ -591,6 +591,17 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   - MEASURED in the cloud on the real patched tree: the same 14 modules; a header changed after its line, msvcrt
     changed after its line, a new header and a header of the commit removed each stop (the last with
     "its id now: deleted"); the tree as before after each. the selftest: 89 scenarios
+  - the fix made one scenario blind, and the planted breaks are what showed it. the scenario with a patch step
+    that fails without a word failed an edit the tree then lacked; with the new rule that run stops anyway, at
+    the table line nothing reads, so the script with `set -e` taken out of the second run passed all 89. the
+    scenario now fails one more edit after the ones the tree has: were the failure not seen, the step would end
+    at the very tree that is there and the check would pass. the script was right all along, the test was not
+    (MEASURED: with the scenario as it is now, 95 planted breaks in the script, 95 caught, bash 5.2)
+- on the mac (MEASURED, step 22, clones at 724696d and 7ec243b): the 89 scenarios pass on bash 3.2 (11 s);
+  `package` takes 151 s and gives the gated tree again (2044 files, 0 differ) with nothing left behind (no `.part`,
+  no check folder) and `WINE_COMMIT` untouched; the build records stand in the order the new check wants (dxmt's
+  34 s after wine's); with a new header planted in the built tree it stops after 13 s, nothing staged, and the out
+  folder then holds no package of that name (the gated one was put back from its copy)
 - built again in the one folder all packages come from, and checked (MEASURED on the mac, step 19, from a clone at
   fafaacb): `package` in the copy folder now stops with "no fex build"; build 987 s with no error; the driver
   built here is the same file as the one built in the copy folder (9,546,176 bytes, same Mach-O UUID), so the
