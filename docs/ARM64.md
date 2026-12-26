@@ -677,9 +677,11 @@ driver patches of ours and five more wine fixes from athei/wine.
   gpu time per small command list when many go into one ExecuteCommandLists, 4 on d3dmetal. now one submit is one
   commit (16 command buffers at most, a drawable's wait and signal stay where they were). vkd3d-proton appends a
   barrier command buffer to every submit that has to be recorded again each time, it goes into the same commit
+  too. metal only tells when a whole commit is done, so the 10 s after which work that never ends loses the device
+  gets 2 s more for each further command buffer in it (found in the code review)
 - tested in the cloud with the driver's own queue code against a pretend metal queue that writes down what reaches it
-  (order, events, drawables, errors, out of memory): the old code gives one commit per list, the new one passes, ten
-  planted breaks are all caught
+  (order, events, drawables, errors, out of memory, the time limit): the old code gives one commit per list, the new
+  one passes, eleven planted breaks are all caught
 - `mesa/0002`: threadgroup memory is a char array in the shader text, and metal goes by its alignment, so each access
   was done in bytes. aligned to 16 now. about 2x in a loop over groupshared memory, next to nothing in this game
 - `upstream/wine/0011` to `0015`: a wineserver reply or a read into a write-watched page ended the thread or lost the

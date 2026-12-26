@@ -1,5 +1,5 @@
 kosmickrisp: one Metal commit for the command buffers of a submit
-every VkCommandBuffer was a commit of its own, and each commit costs GPU time (runtime/test/arm64-passbench.cpp, many small lists in one ExecuteCommandLists: 21 us per list, 4 on D3DMetal). now they are gathered and committed together: at the end of the submit, after 16 of them, around a drawable's wait and signal, and with a command buffer that has to be recorded again (vkd3d-proton appends one to every submit, so list + barrier is one commit too). the order on the queue and what happens on an error stay the same. the 10 s limit for work that never ends now counts for up to 16 command buffers together.
+every VkCommandBuffer was a commit of its own, and each commit costs GPU time (runtime/test/arm64-passbench.cpp, many small lists in one ExecuteCommandLists: 21 us per list, 4 on D3DMetal). now they are gathered and committed together: at the end of the submit, after 16 of them, around a drawable's wait and signal, and with a command buffer that has to be recorded again (vkd3d-proton appends one to every submit, so list + barrier is one commit too). the order on the queue and what happens on an error stay the same. metal only tells when a whole commit is done, so the 10 s limit for work that never ends gets 2 s more for each further command buffer (40 s at most).
 ---
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 index b48a3a6..4d0bd74 100644
@@ -63,31 +63,75 @@ index a7b988f..43a5618 100644
                              const struct kk_shader *shader);
  
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
-index 6d529fd..0370081 100644
+index 6d529fd..2302e8b 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
-@@ -63,6 +63,11 @@ struct kk_commit_data {
+@@ -38,6 +38,7 @@ struct kk_commit_data {
+    /* The queue's own command buffer for the mappings of a sparse bind */
+    bool sparse_bind;
+    uint64_t commit_ns;
++   uint32_t timeout_s;
+    struct kk_queue_waits waits;
+    /* A copy, since the application can record its command buffer again before
+     * the feedback comes */
+@@ -63,6 +64,15 @@ struct kk_commit_data {
   */
  #define KK_COMMIT_TIMEOUT_S 10u
  
 +/* The command buffers of a submit go to Metal in one commit, since each commit
-+ * costs GPU time of its own. The time limit above is then for all of them
-+ * together, so there is a limit to how many share one. */
++ * costs GPU time of its own. Metal tells only when all of them are done, so
++ * each after the first adds this to the limit. It is less than the first gets,
++ * so that work that does not end is still found soon, but what Windows gives a
++ * command buffer before it resets the GPU. The number of them is limited for
++ * the same reason. */
++#define KK_COMMIT_TIMEOUT_NEXT_S  2u
 +#define KK_COMMIT_MAX_CMD_BUFFERS 16u
 +
  uint64_t
  kk_queue_uptime_ns(void)
  {
-@@ -187,7 +192,7 @@ kk_queue_begin_commit_locked(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
+@@ -187,8 +197,12 @@ kk_queue_begin_commit_locked(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
     commit->queue = queue;
     commit->cmd = cmd;
     commit->sparse_bind = false;
 -   commit->loop_shaders.count = 0u;
 +   commit->loop_shaders = queue->commit_loop_shaders;
     commit->commit_ns = kk_queue_uptime_ns();
++   /* 0 command buffers for a sparse bind */
++   commit->timeout_s =
++      KK_COMMIT_TIMEOUT_S +
++      (MAX2(queue->commit_cmd_count, 1u) - 1u) * KK_COMMIT_TIMEOUT_NEXT_S;
     /* The references to the events move with them. */
     commit->waits = queue->waits;
-@@ -401,10 +406,10 @@ kk_cmd_buffer_has_work(struct kk_cmd_buffer *cmd)
+    queue->waits.count = 0u;
+@@ -281,6 +295,7 @@ VkResult
+ kk_queue_check_timeout(struct kk_queue *queue)
+ {
+    bool timed_out = false;
++   uint32_t timeout_s = 0u;
+    char *what = NULL;
+ 
+    mtx_lock(&queue->mutex);
+@@ -291,7 +306,8 @@ kk_queue_check_timeout(struct kk_queue *queue)
+          MAX2(oldest->commit_ns, queue->last_completion_ns);
+       const uint64_t now_ns = kk_queue_uptime_ns();
+ 
+-      timed_out = now_ns - start_ns >= KK_COMMIT_TIMEOUT_S * 1000000000ull;
++      timeout_s = oldest->timeout_s;
++      timed_out = now_ns - start_ns >= timeout_s * 1000000000ull;
+       if (timed_out)
+          what = kk_queue_describe_commit_locked(queue, oldest, now_ns);
+    }
+@@ -304,7 +320,7 @@ kk_queue_check_timeout(struct kk_queue *queue)
+       kk_queue_device(queue),
+       "A command buffer did not complete within %u s; its GPU work keeps "
+       "running until the process exits (%s)",
+-      KK_COMMIT_TIMEOUT_S, what ? what : "out of memory");
++      timeout_s, what ? what : "out of memory");
+    ralloc_free(what);
+    return result;
+ }
+@@ -401,10 +417,10 @@ kk_cmd_buffer_has_work(struct kk_cmd_buffer *cmd)
     return cmd->metal.cmd_buf;
  }
  
@@ -102,7 +146,7 @@ index 6d529fd..0370081 100644
  static bool
  kk_queue_gather_cmd_bufs(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
  {
-@@ -412,20 +417,31 @@ kk_queue_gather_cmd_bufs(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
+@@ -412,20 +428,31 @@ kk_queue_gather_cmd_bufs(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
  
     uint32_t done_count =
        util_dynarray_num_elements(&cmd->metal.done_bufs, mtl_command_buffer *);
@@ -142,7 +186,7 @@ index 6d529fd..0370081 100644
  /* Commits what kk_queue_gather_cmd_bufs gathered */
  static void
  kk_queue_commit(struct kk_queue *queue, mtl_feedback_handler_callback callback,
-@@ -438,8 +454,28 @@ kk_queue_commit(struct kk_queue *queue, mtl_feedback_handler_callback callback,
+@@ -438,8 +465,28 @@ kk_queue_commit(struct kk_queue *queue, mtl_feedback_handler_callback callback,
        util_dynarray_num_elements(&queue->commit_bufs, mtl_command_buffer *),
        options);
     mtl_release(options);
@@ -171,7 +215,7 @@ index 6d529fd..0370081 100644
  static VkResult
  rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
                                 struct kk_cmd_buffer *cmd)
-@@ -499,10 +535,10 @@ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+@@ -499,10 +546,10 @@ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
     struct kk_commit_data *commit =
        kk_queue_begin_commit_locked(queue, rerecord);
     if (commit == NULL) {
@@ -183,7 +227,7 @@ index 6d529fd..0370081 100644
     queue->commits_in_flight++;
     kk_queue_commit(queue, rerecord_commit_callback, commit);
  
-@@ -880,10 +916,20 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+@@ -880,10 +927,20 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
           return result;
     }
  
@@ -204,7 +248,7 @@ index 6d529fd..0370081 100644
        if (cmd_buffer->drawable) {
           mtl_command_queue_wait_for_drawable(queue->mtl_handle,
                                               cmd_buffer->drawable);
-@@ -895,26 +941,23 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+@@ -895,26 +952,23 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
        /* Metal's command buffers are one time use, re-record multiple
         * submissions. */
        if (cmd_buffer->submitted) {
@@ -243,7 +287,7 @@ index 6d529fd..0370081 100644
           mtl_command_queue_signal_drawable(queue->mtl_handle,
                                             cmd_buffer->drawable);
           mtl_release(cmd_buffer->drawable);
-@@ -922,6 +965,10 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+@@ -922,6 +976,10 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
        }
     }
  
@@ -254,7 +298,7 @@ index 6d529fd..0370081 100644
     for (uint32_t i = 0u; i < submit->signal_count; ++i) {
        struct vk_sync_signal *signal = &submit->signals[i];
        struct kk_sync_timeline *sync =
-@@ -987,6 +1034,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+@@ -987,6 +1045,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
     queue->last_completion_ns = 0u;
     memset(&queue->waits, 0, sizeof(queue->waits));
     queue->commit_bufs = UTIL_DYNARRAY_INIT;

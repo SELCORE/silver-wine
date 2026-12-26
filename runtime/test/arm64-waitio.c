@@ -2,8 +2,10 @@
  * without its fix (patches/arm64/upstream/wine 0011-0015):
  *   recv    recv() into a buffer that crosses into a write-watched page nothing has written since the reset: all bytes
  *           have to arrive, before 0012 the socket's data was gone and the call failed
- *   pipe    the same with ReadFile() on a pipe
- *   reply   a registry value read into such a page: the answer comes from the wineserver, before 0011 the thread ended
+ *   file    the same with ReadFile() at a file's own position: before 0012 the position had moved over the first page when
+ *           the read was made again, so the data came shifted and the end was missing
+ *   reply   a registry value read into such a page with NtQueryValueKey, which has the wineserver write to it directly:
+ *           before 0011 the thread ended
  *   cancel  CancelIo() with an APC on the cancelled read: the call has to return without running the APC, and the next
  *           alertable wait has to run it
  *   pool    RegisterWaitForSingleObject, removed while the wait thread is stopped, then the object is signaled: the
@@ -12,14 +14,20 @@
  * The pool and mutex cases follow tests athei wrote for Wine (athei/wine cd6d1973 dlls/ntdll/tests/threadpool.c and
  * 56b5c325 dlls/kernel32/tests/sync.c), so this file is lgpl-2.1-or-later too.
  * Usage: waitio.exe [case ...]; without one, all. Exit 0 only when every case passed.
- * Build: x86_64-, i686- or aarch64-w64-mingw32-clang -O2 arm64-waitio.c -lws2_32 -ladvapi32 */
+ * Build: x86_64-, i686- or aarch64-w64-mingw32-clang -O2 arm64-waitio.c -lws2_32 -ladvapi32 -lntdll */
 #include <winsock2.h>
 #include <windows.h>
+#include <winternl.h>
 #include <stdio.h>
 #include <string.h>
 
 #define WATCHED 0x20000
 #define HOST_PAGE 0x4000    /* the larger of the two sizes macOS can give a process (4 or 16 KB): the edge is right for both */
+
+/* winternl.h leaves these out */
+typedef struct { ULONG TitleIndex, Type, DataLength; UCHAR Data[1]; } KEY_VALUE_PARTIAL_INFORMATION;
+enum { KeyValuePartialInformation = 2 };
+NTSTATUS NTAPI NtQueryValueKey(HANDLE, const UNICODE_STRING *, int, void *, DWORD, DWORD *);
 
 static int failed;
 static void result(const char *name, int ok, const char *text, unsigned long got)
@@ -77,34 +85,45 @@ static void test_recv(void)
     VirtualFree(mem, 0, MEM_RELEASE);
 }
 
-static void test_pipe(void)
+static void test_file(void)
 {
     char *mem = watched_memory(), *buf = mem + HOST_PAGE - LEN / 2;
+    char name[MAX_PATH], dir[MAX_PATH];
     static char data[LEN];
-    HANDLE r, w;
     DWORD n = 0, got = 0;
+    HANDLE f;
 
-    if (!mem || !CreatePipe(&r, &w, NULL, 4 * LEN)) { result("pipe", 0, "could not set up, error", GetLastError()); return; }
+    GetTempPathA(sizeof(dir), dir);
+    GetTempFileNameA(dir, "wio", 0, name);
+    f = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
     fill(data, LEN);
-    WriteFile(w, data, LEN, &n, NULL);
-    CloseHandle(w);     /* a read after lost data ends instead of waiting */
-    while (got < LEN && ReadFile(r, buf + got, LEN - got, &n, NULL) && n) got += n;
-    result("pipe", got == LEN && right(buf, LEN), got == LEN ? "bytes" : "only this many bytes came:", got);
-    CloseHandle(r);
+    if (!mem || f == INVALID_HANDLE_VALUE || !WriteFile(f, data, LEN, &n, NULL) || SetFilePointer(f, 0, NULL, FILE_BEGIN))
+    {
+        result("file", 0, "could not set up, error", GetLastError());
+        return;
+    }
+    while (got < LEN && ReadFile(f, buf + got, LEN - got, &n, NULL) && n) got += n;
+    result("file", got == LEN && right(buf, LEN), got == LEN ? "bytes" : "only this many bytes came:", got);
+    CloseHandle(f);
     VirtualFree(mem, 0, MEM_RELEASE);
 }
 
 static DWORD WINAPI reply_thread(void *arg)
 {
-    DWORD size = LEN, type;
-    LSTATUS ret = RegQueryValueExA(((HKEY *)arg)[0], "v", NULL, &type, ((BYTE **)arg)[1], &size);
+    UNICODE_STRING name;
+    ULONG size = 0;
+    NTSTATUS status;
 
-    return ret ? 1000 + ret : size;
+    RtlInitUnicodeString(&name, L"v");
+    status = NtQueryValueKey(((void **)arg)[0], &name, KeyValuePartialInformation, ((void **)arg)[1],
+                             FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[LEN]), &size);
+    return status ? (DWORD)status : 1;
 }
 
 static void test_reply(void)
 {
     char *mem = watched_memory();
+    KEY_VALUE_PARTIAL_INFORMATION *info;
     static char data[LEN];
     void *arg[2];
     HANDLE thread;
@@ -119,11 +138,11 @@ static void test_reply(void)
         return;
     }
     arg[0] = key;
-    arg[1] = mem + HOST_PAGE - LEN / 2;
+    arg[1] = info = (void *)(mem + HOST_PAGE - LEN / 2);
     thread = CreateThread(NULL, 0, reply_thread, arg, 0, NULL);
     if (WaitForSingleObject(thread, 5000)) code = ~0u;
     else GetExitCodeThread(thread, &code);
-    result("reply", code == LEN && right(arg[1], LEN), "the thread that asked ended with", code);
+    result("reply", code == 1 && info->DataLength == LEN && right((char *)info->Data, LEN), "the thread that asked ended with (1 is right)", code);
     RegCloseKey(key);
     RegDeleteKeyA(HKEY_CURRENT_USER, "Software\\waitio-test");
 }
@@ -273,7 +292,7 @@ static void test_mutex(const char *self)
 
 int main(int argc, char **argv)
 {
-    static const char *const all[] = { "recv", "pipe", "reply", "cancel", "pool", "mutex" };
+    static const char *const all[] = { "recv", "file", "reply", "cancel", "pool", "mutex" };
     char self[MAX_PATH];
     int i, j, n = argc > 1 ? argc - 1 : (int)ARRAYSIZE(all);
 
@@ -287,7 +306,7 @@ int main(int argc, char **argv)
         switch (j)
         {
         case 0: test_recv(); break;
-        case 1: test_pipe(); break;
+        case 1: test_file(); break;
         case 2: test_reply(); break;
         case 3: test_cancel(); break;
         case 4: test_pool(); break;
