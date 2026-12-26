@@ -60,6 +60,7 @@ case "$e $a" in
   hostgrain.exe*) echo "case $a stale 0 of 200"; echo done; exit 0 ;;
   swrule.exe*) if [ -n "${WINE_SILVER_SHARED_WRITE:-}" ]; then echo "wrong 0 of 8"; else echo "answer off (class unknown)"; fi; exit 0 ;;
   killwake*) exit 0 ;;
+  waitio*) [ "${FAKE_WAITIO:-}" = 1 ] && { echo "FAIL pool: of 20 signals, lost to a removed wait: 20"; exit 1; }; exit 0 ;;
   gdikill*" 2") if [ "${FAKE_DEADCTL:-}" = 1 ]; then echo "ok 600 kills, 100 rounds, 3 s, probe 9, kills in 25 of the 25 steps"; exit 0; fi
     gdi_nj ;;
   gdikill*" 3") [ "${FAKE_LIVECTL:-}" = 1 ] && gdi_nj
@@ -137,6 +138,7 @@ scenario gdi-hang-after-nj 'FAKE_GDI_NJ=1\nFAKE_GDI_HANG=1\n' 'GATE_ONLY=gdikill
 scenario gdi-deadctl-blind 'FAKE_DEADCTL=1\n' 'GATE_ONLY=gdikill' 1 '^gdikill-deadctl +gate FAIL;^gdikill-livectl +gate PASS;^gdikill-x64 +gate PASS'
 scenario gdi-fullctl-blind 'FAKE_FULLCTL=1\n' 'GATE_ONLY=gdikill' 1 '^gdikill-fullctl +gate FAIL;^gdikill-deadctl +gate PASS;^gdikill-livectl +gate PASS'
 scenario gdi-livectl-excused 'FAKE_LIVECTL=1\n' 'GATE_ONLY=gdikill' 1 '^gdikill-livectl +gate FAIL;^gdikill-deadctl +gate PASS'
+scenario waitio-lost 'FAKE_WAITIO=1\n' 'GATE_ONLY=waitio' 1 '^waitio-x64 +gate FAIL;^waitio-i686 +gate FAIL;^waitio-a64 +gate FAIL'
 scenario out-no-parent '' "GATE_OUT=$F/no-such-folder/out" 2 "GATE_OUT's parent folder is missing"
 scenario 8b-crash 'FAKE_8B_CRASH=1\n' 'GATE_ONLY=8b GATE_INFO=1 GATE_LANES=2' 3 '^kill-8b-x64-m8 +info FAIL .* exited with an error;informational failures: 1'
 scenario heaplock-missed 'FAKE_HL_NO=1\n' 'GATE_ONLY=heap' 1 '^heaplock-x64 +gate FAIL 0 of 2;^heaplock-a64 +gate FAIL;^heapnolock-x64 +gate PASS;partial run \(GATE_ONLY=heap\): 6 of [0-9]+ gating cases ran'

@@ -666,6 +666,29 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   the new driver without `MESA_SHADER_CACHE_DIR`, so the driver made its default cache folder in the home
   directory (moved into the test folder, nothing deleted), and the scripts now set the variable and check it
 
+a6-beta17 (2026-12-26, in work: nothing here is measured on a mac yet): a6-beta16 with a newer vulkan driver, two
+driver patches of ours and five more wine fixes from athei/wine.
+
+- the driver is athei/mesa macos-patched of 2026-12-25 (`MESA_KK_REV` 260cbd2). what it brings for a long run: a
+  command buffer with too many render passes is split, an encoder ends before metal's scissor store is full, a page is
+  mapped behind sparse unmaps, a compile that another shader interrupted is tried again, and when a command buffer
+  fails the log names the shaders with loops it ran
+- `mesa/0001`: every vulkan command buffer was a metal commit of its own. passbench showed what that costs: 21 us of
+  gpu time per small command list when many go into one ExecuteCommandLists, 4 on d3dmetal. now one submit is one
+  commit (16 command buffers at most, a drawable's wait and signal stay where they were). vkd3d-proton appends a
+  barrier command buffer to every submit that has to be recorded again each time, it goes into the same commit
+- tested in the cloud with the driver's own queue code against a pretend metal queue that writes down what reaches it
+  (order, events, drawables, errors, out of memory): the old code gives one commit per list, the new one passes, ten
+  planted breaks are all caught
+- `mesa/0002`: threadgroup memory is a char array in the shader text, and metal goes by its alignment, so each access
+  was done in bytes. aligned to 16 now. about 2x in a loop over groupshared memory, next to nothing in this game
+- `upstream/wine/0011` to `0015`: a wineserver reply or a read into a write-watched page ended the thread or lost the
+  data, a cancelled read's APC ran inside CancelIo, a signal could go to a removed thread pool wait, and a killed
+  process could keep a mutex for good. `runtime/test/arm64-waitio.c` has a case for each and is in the gate
+- not taken: upstream's rewrite of the msync event waits (2026-12, in mach9 0.9.0-rc.1) and the fixes on top of it. it
+  changes how every auto-reset event is waited on, that is a step of its own
+- the shader store is built again once after this update, as with a6-beta15
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core

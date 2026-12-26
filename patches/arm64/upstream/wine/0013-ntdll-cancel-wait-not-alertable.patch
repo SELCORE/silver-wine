@@ -1,0 +1,17 @@
+ntdll: Do not run user APCs in the wait for a cancel
+from https://github.com/athei/wine 7db1e2cd5fc515c656f95bad6eaa0400e0e02155, lgpl-2.1-or-later. as it is. with msync the APC of a cancelled read ran inside CancelIo and the call returned STATUS_USER_APC
+---
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index d61e5c3..9aa18d6 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -6759,7 +6759,8 @@ static NTSTATUS cancel_io( HANDLE handle, IO_STATUS_BLOCK *io, IO_STATUS_BLOCK *
+ 
+     if (!status && cancel_handle)
+     {
+-        NtWaitForSingleObject( cancel_handle, TRUE, NULL );
++        /* not alertable: the user APCs of the canceled I/O are for the caller's next wait */
++        NtWaitForSingleObject( cancel_handle, FALSE, NULL );
+         NtClose( cancel_handle );
+     }
+     else if (status == STATUS_INVALID_HANDLE)

@@ -164,6 +164,11 @@ gdikill-fullctl |gate|1|1|330||gdikill-x64.exe 24000 300 4|judged:^control ok: w
 tryfault-x64    |gate|1|1|60||tryfault-x64.exe 20 1|re:^ok:
 tryfault-a64    |gate|1|1|60||tryfault-a64.exe 20 1|re:^ok:
 tryfault-memctl |gate|1|1|60||tryfault-x64.exe 0 2|caught
+# waits and reads that lost something: data read into a write-watched page, an APC run inside CancelIo, a signal taken for
+# a removed thread pool wait, a mutex kept by a killed process (upstream/wine 0011-0015, one case each in the test).
+waitio-x64      |gate|1|1|180||waitio-x64.exe|rc:0
+waitio-i686     |gate|1|1|180||waitio-i686.exe|rc:0
+waitio-a64      |gate|1|1|180||waitio-a64.exe|rc:0
 # the C runtime's copies and string calls stay inside their buffers: no fault, no wrong result. The controls must fail
 # (reading past a buffer crashes; a wrong strlen is caught), or the two tests prove nothing. By design.
 mmguard         |gate|1|1|60||mmguard.exe|re:^ok$
@@ -225,6 +230,7 @@ build x86_64-w64-mingw32-clang gdikill-x64.exe gdi-kill-probe.c -lgdi32
 build i686-w64-mingw32-clang gdikill-i686.exe gdi-kill-probe.c -lgdi32
 build x86_64-w64-mingw32-clang tryfault-x64.exe try-fault-suspend.c -lgdi32 -lntdll
 build aarch64-w64-mingw32-clang tryfault-a64.exe try-fault-suspend.c -lgdi32 -lntdll
+for a in x64:x86_64 i686:i686 a64:aarch64; do build "${a#*:}-w64-mingw32-clang" "waitio-${a%:*}.exe" arm64-waitio.c -lws2_32 -ladvapi32; done
 build x86_64-w64-mingw32-clang mmguard.exe arm64-mmguard.c
 build x86_64-w64-mingw32-clang strguard.exe arm64-strguard.c
 build aarch64-w64-mingw32-clang unixcall.exe mach9-unixcall.c
