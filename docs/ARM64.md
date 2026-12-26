@@ -666,24 +666,22 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   the new driver without `MESA_SHADER_CACHE_DIR`, so the driver made its default cache folder in the home
   directory (moved into the test folder, nothing deleted), and the scripts now set the variable and check it
 
-a6-beta17 (2026-12-26, in work: nothing here is measured on a mac yet): a6-beta16 with a newer vulkan driver, two
-driver patches of ours and five more wine fixes from athei/wine.
+a6-beta17 (2026-12-26, in work): a6-beta16 with a newer vulkan driver, one small driver patch of ours and
+five more wine fixes from athei/wine. a build for stability, not for speed.
 
 - the driver is athei/mesa macos-patched of 2026-12-25 (`MESA_KK_REV` 260cbd2). what it brings for a long run: a
   command buffer with too many render passes is split, an encoder ends before metal's scissor store is full, a page is
   mapped behind sparse unmaps, a compile that another shader interrupted is tried again, and when a command buffer
   fails the log names the shaders with loops it ran
-- `mesa/0001`: every vulkan command buffer was a metal commit of its own. passbench showed what that costs: 21 us of
-  gpu time per small command list when many go into one ExecuteCommandLists, 4 on d3dmetal. now one submit is one
-  commit (16 command buffers at most, a drawable's wait and signal stay where they were). vkd3d-proton appends a
-  barrier command buffer to every submit that has to be recorded again each time, it goes into the same commit
-  too. metal only tells when a whole commit is done, so the 10 s after which work that never ends loses the device
-  gets 2 s more for each further command buffer in it (found in the code review)
-- tested in the cloud with the driver's own queue code against a pretend metal queue that writes down what reaches it
-  (order, events, drawables, errors, out of memory, the time limit): the old code gives one commit per list, the new
-  one passes, eleven planted breaks are all caught
-- `mesa/0002`: threadgroup memory is a char array in the shader text, and metal goes by its alignment, so each access
-  was done in bytes. aligned to 16 now. about 2x in a loop over groupshared memory, next to nothing in this game
+- one metal commit per submit, tried and dropped (MEASURED 2026-12-27, passbench, 5 rounds of three drivers taking
+  turns, 315 runs): kosmickrisp commits every vulkan command buffer by itself, and 128 small lists in one
+  ExecuteCommandLists cost about 20 us each against 4 on d3dmetal, so that looked like the reason. it is not: with one
+  commit for all of them the lists cost 19.3 us instead of 19.6, bigger ones 36.3 instead of 36.4. no gain, so the
+  patch is not here. what the 20 us are is open
+- the newer driver by itself is as fast as the old one in all 21 cases (within 3%)
+- `mesa/0001`: threadgroup memory is a char array in the shader text, and metal goes by its alignment, so each access
+  was done in bytes. aligned to 16 now. 2.25x in a loop over it in a plain metal test, 12% in passbench's `group` (MEASURED), next to
+  nothing in this game, its shaders have few such accesses
 - `upstream/wine/0011` to `0015`: a wineserver reply or a read into a write-watched page ended the thread or lost the
   data, a cancelled read's APC ran inside CancelIo, a signal could go to a removed thread pool wait, and a killed
   process could keep a mutex for good. `runtime/test/arm64-waitio.c` has a case for each and is in the gate

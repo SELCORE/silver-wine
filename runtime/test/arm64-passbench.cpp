@@ -10,6 +10,7 @@
  * fence. RESULT <case> <median ms> <min ms> ok|BLACK. Exit 0 = no case was black.
  * [tiny_]submits[_new] / [tiny_]lists[_new]: 128 small lists one by one or in one call;
  * _new records them again for each round, and <case>_rec is the time that takes (CPU).
+ * [tiny_]one_list: the same work as [tiny_]lists in a single list.
  * free / indirect: the same dispatches with sizes from the list or from a buffer.
  * PASSBENCH_SKIP=1 leaves the draws and dispatches out: that run has to fail.
  *
@@ -458,6 +459,15 @@ static void small_list(ID3D12GraphicsCommandList *l, Set &s, UINT i, bool tiny) 
     move(l, s.t[0], NPS, RT);
 }
 
+/* what [tiny_]lists_new does, all in one list: what is left of the cost here is the
+ * work and its barriers, the rest is the price of a list */
+static bool one_list(const char *name, UINT count, bool tiny) {
+    Set s(0, UAV);
+    List l(D3D12_COMMAND_LIST_TYPE_DIRECT);
+    for (UINT i = 0; i < count; i++) small_list(l.l, s, i, tiny);
+    return timed(name, l, s, 1);
+}
+
 static bool many_submits(const char *name, UINT count, bool one, bool tiny, bool again) {
     Set s(0, UAV);
     std::vector<List *> ls;
@@ -714,6 +724,8 @@ int main(int argc, char **argv) {
     if (want("draws_new")) ok &= new_draws("draws_new", 4000);
     if (want("passes")) ok &= many_passes("passes", 128);
     if (want("dispatches")) ok &= many_dispatches("dispatches", 1024);
+    if (want("one_list")) ok &= one_list("one_list", 128, false);
+    if (want("tiny_one_list")) ok &= one_list("tiny_one_list", 128, true);
     for (int f = 0; f < 8; f++) {
         std::string n = std::string(f & 1 ? "tiny_" : "") + (f & 2 ? "lists" : "submits") + (f & 4 ? "_new" : "");
         if (want(n.c_str())) ok &= many_submits(n.c_str(), 128, f & 2, f & 1, !(f & 4));
