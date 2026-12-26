@@ -1,11 +1,11 @@
 /* arm64-waitio.c: six small things that went wrong around waits and reads, one case each. Every case fails on a Wine
  * without its fix (patches/arm64/upstream/wine 0011-0015):
- *   recv    recv() into a buffer that crosses into a write-watched page nothing has written since the reset: all bytes
- *           have to arrive, before 0012 the socket's data was gone and the call failed
+ *   recv    recv() into two pages, the second write-watched and not written since the reset: all bytes have to arrive,
+ *           before 0012 the socket's data was gone and the call failed. An 8 KB read passes without 0012 too
  *   file    the same with ReadFile() at a file's own position: before 0012 the position had moved over the first page when
  *           the read was made again, so the data came shifted and the end was missing
- *   reply   a registry value read into such a page with NtQueryValueKey, which has the wineserver write to it directly:
- *           before 0011 the thread ended
+ *   reply   a registry value read into such a page with NtQueryValueKey, which has the wineserver write to it
+ *           directly: before 0011 the thread ended
  *   cancel  CancelIo() with an APC on the cancelled read: the call has to return without running the APC, and the next
  *           alertable wait has to run it
  *   pool    RegisterWaitForSingleObject, removed while the wait thread is stopped, then the object is signaled: the
@@ -49,63 +49,63 @@ static char *watched_memory(void)
     return p;
 }
 
-static void fill(char *p, int n) { while (n--) p[n] = (char)(n * 7 + 3); }
-static int right(const char *p, int n) { while (n--) if (p[n] != (char)(n * 7 + 3)) return 0; return 1; }
+static void fill(char *p, int n) { while (n--) p[n] = (char)(n * 7 + n / 256); }
+static int right(const char *p, int n) { while (n--) if (p[n] != (char)(n * 7 + n / 256)) return 0; return 1; }
 
 enum { LEN = 8192 };
+enum { TWO = 2 * HOST_PAGE };   /* the first writable, the second not. macOS only loses the data of reads this big */
 
 static void test_recv(void)
 {
     struct sockaddr_in addr = { .sin_family = AF_INET };
     int len = sizeof(addr), got = 0, ret = 0;
     DWORD timeout = 3000;
-    static char data[LEN];
+    static char data[TWO];
     SOCKET l, a, b;
     WSADATA wsa;
-    char *mem = watched_memory(), *buf;
+    char *buf = watched_memory();
 
     WSAStartup(0x202, &wsa);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     l = socket(AF_INET, SOCK_STREAM, 0);
     a = socket(AF_INET, SOCK_STREAM, 0);
-    if (!mem || bind(l, (void *)&addr, sizeof(addr)) || listen(l, 1) || getsockname(l, (void *)&addr, &len) ||
+    if (!buf || bind(l, (void *)&addr, sizeof(addr)) || listen(l, 1) || getsockname(l, (void *)&addr, &len) ||
         connect(a, (void *)&addr, sizeof(addr)) || (b = accept(l, NULL, NULL)) == INVALID_SOCKET)
     {
         result("recv", 0, "could not set up, error", WSAGetLastError());
         return;
     }
     setsockopt(b, SOL_SOCKET, SO_RCVTIMEO, (void *)&timeout, sizeof(timeout));
-    fill(data, LEN);
-    send(a, data, LEN, 0);
+    fill(data, TWO);
+    send(a, data, TWO, 0);
     Sleep(50);  /* all of it is in the socket */
-    buf = mem + HOST_PAGE - LEN / 2;
-    while (got < LEN && (ret = recv(b, buf + got, LEN - got, 0)) > 0) got += ret;
-    result("recv", got == LEN && right(buf, LEN), got == LEN ? "bytes" : "only this many bytes came:", got);
+    while (got < TWO && (ret = recv(b, buf + got, TWO - got, 0)) > 0) got += ret;
+    result("recv", got == TWO && right(buf, TWO), got == TWO ? "bytes" : "only this many bytes came:", got);
     closesocket(a); closesocket(b); closesocket(l);
-    VirtualFree(mem, 0, MEM_RELEASE);
+    VirtualFree(buf, 0, MEM_RELEASE);
 }
 
 static void test_file(void)
 {
-    char *mem = watched_memory(), *buf = mem + HOST_PAGE - LEN / 2;
+    char *buf = watched_memory();
     char name[MAX_PATH], dir[MAX_PATH];
-    static char data[LEN];
+    static char data[TWO];
     DWORD n = 0, got = 0;
     HANDLE f;
 
     GetTempPathA(sizeof(dir), dir);
     GetTempFileNameA(dir, "wio", 0, name);
     f = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
-    fill(data, LEN);
-    if (!mem || f == INVALID_HANDLE_VALUE || !WriteFile(f, data, LEN, &n, NULL) || SetFilePointer(f, 0, NULL, FILE_BEGIN))
+    fill(data, TWO);
+    if (!buf || f == INVALID_HANDLE_VALUE || !WriteFile(f, data, TWO, &n, NULL) || SetFilePointer(f, 0, NULL, FILE_BEGIN))
     {
         result("file", 0, "could not set up, error", GetLastError());
         return;
     }
-    while (got < LEN && ReadFile(f, buf + got, LEN - got, &n, NULL) && n) got += n;
-    result("file", got == LEN && right(buf, LEN), got == LEN ? "bytes" : "only this many bytes came:", got);
+    while (got < TWO && ReadFile(f, buf + got, TWO - got, &n, NULL) && n) got += n;
+    result("file", got == TWO && right(buf, TWO), got == TWO ? "bytes" : "only this many bytes came:", got);
     CloseHandle(f);
-    VirtualFree(mem, 0, MEM_RELEASE);
+    VirtualFree(buf, 0, MEM_RELEASE);
 }
 
 static DWORD WINAPI reply_thread(void *arg)
