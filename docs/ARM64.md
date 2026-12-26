@@ -678,7 +678,7 @@ five more wine fixes from athei/wine. a build for stability, not for speed.
   ExecuteCommandLists cost about 20 us each against 4 on d3dmetal, so that looked like the reason. it is not: with one
   commit for all of them the lists cost 19.3 us instead of 19.6, bigger ones 36.3 instead of 36.4. no gain, so the
   patch is not here. what the 20 us are is open
-- the newer driver by itself is as fast as the old one in all 21 cases (within 3%)
+- the newer driver by itself: none of the 21 cases differs from the old one by more than its own spread
 - `mesa/0001`: threadgroup memory is a char array in the shader text, and metal goes by its alignment, so each access
   was done in bytes. aligned to 16 now. 2.25x in a loop over it in a plain metal test, 12% in passbench's `group` (MEASURED), next to
   nothing in this game, its shaders have few such accesses
