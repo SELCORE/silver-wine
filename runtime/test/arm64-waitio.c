@@ -1,9 +1,9 @@
 /* arm64-waitio.c: six small things that went wrong around waits and reads, one case each. Every case fails on a Wine
  * without its fix (patches/arm64/upstream/wine 0011-0015):
- *   recv    recv() into two pages, the second write-watched and not written since the reset: all bytes have to arrive,
- *           before 0012 the socket's data was gone and the call failed. An 8 KB read passes without 0012 too
- *   file    the same with ReadFile() at a file's own position: before 0012 the position had moved over the first page when
- *           the read was made again, so the data came shifted and the end was missing
+ *   recv    an overlapped WSARecv() that has to wait, its buffer is write-watched and the watch is reset before the data
+ *           comes: all bytes have to arrive, before 0012 the first of them were gone. (A recv() that does not wait never
+ *           failed: Wine touches the whole buffer first)
+ *   scatter ReadFileScatter() into such pages: before 0012 it read nothing
  *   reply   a registry value read into such a page with NtQueryValueKey, which has the wineserver write to it
  *           directly: before 0011 the thread ended
  *   cancel  CancelIo() with an APC on the cancelled read: the call has to return without running the APC, and the next
@@ -53,59 +53,76 @@ static void fill(char *p, int n) { while (n--) p[n] = (char)(n * 7 + n / 256); }
 static int right(const char *p, int n) { while (n--) if (p[n] != (char)(n * 7 + n / 256)) return 0; return 1; }
 
 enum { LEN = 8192 };
-enum { TWO = 2 * HOST_PAGE };   /* the first writable, the second not. macOS only loses the data of reads this big */
+enum { BIG = 2 * HOST_PAGE };   /* macOS only loses the data of socket reads from 16 KB up */
 
 static void test_recv(void)
 {
     struct sockaddr_in addr = { .sin_family = AF_INET };
-    int len = sizeof(addr), got = 0, ret = 0;
-    DWORD timeout = 3000;
-    static char data[TWO];
+    int len = sizeof(addr), ret;
+    DWORD timeout = 3000, got = 0, flags = 0;
+    static char data[BIG];
     SOCKET l, a, b;
     WSADATA wsa;
-    char *buf = watched_memory();
+    char *mem = watched_memory(), *buf = mem + HOST_PAGE - 4096;
+    WSABUF wbuf = { BIG, buf };
+    WSAOVERLAPPED ov = { .hEvent = CreateEventA(NULL, TRUE, FALSE, NULL) };
 
     WSAStartup(0x202, &wsa);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     l = socket(AF_INET, SOCK_STREAM, 0);
     a = socket(AF_INET, SOCK_STREAM, 0);
-    if (!buf || bind(l, (void *)&addr, sizeof(addr)) || listen(l, 1) || getsockname(l, (void *)&addr, &len) ||
-        connect(a, (void *)&addr, sizeof(addr)) || (b = accept(l, NULL, NULL)) == INVALID_SOCKET)
+    if (!mem || bind(l, (void *)&addr, sizeof(addr)) || listen(l, 1) || getsockname(l, (void *)&addr, &len) ||
+        connect(a, (void *)&addr, sizeof(addr)) || (b = accept(l, NULL, NULL)) == INVALID_SOCKET ||
+        !WSARecv(b, &wbuf, 1, NULL, &flags, &ov, NULL) || WSAGetLastError() != WSA_IO_PENDING)
     {
         result("recv", 0, "could not set up, error", WSAGetLastError());
         return;
     }
+    ResetWriteWatch(mem, WATCHED);  /* the call itself has touched every page */
+    memset(mem, 2, HOST_PAGE);
+    fill(data, BIG);
+    send(a, data, BIG, 0);
+    if (WaitForSingleObject(ov.hEvent, timeout)) CancelIo((HANDLE)b);
+    WSAGetOverlappedResult(b, &ov, &got, TRUE, &flags);
     setsockopt(b, SOL_SOCKET, SO_RCVTIMEO, (void *)&timeout, sizeof(timeout));
-    fill(data, TWO);
-    send(a, data, TWO, 0);
-    Sleep(50);  /* all of it is in the socket */
-    while (got < TWO && (ret = recv(b, buf + got, TWO - got, 0)) > 0) got += ret;
-    result("recv", got == TWO && right(buf, TWO), got == TWO ? "bytes" : "only this many bytes came:", got);
+    while (got && got < BIG && (ret = recv(b, buf + got, BIG - got, 0)) > 0) got += ret;
+    result("recv", got == BIG && right(buf, BIG), got == BIG ? "bytes" : "only this many bytes came:", got);
     closesocket(a); closesocket(b); closesocket(l);
-    VirtualFree(buf, 0, MEM_RELEASE);
+    CloseHandle(ov.hEvent);
+    VirtualFree(mem, 0, MEM_RELEASE);
 }
 
-static void test_file(void)
+static void test_scatter(void)
 {
-    char *buf = watched_memory();
+    char *mem = watched_memory(), *buf = mem + HOST_PAGE;
+    FILE_SEGMENT_ELEMENT seg[LEN / 4096 + 1] = {{0}};
+    OVERLAPPED ov = { .hEvent = CreateEventA(NULL, TRUE, FALSE, NULL) };
     char name[MAX_PATH], dir[MAX_PATH];
-    static char data[TWO];
-    DWORD n = 0, got = 0;
+    static char data[LEN];
+    DWORD n = 0, got = 0, err;
     HANDLE f;
+    int i, ok;
 
     GetTempPathA(sizeof(dir), dir);
     GetTempFileNameA(dir, "wio", 0, name);
-    f = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
-    fill(data, TWO);
-    if (!buf || f == INVALID_HANDLE_VALUE || !WriteFile(f, data, TWO, &n, NULL) || SetFilePointer(f, 0, NULL, FILE_BEGIN))
+    f = CreateFileA(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    fill(data, LEN);
+    ok = WriteFile(f, data, LEN, &n, NULL);
+    CloseHandle(f);
+    f = CreateFileA(name, GENERIC_READ, 0, NULL, OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (!mem || !ok || f == INVALID_HANDLE_VALUE)
     {
-        result("file", 0, "could not set up, error", GetLastError());
+        result("scatter", 0, "could not set up, error", GetLastError());
         return;
     }
-    while (got < TWO && ReadFile(f, buf + got, TWO - got, &n, NULL) && n) got += n;
-    result("file", got == TWO && right(buf, TWO), got == TWO ? "bytes" : "only this many bytes came:", got);
+    for (i = 0; i < LEN / 4096; i++) seg[i].Buffer = PtrToPtr64(buf + i * 4096);
+    err = ReadFileScatter(f, seg, LEN, NULL, &ov) ? 0 : GetLastError();
+    if (!err || err == ERROR_IO_PENDING) GetOverlappedResult(f, &ov, &got, TRUE);
+    result("scatter", got == LEN && right(buf, LEN), got == LEN ? "bytes" : "only this many bytes came:", got);
     CloseHandle(f);
-    VirtualFree(buf, 0, MEM_RELEASE);
+    CloseHandle(ov.hEvent);
+    VirtualFree(mem, 0, MEM_RELEASE);
 }
 
 static DWORD WINAPI reply_thread(void *arg)
@@ -292,7 +309,7 @@ static void test_mutex(const char *self)
 
 int main(int argc, char **argv)
 {
-    static const char *const all[] = { "recv", "file", "reply", "cancel", "pool", "mutex" };
+    static const char *const all[] = { "recv", "scatter", "reply", "cancel", "pool", "mutex" };
     char self[MAX_PATH];
     int i, j, n = argc > 1 ? argc - 1 : (int)ARRAYSIZE(all);
 
@@ -306,7 +323,7 @@ int main(int argc, char **argv)
         switch (j)
         {
         case 0: test_recv(); break;
-        case 1: test_file(); break;
+        case 1: test_scatter(); break;
         case 2: test_reply(); break;
         case 3: test_cancel(); break;
         case 4: test_pool(); break;
