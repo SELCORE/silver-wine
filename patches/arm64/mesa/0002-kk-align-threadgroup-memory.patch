@@ -1,0 +1,19 @@
+kosmickrisp: align threadgroup memory
+groupshared memory is a char array in the metal shader, and metal goes by the array's alignment, not by the type of the access, so every load and store was split into bytes. with 16 byte alignment a loop over groupshared floats runs about twice as fast (measured with a host metal test). the shaders of our game hardly gain, they have few such accesses.
+---
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index be54fb4..2698cf5 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -134,7 +134,10 @@ static void
+ emit_local_vars(struct nir_to_msl_ctx *ctx, nir_shader *shader)
+ {
+    if (shader->info.shared_size) {
+-      P_IND(ctx, "threadgroup char shared_data[%d];\n",
++      /* Metal takes the alignment of an access from the array, not from the
++       * type it is cast to, and splits what a char array holds into bytes. */
++      P_IND(ctx,
++            "threadgroup char shared_data[%d] __attribute__((aligned(16)));\n",
+             shader->info.shared_size);
+    }
+    if (shader->scratch_size) {

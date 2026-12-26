@@ -1,0 +1,306 @@
+kosmickrisp: one Metal commit for the command buffers of a submit
+every VkCommandBuffer was a commit of its own, and each commit costs GPU time (runtime/test/arm64-passbench.cpp, many small lists in one ExecuteCommandLists: 21 us per list, 4 on D3DMetal). now they are gathered and committed together: at the end of the submit, after 16 of them, around a drawable's wait and signal, and with a command buffer that has to be recorded again (vkd3d-proton appends one to every submit, so list + barrier is one commit too). the order on the queue and what happens on an error stay the same. the 10 s limit for work that never ends now counts for up to 16 command buffers together.
+---
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index b48a3a6..4d0bd74 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -353,11 +353,9 @@ kk_EndCommandBuffer(VkCommandBuffer commandBuffer)
+ }
+ 
+ void
+-kk_cmd_add_loop_shader(struct kk_cmd_buffer *cmd,
+-                       const struct kk_shader *shader)
++kk_loop_shaders_add(struct kk_loop_shaders *loops,
++                    const struct kk_shader_name *name)
+ {
+-   struct kk_loop_shaders *loops = &cmd->loop_shaders;
+-   const struct kk_shader_name *name = &shader->info.name;
+    uint32_t i = loops->count;
+ 
+    while (i > 0u && memcmp(&loops->names[i - 1u], name, sizeof(*name)))
+@@ -371,6 +369,13 @@ kk_cmd_add_loop_shader(struct kk_cmd_buffer *cmd,
+    loops->names[loops->count - 1u] = *name;
+ }
+ 
++void
++kk_cmd_add_loop_shader(struct kk_cmd_buffer *cmd,
++                       const struct kk_shader *shader)
++{
++   kk_loop_shaders_add(&cmd->loop_shaders, &shader->info.name);
++}
++
+ static void
+ kk_encoder_update_debug(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+ {
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index a7b988f..43a5618 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -343,14 +343,6 @@ struct kk_render_target {
+    uint32_t layer_count;
+ };
+ 
+-/* The last shaders with a loop that a command buffer uses, in the order of
+- * their last use. When the command buffer does not end, one of them is the
+- * likely cause. */
+-struct kk_loop_shaders {
+-   struct kk_shader_name names[16];
+-   uint32_t count;
+-};
+-
+ struct kk_cmd_buffer {
+    struct vk_command_buffer vk;
+    struct kk_loop_shaders loop_shaders;
+@@ -606,6 +598,9 @@ kk_cmd_add_chained_barrier_stages(struct kk_cmd_buffer *cmd,
+                                   enum mtl_stages after_stages,
+                                   enum mtl_stages before_stages);
+ 
++void kk_loop_shaders_add(struct kk_loop_shaders *loops,
++                         const struct kk_shader_name *name);
++
+ void kk_cmd_add_loop_shader(struct kk_cmd_buffer *cmd,
+                             const struct kk_shader *shader);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 6d529fd..0370081 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -63,6 +63,11 @@ struct kk_commit_data {
+  */
+ #define KK_COMMIT_TIMEOUT_S 10u
+ 
++/* The command buffers of a submit go to Metal in one commit, since each commit
++ * costs GPU time of its own. The time limit above is then for all of them
++ * together, so there is a limit to how many share one. */
++#define KK_COMMIT_MAX_CMD_BUFFERS 16u
++
+ uint64_t
+ kk_queue_uptime_ns(void)
+ {
+@@ -187,7 +192,7 @@ kk_queue_begin_commit_locked(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
+    commit->queue = queue;
+    commit->cmd = cmd;
+    commit->sparse_bind = false;
+-   commit->loop_shaders.count = 0u;
++   commit->loop_shaders = queue->commit_loop_shaders;
+    commit->commit_ns = kk_queue_uptime_ns();
+    /* The references to the events move with them. */
+    commit->waits = queue->waits;
+@@ -401,10 +406,10 @@ kk_cmd_buffer_has_work(struct kk_cmd_buffer *cmd)
+    return cmd->metal.cmd_buf;
+ }
+ 
+-/* Puts the Metal command buffers of cmd into the queue's commit array in
+- * commit order: those it finished before (pre-render compute and split
+- * render passes, kk_cmd_buffer.c) and then the open one. Returns false when
+- * out of memory. */
++/* Adds the Metal command buffers of cmd to the queue's commit array in commit
++ * order: those it finished before (pre-render compute and split render
++ * passes, kk_cmd_buffer.c) and then the open one. Returns false when out of
++ * memory, with the array as it was. */
+ static bool
+ kk_queue_gather_cmd_bufs(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
+ {
+@@ -412,20 +417,31 @@ kk_queue_gather_cmd_bufs(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
+ 
+    uint32_t done_count =
+       util_dynarray_num_elements(&cmd->metal.done_bufs, mtl_command_buffer *);
+-   /* util_dynarray_resize returns a pointer past the old contents, so the
+-    * list is written from the array's data after a clear. */
+-   util_dynarray_clear(&queue->commit_bufs);
+-   if (!util_dynarray_resize(&queue->commit_bufs, mtl_command_buffer *,
+-                             done_count + 1u))
++   mtl_command_buffer **bufs = util_dynarray_grow(
++      &queue->commit_bufs, mtl_command_buffer *, done_count + 1u);
++   if (bufs == NULL)
+       return false;
+ 
+-   mtl_command_buffer **bufs = queue->commit_bufs.data;
+-   memcpy(bufs, cmd->metal.done_bufs.data,
+-          done_count * sizeof(mtl_command_buffer *));
++   if (done_count > 0u)
++      memcpy(bufs, cmd->metal.done_bufs.data,
++             done_count * sizeof(mtl_command_buffer *));
+    bufs[done_count] = cmd->metal.cmd_buf;
++
++   for (uint32_t i = 0u; i < cmd->loop_shaders.count; i++)
++      kk_loop_shaders_add(&queue->commit_loop_shaders,
++                          &cmd->loop_shaders.names[i]);
++   queue->commit_cmd_count++;
+    return true;
+ }
+ 
++static void
++kk_queue_clear_gathered(struct kk_queue *queue)
++{
++   util_dynarray_clear(&queue->commit_bufs);
++   queue->commit_loop_shaders.count = 0u;
++   queue->commit_cmd_count = 0u;
++}
++
+ /* Commits what kk_queue_gather_cmd_bufs gathered */
+ static void
+ kk_queue_commit(struct kk_queue *queue, mtl_feedback_handler_callback callback,
+@@ -438,8 +454,28 @@ kk_queue_commit(struct kk_queue *queue, mtl_feedback_handler_callback callback,
+       util_dynarray_num_elements(&queue->commit_bufs, mtl_command_buffer *),
+       options);
+    mtl_release(options);
++   kk_queue_clear_gathered(queue);
+ }
+ 
++/* Commits the application's command buffers gathered so far, if any */
++static VkResult
++kk_queue_flush(struct kk_queue *queue)
++{
++   if (queue->commit_cmd_count == 0u)
++      return VK_SUCCESS;
++
++   mtx_lock(&queue->mutex);
++   struct kk_commit_data *commit = kk_queue_begin_commit_locked(queue, NULL);
++   mtx_unlock(&queue->mutex);
++   if (commit == NULL) {
++      kk_queue_clear_gathered(queue);
++      return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
++   kk_queue_commit(queue, commit_callback, commit);
++   return VK_SUCCESS;
++}
++
++/* Commits a copy of cmd, together with what was gathered before it. */
+ static VkResult
+ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+                                struct kk_cmd_buffer *cmd)
+@@ -499,10 +535,10 @@ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+    struct kk_commit_data *commit =
+       kk_queue_begin_commit_locked(queue, rerecord);
+    if (commit == NULL) {
++      kk_queue_clear_gathered(queue);
+       result = vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
+       goto release;
+    }
+-   commit->loop_shaders = rerecord->loop_shaders;
+    queue->commits_in_flight++;
+    kk_queue_commit(queue, rerecord_commit_callback, commit);
+ 
+@@ -880,10 +916,20 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+          return result;
+    }
+ 
++   VkResult result = VK_SUCCESS;
+    for (uint32_t i = 0; i < submit->command_buffer_count; ++i) {
+       struct kk_cmd_buffer *cmd_buffer =
+          container_of(submit->command_buffers[i], struct kk_cmd_buffer, vk);
+ 
++      /* The queue's wait for a drawable must not hold back what comes before
++       * it. */
++      if (cmd_buffer->drawable ||
++          queue->commit_cmd_count >= KK_COMMIT_MAX_CMD_BUFFERS) {
++         result = kk_queue_flush(queue);
++         if (result != VK_SUCCESS)
++            return result;
++      }
++
+       if (cmd_buffer->drawable) {
+          mtl_command_queue_wait_for_drawable(queue->mtl_handle,
+                                              cmd_buffer->drawable);
+@@ -895,26 +941,23 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+       /* Metal's command buffers are one time use, re-record multiple
+        * submissions. */
+       if (cmd_buffer->submitted) {
+-         VkResult result = rerecord_and_commit_cmd_buffer(queue, cmd_buffer);
+-         if (result != VK_SUCCESS)
+-            return result;
+-      } else if (kk_cmd_buffer_has_work(cmd_buffer)) {
+-         if (!kk_queue_gather_cmd_bufs(queue, cmd_buffer))
+-            return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
+-         mtx_lock(&queue->mutex);
+-         struct kk_commit_data *commit =
+-            kk_queue_begin_commit_locked(queue, NULL);
+-         if (commit != NULL)
+-            commit->loop_shaders = cmd_buffer->loop_shaders;
+-         mtx_unlock(&queue->mutex);
+-         if (commit == NULL)
+-            return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
+-         kk_queue_commit(queue, commit_callback, commit);
++         result = rerecord_and_commit_cmd_buffer(queue, cmd_buffer);
++      } else if (kk_cmd_buffer_has_work(cmd_buffer) &&
++                 !kk_queue_gather_cmd_bufs(queue, cmd_buffer)) {
++         result = vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
++      }
++      if (result != VK_SUCCESS) {
++         /* What came before the one that failed still runs. */
++         kk_queue_flush(queue);
++         return result;
+       }
+ 
+       cmd_buffer->submitted = true;
+ 
+       if (cmd_buffer->drawable) {
++         result = kk_queue_flush(queue);
++         if (result != VK_SUCCESS)
++            return result;
+          mtl_command_queue_signal_drawable(queue->mtl_handle,
+                                            cmd_buffer->drawable);
+          mtl_release(cmd_buffer->drawable);
+@@ -922,6 +965,10 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+       }
+    }
+ 
++   result = kk_queue_flush(queue);
++   if (result != VK_SUCCESS)
++      return result;
++
+    for (uint32_t i = 0u; i < submit->signal_count; ++i) {
+       struct vk_sync_signal *signal = &submit->signals[i];
+       struct kk_sync_timeline *sync =
+@@ -987,6 +1034,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+    queue->last_completion_ns = 0u;
+    memset(&queue->waits, 0, sizeof(queue->waits));
+    queue->commit_bufs = UTIL_DYNARRAY_INIT;
++   kk_queue_clear_gathered(queue);
+    list_inithead(&queue->commits);
+    list_inithead(&queue->free_commits);
+    mtx_init(&queue->mutex, mtx_plain);
+diff --git a/src/kosmickrisp/vulkan/kk_queue.h b/src/kosmickrisp/vulkan/kk_queue.h
+index 13defeb..a0ea33f 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.h
++++ b/src/kosmickrisp/vulkan/kk_queue.h
+@@ -11,6 +11,7 @@
+ #include "kk_private.h"
+ 
+ #include "kk_cmd_pool.h"
++#include "kk_shader.h"
+ 
+ #include "kosmickrisp/bridge/mtl_types.h"
+ 
+@@ -68,6 +69,10 @@ struct kk_queue {
+    /* The Metal command buffers of the commit being made, in commit order
+     * (kk_queue_gather_cmd_bufs). Submits to a queue are serialized. */
+    struct util_dynarray commit_bufs;
++   /* The Vulkan command buffers they are of, and the shaders with loops those
++    * use. */
++   uint32_t commit_cmd_count;
++   struct kk_loop_shaders commit_loop_shaders;
+    mtx_t mutex;
+    struct u_cnd_monotonic cond;
+ };
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index 7372d7f..6176eb2 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -58,6 +58,14 @@ struct kk_shader_name {
+    uint32_t stage;
+ };
+ 
++/* The last shaders with a loop that a command buffer uses, in the order of
++ * their last use. When the command buffer does not end, one of them is the
++ * likely cause. */
++struct kk_loop_shaders {
++   struct kk_shader_name names[16];
++   uint32_t count;
++};
++
+ /* What vkd3d-proton ends the names of its files with */
+ static inline const char *
+ kk_shader_name_suffix(const struct kk_shader_name *name)
