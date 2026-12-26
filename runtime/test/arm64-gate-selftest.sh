@@ -60,7 +60,7 @@ case "$e $a" in
   hostgrain.exe*) echo "case $a stale 0 of 200"; echo done; exit 0 ;;
   swrule.exe*) if [ -n "${WINE_SILVER_SHARED_WRITE:-}" ]; then echo "wrong 0 of 8"; else echo "answer off (class unknown)"; fi; exit 0 ;;
   killwake*) exit 0 ;;
-  waitio*) [ "${FAKE_WAITIO:-}" = 1 ] && { echo "FAIL pool: of 20 signals, lost to a removed wait: 20"; exit 1; }; exit 0 ;;
+  waitio*) [ "${FAKE_WAITIO:-}" = 1 ] && exit 1; exit 0 ;;
   gdikill*" 2") if [ "${FAKE_DEADCTL:-}" = 1 ]; then echo "ok 600 kills, 100 rounds, 3 s, probe 9, kills in 25 of the 25 steps"; exit 0; fi
     gdi_nj ;;
   gdikill*" 3") [ "${FAKE_LIVECTL:-}" = 1 ] && gdi_nj

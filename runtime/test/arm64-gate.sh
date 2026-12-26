@@ -230,7 +230,10 @@ build x86_64-w64-mingw32-clang gdikill-x64.exe gdi-kill-probe.c -lgdi32
 build i686-w64-mingw32-clang gdikill-i686.exe gdi-kill-probe.c -lgdi32
 build x86_64-w64-mingw32-clang tryfault-x64.exe try-fault-suspend.c -lgdi32 -lntdll
 build aarch64-w64-mingw32-clang tryfault-a64.exe try-fault-suspend.c -lgdi32 -lntdll
-for a in x64:x86_64 i686:i686 a64:aarch64; do build "${a#*:}-w64-mingw32-clang" "waitio-${a%:*}.exe" arm64-waitio.c -lws2_32 -ladvapi32 -lntdll; done
+WL=(-lws2_32 -ladvapi32 -lntdll)
+build x86_64-w64-mingw32-clang waitio-x64.exe arm64-waitio.c "${WL[@]}"
+build i686-w64-mingw32-clang waitio-i686.exe arm64-waitio.c "${WL[@]}"
+build aarch64-w64-mingw32-clang waitio-a64.exe arm64-waitio.c "${WL[@]}"
 build x86_64-w64-mingw32-clang mmguard.exe arm64-mmguard.c
 build x86_64-w64-mingw32-clang strguard.exe arm64-strguard.c
 build aarch64-w64-mingw32-clang unixcall.exe mach9-unixcall.c

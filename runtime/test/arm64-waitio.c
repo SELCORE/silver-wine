@@ -36,21 +36,30 @@ static void result(const char *name, int ok, const char *text, unsigned long got
     fflush(stdout);
     if (!ok) failed++;
 }
+static void no_setup(const char *name) { result(name, 0, "could not set up, error", GetLastError()); }
 
-/* memory with a write watch whose first host page was written since the reset and the others not */
+/* no page but the first host page has been written since the reset */
+static void arm_watch(char *p)
+{
+    ResetWriteWatch(p, WATCHED);
+    memset(p, 2, HOST_PAGE);
+}
 static char *watched_memory(void)
 {
     char *p = VirtualAlloc(NULL, WATCHED, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
 
     if (!p) return NULL;
     memset(p, 1, WATCHED);
-    ResetWriteWatch(p, WATCHED);
-    memset(p, 2, HOST_PAGE);
+    arm_watch(p);
     return p;
 }
 
 static void fill(char *p, int n) { while (n--) p[n] = (char)(n * 7 + n / 256); }
 static int right(const char *p, int n) { while (n--) if (p[n] != (char)(n * 7 + n / 256)) return 0; return 1; }
+static void result_bytes(const char *name, const char *buf, DWORD want, DWORD got)
+{
+    result(name, got == want && right(buf, want), got == want ? "bytes" : "only this many bytes came:", got);
+}
 
 enum { LEN = 8192 };
 enum { BIG = 2 * HOST_PAGE };   /* macOS only loses the data of socket reads from 16 KB up */
@@ -75,18 +84,17 @@ static void test_recv(void)
         connect(a, (void *)&addr, sizeof(addr)) || (b = accept(l, NULL, NULL)) == INVALID_SOCKET ||
         !WSARecv(b, &wbuf, 1, NULL, &flags, &ov, NULL) || WSAGetLastError() != WSA_IO_PENDING)
     {
-        result("recv", 0, "could not set up, error", WSAGetLastError());
+        no_setup("recv");
         return;
     }
-    ResetWriteWatch(mem, WATCHED);  /* the call itself has touched every page */
-    memset(mem, 2, HOST_PAGE);
+    arm_watch(mem);     /* again: the call itself has touched every page */
     fill(data, BIG);
     send(a, data, BIG, 0);
     if (WaitForSingleObject(ov.hEvent, timeout)) CancelIo((HANDLE)b);
     WSAGetOverlappedResult(b, &ov, &got, TRUE, &flags);
     setsockopt(b, SOL_SOCKET, SO_RCVTIMEO, (void *)&timeout, sizeof(timeout));
     while (got && got < BIG && (ret = recv(b, buf + got, BIG - got, 0)) > 0) got += ret;
-    result("recv", got == BIG && right(buf, BIG), got == BIG ? "bytes" : "only this many bytes came:", got);
+    result_bytes("recv", buf, BIG, got);
     closesocket(a); closesocket(b); closesocket(l);
     CloseHandle(ov.hEvent);
     VirtualFree(mem, 0, MEM_RELEASE);
@@ -99,7 +107,7 @@ static void test_scatter(void)
     OVERLAPPED ov = { .hEvent = CreateEventA(NULL, TRUE, FALSE, NULL) };
     char name[MAX_PATH], dir[MAX_PATH];
     static char data[LEN];
-    DWORD n = 0, got = 0, err;
+    DWORD n = 0, got = 0;
     HANDLE f;
     int i, ok;
 
@@ -113,54 +121,53 @@ static void test_scatter(void)
                     FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING | FILE_FLAG_DELETE_ON_CLOSE, NULL);
     if (!mem || !ok || f == INVALID_HANDLE_VALUE)
     {
-        result("scatter", 0, "could not set up, error", GetLastError());
+        no_setup("scatter");
         return;
     }
     for (i = 0; i < LEN / 4096; i++) seg[i].Buffer = PtrToPtr64(buf + i * 4096);
-    err = ReadFileScatter(f, seg, LEN, NULL, &ov) ? 0 : GetLastError();
-    if (!err || err == ERROR_IO_PENDING) GetOverlappedResult(f, &ov, &got, TRUE);
-    result("scatter", got == LEN && right(buf, LEN), got == LEN ? "bytes" : "only this many bytes came:", got);
+    if (ReadFileScatter(f, seg, LEN, NULL, &ov) || GetLastError() == ERROR_IO_PENDING) GetOverlappedResult(f, &ov, &got, TRUE);
+    result_bytes("scatter", buf, LEN, got);
     CloseHandle(f);
     CloseHandle(ov.hEvent);
     VirtualFree(mem, 0, MEM_RELEASE);
 }
 
+struct reply { HKEY key; KEY_VALUE_PARTIAL_INFORMATION *info; };
 static DWORD WINAPI reply_thread(void *arg)
 {
+    struct reply *r = arg;
     UNICODE_STRING name;
     ULONG size = 0;
     NTSTATUS status;
 
     RtlInitUnicodeString(&name, L"v");
-    status = NtQueryValueKey(((void **)arg)[0], &name, KeyValuePartialInformation, ((void **)arg)[1],
+    status = NtQueryValueKey(r->key, &name, KeyValuePartialInformation, r->info,
                              FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[LEN]), &size);
-    return status ? (DWORD)status : 1;
+    return status ? (DWORD)status : 1;  /* 0 is what a thread that Wine ended leaves */
 }
 
 static void test_reply(void)
 {
     char *mem = watched_memory();
-    KEY_VALUE_PARTIAL_INFORMATION *info;
+    struct reply r = { .info = (void *)(mem + HOST_PAGE - LEN / 2) };
     static char data[LEN];
-    void *arg[2];
     HANDLE thread;
     DWORD code = 0;
-    HKEY key;
 
     fill(data, LEN);
-    if (!mem || RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\waitio-test", 0, NULL, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, NULL, &key, NULL) ||
-        RegSetValueExA(key, "v", 0, REG_BINARY, (BYTE *)data, LEN))
+    if (!mem || RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\waitio-test", 0, NULL, REG_OPTION_VOLATILE,
+                                KEY_ALL_ACCESS, NULL, &r.key, NULL) ||
+        RegSetValueExA(r.key, "v", 0, REG_BINARY, (BYTE *)data, LEN))
     {
-        result("reply", 0, "could not set up, error", GetLastError());
+        no_setup("reply");
         return;
     }
-    arg[0] = key;
-    arg[1] = info = (void *)(mem + HOST_PAGE - LEN / 2);
-    thread = CreateThread(NULL, 0, reply_thread, arg, 0, NULL);
+    thread = CreateThread(NULL, 0, reply_thread, &r, 0, NULL);
     if (WaitForSingleObject(thread, 5000)) code = ~0u;
     else GetExitCodeThread(thread, &code);
-    result("reply", code == 1 && info->DataLength == LEN && right((char *)info->Data, LEN), "the thread that asked ended with (1 is right)", code);
-    RegCloseKey(key);
+    result("reply", code == 1 && r.info->DataLength == LEN && right((char *)r.info->Data, LEN),
+           "the thread that asked ended with (1 is right)", code);
+    RegCloseKey(r.key);
     RegDeleteKeyA(HKEY_CURRENT_USER, "Software\\waitio-test");
 }
 
@@ -181,7 +188,7 @@ static void test_cancel(void)
     int i, inside = 0, after = 0, rounds = 200;
     static char buf[16];
 
-    if (server == INVALID_HANDLE_VALUE || client == INVALID_HANDLE_VALUE) { result("cancel", 0, "could not set up, error", GetLastError()); return; }
+    if (server == INVALID_HANDLE_VALUE || client == INVALID_HANDLE_VALUE) { no_setup("cancel"); return; }
     for (i = 0; i < rounds; i++)
     {
         OVERLAPPED ov = { 0 };
@@ -191,6 +198,7 @@ static void test_cancel(void)
         CancelIo(server);
         if (apcs) inside++;
         while (!apcs && SleepEx(1000, TRUE) == WAIT_IO_COMPLETION) ;
+        if (!apcs) break;
         if (apcs == 1 && apc_error == ERROR_OPERATION_ABORTED) after++;
     }
     result("cancel", !inside && after == rounds, inside ? "APCs that ran inside CancelIo:" : "cancelled reads whose APC came once:", inside ? inside : after);
@@ -226,7 +234,7 @@ static void test_pool(void)
     SetEvent(event);
     if (WaitForSingleObject(p.done, 5000) || !(thread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, p.tid)))
     {
-        result("pool", 0, "could not set up, error", GetLastError());
+        no_setup("pool");
         return;
     }
     for (i = 0; i < rounds; i++)
@@ -240,7 +248,7 @@ static void test_pool(void)
         WaitForSingleObject(helper, INFINITE);
         CloseHandle(helper);
         SetEvent(event);
-        if (WaitForSingleObject(p.done, 5000)) late++;
+        if (WaitForSingleObject(p.done, 5000)) { late++; break; }
         if (WaitForSingleObject(p.semaphore, 0)) lost++;
     }
     result("pool", lost <= rounds / 4 && !late, late ? "waits that never came:" : "of 20 signals, lost to a removed wait:", late ? late : lost);
@@ -272,15 +280,16 @@ static void run_owners(void)
     owner(owner_mutex(0));
 }
 
-static void test_mutex(const char *self)
+static void test_mutex(void)
 {
     HANDLE ready = CreateEventA(NULL, FALSE, FALSE, "waitio-ready"), m[OWNERS];
     STARTUPINFOA si = { .cb = sizeof(si) };
     int i, round, rounds = 60, stuck = 0, abandoned = 0;
     PROCESS_INFORMATION pi;
-    char cmd[MAX_PATH + 16];
+    char self[MAX_PATH], cmd[MAX_PATH + 16];
 
     for (i = 0; i < OWNERS; i++) m[i] = owner_mutex(i);
+    GetModuleFileNameA(NULL, self, sizeof(self));
     sprintf(cmd, "\"%s\" owners", self);
     for (round = 0; round < rounds && !stuck; round++)
     {
@@ -307,29 +316,24 @@ static void test_mutex(const char *self)
     else result("mutex", abandoned > 0, "mutexes given up by a kill:", abandoned);
 }
 
+static const struct { const char *name; void (*run)(void); } cases[] =
+{
+    { "recv", test_recv }, { "scatter", test_scatter }, { "reply", test_reply },
+    { "cancel", test_cancel }, { "pool", test_pool }, { "mutex", test_mutex },
+};
+
 int main(int argc, char **argv)
 {
-    static const char *const all[] = { "recv", "scatter", "reply", "cancel", "pool", "mutex" };
-    char self[MAX_PATH];
-    int i, j, n = argc > 1 ? argc - 1 : (int)ARRAYSIZE(all);
+    int i, j, n = argc > 1 ? argc - 1 : (int)ARRAYSIZE(cases);
 
     if (argc > 1 && !strcmp(argv[1], "owners")) run_owners();
-    GetModuleFileNameA(NULL, self, sizeof(self));
     for (i = 0; i < n; i++)
     {
-        const char *c = argc > 1 ? argv[i + 1] : all[i];
+        const char *name = argc > 1 ? argv[i + 1] : cases[i].name;
 
-        for (j = 0; j < (int)ARRAYSIZE(all) && strcmp(c, all[j]); j++) ;
-        switch (j)
-        {
-        case 0: test_recv(); break;
-        case 1: test_scatter(); break;
-        case 2: test_reply(); break;
-        case 3: test_cancel(); break;
-        case 4: test_pool(); break;
-        case 5: test_mutex(self); break;
-        default: printf("FAIL no case %s\n", c); failed++;
-        }
+        for (j = 0; j < (int)ARRAYSIZE(cases) && strcmp(name, cases[j].name); j++) ;
+        if (j < (int)ARRAYSIZE(cases)) cases[j].run();
+        else { printf("FAIL no case %s\n", name); failed++; }
     }
     printf(failed ? "waitio: %d of %d cases failed\n" : "waitio: all ok\n", failed, n);
     return failed != 0;
