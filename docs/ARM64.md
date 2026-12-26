@@ -666,8 +666,8 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   the new driver without `MESA_SHADER_CACHE_DIR`, so the driver made its default cache folder in the home
   directory (moved into the test folder, nothing deleted), and the scripts now set the variable and check it
 
-a6-beta17 (2026-12-26, in work): a6-beta16 with a newer vulkan driver, one small driver patch of ours and
-five more wine fixes from athei/wine. a build for stability, not for speed.
+a6-beta17 (2026-12-27, built and tested without the game, not played yet): a6-beta16 with a newer vulkan driver, one
+small driver patch of ours and five more wine fixes from athei/wine. a build for stability, not for speed.
 
 - the driver is athei/mesa macos-patched of 2026-12-25 (`MESA_KK_REV` 260cbd2). what it brings for a long run: a
   command buffer with too many render passes is split, an encoder ends before metal's scissor store is full, a page is
@@ -681,11 +681,14 @@ five more wine fixes from athei/wine. a build for stability, not for speed.
   10 us are the price of a list: more or fewer lists per frame matters, the barriers in them do not
 - the newer driver by itself: none of the 21 cases differs from the old one by more than its own spread
 - `mesa/0001`: threadgroup memory is a char array in the shader text, and metal goes by its alignment, so each access
-  was done in bytes. aligned to 16 now. 2.25x in a loop over it in a plain metal test, 12% in passbench's `group` (MEASURED), next to
-  nothing in this game, its shaders have few such accesses
+  was done in bytes. aligned to 16 now. 2.25x in a loop over it in a plain metal test, 12 to 29% in passbench's
+  `group` (MEASURED twice), next to nothing in this game, its shaders have few such accesses
 - `upstream/wine/0011` to `0015`: a wineserver reply or a read into a write-watched page ended the thread or lost the
   data, a cancelled read's APC ran inside CancelIo, a signal could go to a removed thread pool wait, and a killed
-  process could keep a mutex for good. `runtime/test/arm64-waitio.c` has a case for each and is in the gate
+  process could keep a mutex for good. `runtime/test/arm64-waitio.c` has a case for each and is in the gate.
+  MEASURED on the mac, x64, i686 and arm64: all six cases fail 5 of 5 on a6-beta16 and pass 5 of 5 on a6-beta17
+- the whole gate: 0 failures, 0 informational ones. mach9's smoke set as before (fex alias_view_rx still fails there,
+  as on every build since a6-beta13)
 - not taken: upstream's rewrite of the msync event waits (2026-12, in mach9 0.9.0-rc.1) and the fixes on top of it. it
   changes how every auto-reset event is waited on, that is a step of its own
 - the shader store is built again once after this update, as with a6-beta15
