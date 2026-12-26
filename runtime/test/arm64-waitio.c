@@ -18,8 +18,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define WATCHED 0x20000     /* two host pages of 16 KB and room */
-#define HOST_PAGE 0x4000
+#define WATCHED 0x20000
+#define HOST_PAGE 0x4000    /* the larger of the two sizes macOS can give a process (4 or 16 KB): the edge is right for both */
 
 static int failed;
 static void result(const char *name, int ok, const char *text, unsigned long got)
