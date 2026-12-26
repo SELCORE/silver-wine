@@ -677,7 +677,8 @@ five more wine fixes from athei/wine. a build for stability, not for speed.
   turns, 315 runs): kosmickrisp commits every vulkan command buffer by itself, and 128 small lists in one
   ExecuteCommandLists cost about 20 us each against 4 on d3dmetal, so that looked like the reason. it is not: with one
   commit for all of them the lists cost 19.3 us instead of 19.6, bigger ones 36.3 instead of 36.4. no gain, so the
-  patch is not here. what the 20 us are is open
+  patch is not here. the same small work in ONE list is as fast as on d3dmetal (2.08 against 2.02 ms for 128), so about
+  10 us are the price of a list: more or fewer lists per frame matters, the barriers in them do not
 - the newer driver by itself: none of the 21 cases differs from the old one by more than its own spread
 - `mesa/0001`: threadgroup memory is a char array in the shader text, and metal goes by its alignment, so each access
   was done in bytes. aligned to 16 now. 2.25x in a loop over it in a plain metal test, 12% in passbench's `group` (MEASURED), next to
