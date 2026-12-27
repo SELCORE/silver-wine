@@ -666,7 +666,7 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   the new driver without `MESA_SHADER_CACHE_DIR`, so the driver made its default cache folder in the home
   directory (moved into the test folder, nothing deleted), and the scripts now set the variable and check it
 
-a6-beta17 (2026-12-27, built and tested without the game, not played yet): a6-beta16 with a newer vulkan driver, one
+a6-beta17 (2026-12-27, on the beta, not played yet): a6-beta16 with a newer vulkan driver, one
 small driver patch of ours and five more wine fixes from athei/wine. a build for stability, not for speed.
 
 - the driver is athei/mesa macos-patched of 2026-12-25 (`MESA_KK_REV` 260cbd2). what it brings for a long run: a
@@ -691,7 +691,9 @@ small driver patch of ours and five more wine fixes from athei/wine. a build for
   as on every build since a6-beta13)
 - not taken: upstream's rewrite of the msync event waits (2026-12, in mach9 0.9.0-rc.1) and the fixes on top of it. it
   changes how every auto-reset event is waited on, that is a step of its own
-- the shader store is built again once after this update, as with a6-beta15
+- the shader store is built again once after this update. in its only game start so far (a test copy) the window came
+  after 25 s and then the metal compiler ran for 3.5 minutes without a frame, until our own script stopped it too early.
+  no crash and no gpu error, but nobody has seen the title screen on this build yet
 
 ## todo
 
