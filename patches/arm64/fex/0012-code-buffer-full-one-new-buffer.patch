@@ -1,58 +1,24 @@
 FEX: threads that find the code buffer full share one new buffer instead of each allocating its own
-ClearCache only takes the full buffer's lock, and StartLargerCodeBuffer always allocates, so every thread that found buffer X full made its own new buffer; the last one won (Latest, written without a lock) and the others moved over at their next compile, dropping what they had compiled meanwhile. in the game that showed as 3-7 new 128 MB buffers a minute and up to 142 alive at once during the slow waves at the start. now Latest is read and replaced under a lock, and a thread that gets the full buffer's lock after another thread replaced it moves to the newest buffer. on the herd test this saves buffers and memory, not time (the time goes to the fill itself, see 0011). stress set (s1) 78 of 78 with it.
+in the game every thread that found the buffer full made its own new one: 3-7 new 128 MB buffers a minute and up to 142 alive at once during the slow waves at the start. upstream reads and replaces Latest under a lock since d2a6395a2, so only this part is left: a thread that gets the full buffer's lock after another thread replaced it moves to the newest buffer instead of allocating one more.
 ---
-diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
---- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
-+++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
-@@ -100,6 +100,7 @@
- }
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
+index 008c2ae15..5175afbd1 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -224,7 +224,7 @@ namespace CPU {
  
- fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::GetLatest() {
-+  std::scoped_lock lk(LatestLock);
-   if (!Latest) {
-     AllocateNew(INITIAL_CODE_SIZE);
-   }
-@@ -107,6 +108,7 @@
- }
+     SharedCodeBufferManager& SharedCodeBuffers;
  
- fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartLargerCodeBuffer() {
-+  std::scoped_lock lk(LatestLock);
-   if (!Latest) {
-     // Allocate initial CodeBuffer and return it
-     return GetLatest();
-@@ -118,6 +120,7 @@
- }
- 
- fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartMaximalCodeBuffer() {
-+  std::scoped_lock lk(LatestLock);
-   return AllocateNew(MAX_CODE_SIZE);
- }
- } // namespace FEXCore::CPU
-diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
---- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
-+++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
-@@ -13,6 +13,7 @@
- #include <FEXCore/Utils/TypeDefines.h>
- 
- #include <cstddef>
-+#include <mutex>
- #include <cstdint>
- 
- namespace FEXCore {
-@@ -130,6 +131,9 @@
- 
- private:
-   fextl::shared_ptr<CodeBuffer> Latest;
-+  // Threads compile at the same time, so Latest is read and replaced under this lock. Recursive: StartLargerCodeBuffer
-+  // calls GetLatest.
-+  std::recursive_mutex LatestLock;
- 
-   fextl::shared_ptr<CodeBuffer> AllocateNew(size_t Size);
+-  private:
++    // Protected, not private: Arm64JITCore::ClearCache keeps the old buffer alive when it moves to a newer one.
+     void RegisterForSignalHandler(fextl::shared_ptr<CodeBuffer>);
+   };
  
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index c97454388..4b7ba03b9 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-@@ -688,6 +688,17 @@
+@@ -704,6 +704,17 @@ void Arm64JITCore::ClearCache() {
    auto PrevCodeBuffer = CurrentCodeBuffer;
    auto lk = PrevCodeBuffer->LookupCache->AcquireWriteLock();
  
@@ -70,15 +36,3 @@ diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interfac
    auto CodeBuffer = AcquireNewSharedCodeBuffer();
    ThreadState->LookupCache->ChangeGuestToHostMapping(*PrevCodeBuffer, *CodeBuffer->LookupCache, lk);
  }
-diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
---- a/FEXCore/Source/Interface/Core/CPUBackend.h
-+++ b/FEXCore/Source/Interface/Core/CPUBackend.h
-@@ -206,7 +206,7 @@
- 
-     SharedCodeBufferManager& SharedCodeBuffers;
- 
--  private:
-+    // Protected, not private: Arm64JITCore::ClearCache keeps the old buffer alive when it moves to a newer one.
-     void RegisterForSignalHandler(fextl::shared_ptr<CodeBuffer>);
-   };
- 

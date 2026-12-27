@@ -2,20 +2,20 @@ OpcodeDispatcher: raise #DE on DIV and IDIV
 a zero divisor or a quotient that doesn't fit gave a wrong result and no exception. same goal as https://github.com/FEX-Emu/FEX/pull/6182 (open), written differently: checked before the divide, and windows gets overflow and zero as different codes
 ---
 diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
-index 941c63637a70..0ad193ba4f8e 100644
+index 8a827d9b5..49edb7abb 100644
 --- a/FEXCore/Source/Interface/Core/DiskCache.h
 +++ b/FEXCore/Source/Interface/Core/DiskCache.h
 @@ -269,7 +269,7 @@ namespace DiskCache {
    // The current version of the diskcache.
    // This must be changed any time codegen changes occur!
    // Be aware of the impact of changing this frequently!
--  static constexpr uint16_t FormatVersion = 59;
-+  static constexpr uint16_t FormatVersion = 60;
+-  static constexpr uint16_t FormatVersion = 61;
++  static constexpr uint16_t FormatVersion = 62;
  
    static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index d786670e4b20..ae00412f368f 100644
+index 4db996e33..2a3ad27ca 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -3910,10 +3910,118 @@ void OpDispatchBuilder::NEGOp(OpcodeArgs) {
@@ -149,10 +149,10 @@ index d786670e4b20..ae00412f368f 100644
    Ref Divisor = LoadSourceGPR(Op, Op->Dest, Op->Flags);
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index a19b5b20135e..ef479f2c1f61 100644
+index e425fc22f..c1a7e5268 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -3030,6 +3030,9 @@ private:
+@@ -3088,6 +3088,9 @@ private:
    Ref SegmentLoadFaults(Ref Selector, uint32_t SegmentReg);
    // Raises #GP(0) at this instruction when Fault is non-zero, and continues in a new block otherwise.
    void RaiseGPIf(FEXCore::X86Tables::DecodedOp Op, Ref Fault);
@@ -163,7 +163,7 @@ index a19b5b20135e..ef479f2c1f61 100644
  
  constexpr inline void InstallToTable(auto& FinalTable, const auto& LocalTable) {
 diff --git a/FEXCore/include/FEXCore/Core/SignalDelegator.h b/FEXCore/include/FEXCore/Core/SignalDelegator.h
-index 4386f0c9d92f..7063b18d8dfa 100644
+index 4386f0c9d..7063b18d8 100644
 --- a/FEXCore/include/FEXCore/Core/SignalDelegator.h
 +++ b/FEXCore/include/FEXCore/Core/SignalDelegator.h
 @@ -14,10 +14,12 @@ namespace Core {
@@ -180,7 +180,7 @@ index 4386f0c9d92f..7063b18d8dfa 100644
    };
  } // namespace Core
 diff --git a/Source/Windows/Common/Exception.h b/Source/Windows/Common/Exception.h
-index 6bf369be28e5..917847c878f9 100644
+index 6bf369be2..917847c87 100644
 --- a/Source/Windows/Common/Exception.h
 +++ b/Source/Windows/Common/Exception.h
 @@ -26,6 +26,10 @@ static inline EXCEPTION_RECORD ReconstructExceptionRecordFromSynchronousFault(FE

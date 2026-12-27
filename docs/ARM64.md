@@ -695,13 +695,34 @@ small driver patch of ours and five more wine fixes from athei/wine. a build for
   after 25 s and then the metal compiler ran for 3.5 minutes without a frame, until our own script stopped it too early.
   no crash and no gpu error, but nobody has seen the title screen on this build yet
 
+a6-beta18 (2026-12-28, source only so far: not built on a mac, not tested, not on the beta): newer fex, newer dxmt, two
+controller fixes. for stability and for dx11, no speed promise.
+
+- fex is athei/FEX macos-patched of 2026-12-27 (`FEX_REF` 539790d). it fixes two of the three faults the translator test
+  below found in a6-beta17: the upper half of a ymm register was lost when a handler repairs a fault, and an atomic add
+  across two cache lines lost or repeated adds. also threads that link to a block that was just dropped, unchanged code
+  that was translated again, and fex's own memory looking like the program's in VirtualQuery
+- our fex patches were moved to it by hand. 0005 (the heap of a killed thread) and 0007 (appending blocks) are upstream
+  now and gone here, 0012 is only the half upstream does not have, 0009 also checks that the stop worked
+- `fex/0013` takes one upstream commit out (059f0d3): it counts on a newer wine that shows other processes the program's
+  own page protection. ours shows the write trap's, so a WriteProcessMemory into a page with translated code could leave
+  the page read-only for the program (READ, not reproduced)
+- the rest of the new fex fits this wine as far as i can READ: the work list it looks at has the same layout, and wine
+  reads only the low byte of the protection, so the new "only trapping writes" flag does nothing here
+- 0/0 still gives the wrong sign of nan in fex, no fix for it upstream
+- dxmt is athei/dxmt macos-patched of 2026-12-27 (`DXMT_REF` ad4dd3b), 84 commits newer. a6-beta17 fails 16 of 24 of the
+  dx11 checks made for the normal wine (MEASURED 2026-12-28), that is what this should change. `own/dxmt/0001` is gone,
+  upstream orders the occlusion count itself now
+- `own/wine/0019` and `0020`: a pad that connects after two or more left at once is started again, and a pad connected
+  after the game started is found. same as in the normal silver wine. `runtime/test/sp-padlate.c` with
+  `runtime/test/sp-fakepad.c` is the test, no real pad needed
+- both fex dlls compile in a linux container with the pinned kind of llvm-mingw, that is all that has run so far
+- the dx11 shader cache is made again after this update
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
 - port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata, vram, encoder_hold edits)
-- port `silver_bus_unlink` and `silver_pad_notify` (controllers, new in the launcher repo's build-wine.sh). the source
-  here (wine 12.0-rc2) has the same double list_remove in winebus `bus_unlink_hid_device`, and the edit fits as it is.
-  the third one, `silver_pad_slot`, is not needed: this wine already closes the right slot. READ only, not reproduced on arm64
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
 - the driver step is the a6-beta15 candidate above. one thing it fixes that our own patch made worse: the 12/19 pin lacks "kk: Hash all the graphics state the shaders are built from", so two pipelines that differ only in depth clip/clamp, attachment maps, alpha to coverage or lines get one cache key and one is built from the other's shaders. stock mach9 only looks up when the app passes a pipeline cache; with our disk cache patch on (the launcher sets `MESA_SHADER_CACHE_DIR`) every pipeline is looked up, so a4 to a6-beta14 are more exposed (READ; whether the game has such a pair is not known). mach9's `smoke/vkclipcache.c` is the test and it fails on a6-beta14 (MEASURED, below)
 
@@ -720,7 +741,7 @@ third full run, after the cleanup: a6-beta13, fresh clone of commit 3e5d823: 45 
 ## apple's x64 translator (test only, nothing shipped)
 
 gptk 4.0 beta 4 has `CrossArchitecture.framework` plus a wine side (`libcrossarchitecture.dll` / `.so`): an x64 translator
-that takes fex's place for x86_64 programs. i386 stays on fex. what the sources say (READ, 2026-12-28, nothing run yet):
+that takes fex's place for x86_64 programs. i386 stays on fex. what the sources say (READ, 2026-12-28):
 
 - wine picks it by itself: ntdll loads the dll named in the default value of `HKLM\Software\Microsoft\Wow64\amd64`. no patch
   needed. the dll also has to be in the prefix's system32, and the `.so` has to be a link so it finds the framework beside it
@@ -738,6 +759,22 @@ that takes fex's place for x86_64 programs. i386 stays on fex. what the sources 
 each fault above and then some) and 20 speed numbers, taken fex apple apple fex. it proves which translator is loaded before
 and after, and `XLATE_CONTROL=1` runs fex against fex to show the noise. the checks pass on a plain x86_64 wine, and the ones
 with a `break` form fail there when broken. the whole gate runs under apple's with `GATE_PREFIX_CMD=<out>/to-apple.sh`.
+
+result (MEASURED 2026-12-28, a6-beta17 on an m5 pro, macos 27.0.1, fex against fex stays within 0.97 to 1.03):
+
+| apple's time / fex's time | |
+|---|---|
+| faster | protect with 8 threads 0.28, critical section 0.33, many functions 0.36, new code 0.50, protect 0.56, call 0.85 |
+| the same (5%) | int, branch, sse, loadstore, lock, event, raise, query |
+| slower | heap 1.10, api 1.15, avx2 1.76, `rep movsb` 13.5, x87 16 |
+
+- wrong under apple's, every time: registers after a caught null read, and code flushed through a second view stays old
+- wrong under fex, every time: the upper ymm half after a repaired fault, an atomic add across two cache lines (1 to 31
+  of 400000 adds), the sign of 0/0. the first two are fixed in the fex of a6-beta18
+- the suspend a tight loop never answers did not show: 25 of 25 on both
+- the whole gate under apple's: 8 rows fail that pass with fex. four second-view rows, both gdikill x86_64 rows (stuck
+  after killed threads), tryfault x86_64 (hangs), and one row that expects stale code and gets fresh code
+- so it stays fex. not tried with the game: neither the speed there nor what the anti-cheat makes of it is known
 
 ## host vulkan checks
 
