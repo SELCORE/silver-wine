@@ -695,8 +695,8 @@ small driver patch of ours and five more wine fixes from athei/wine. a build for
   after 25 s and then the metal compiler ran for 3.5 minutes without a frame, until our own script stopped it too early.
   no crash and no gpu error, but nobody has seen the title screen on this build yet
 
-a6-beta18 (2026-12-28, source only so far: not built on a mac, not tested, not on the beta): newer fex, newer dxmt, two
-controller fixes. for stability and for dx11, no speed promise.
+a6-beta18 (2026-12-28, source only so far: not built on a mac, not tested, not on the beta): newer fex, newer dxmt, one
+controller fix. for stability and for dx11, no speed promise.
 
 - fex is athei/FEX macos-patched of 2026-12-27 (`FEX_REF` 539790d). it fixes two of the three faults the translator test
   below found in a6-beta17: the upper half of a ymm register was lost when a handler repairs a fault, and an atomic add
@@ -713,9 +713,12 @@ controller fixes. for stability and for dx11, no speed promise.
 - dxmt is athei/dxmt macos-patched of 2026-12-27 (`DXMT_REF` ad4dd3b), 84 commits newer. a6-beta17 fails 16 of 24 of the
   dx11 checks made for the normal wine (MEASURED 2026-12-28), that is what this should change. `own/dxmt/0001` is gone,
   upstream orders the occlusion count itself now
-- `own/wine/0019` and `0020`: a pad that connects after two or more left at once is started again, and a pad connected
-  after the game started is found. same as in the normal silver wine. `runtime/test/sp-padlate.c` with
-  `runtime/test/sp-fakepad.c` is the test, no real pad needed
+- `own/wine/0019`: after two or more pads left at once the next one that connects was never started until wine itself
+  restarted. MEASURED on a6-beta17: 10 of 10 (`runtime/test/sp-padlate.c` with `runtime/test/sp-fakepad.c`, no real pad
+  needed). the same fix as in the normal silver wine
+- the other pad fix of the normal wine (`silver_pad_notify`, a pad connected after the game started) is not here: on
+  a6-beta17 that pad was found 10 of 10 times, this wine sends the device message twice and the second one comes when the
+  pad is ready
 - both fex dlls compile in a linux container with the pinned kind of llvm-mingw, that is all that has run so far
 - the dx11 shader cache is made again after this update
 
