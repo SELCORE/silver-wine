@@ -695,8 +695,8 @@ small driver patch of ours and five more wine fixes from athei/wine. a build for
   after 25 s and then the metal compiler ran for 3.5 minutes without a frame, until our own script stopped it too early.
   no crash and no gpu error, but nobody has seen the title screen on this build yet
 
-a6-beta18 (2026-12-28, source only so far: not built on a mac, not tested, not on the beta): newer fex, newer dxmt, one
-controller fix. for stability and for dx11, no speed promise.
+a6-beta18 (2026-12-28, built and tested without the game on one mac, not on the beta, not played): newer fex, newer dxmt,
+one controller fix. for stability and for dx11, not for speed.
 
 - fex is athei/FEX macos-patched of 2026-12-27 (`FEX_REF` 539790d). it fixes two of the three faults the translator test
   below found in a6-beta17: the upper half of a ymm register was lost when a handler repairs a fault, and an atomic add
@@ -710,16 +710,20 @@ controller fix. for stability and for dx11, no speed promise.
 - the rest of the new fex fits this wine as far as i can READ: the work list it looks at has the same layout, and wine
   reads only the low byte of the protection, so the new "only trapping writes" flag does nothing here
 - 0/0 still gives the wrong sign of nan in fex, no fix for it upstream
-- dxmt is athei/dxmt macos-patched of 2026-12-27 (`DXMT_REF` ad4dd3b), 84 commits newer. a6-beta17 fails 16 of 24 of the
-  dx11 checks made for the normal wine (MEASURED 2026-12-28), that is what this should change. `own/dxmt/0001` is gone,
-  upstream orders the occlusion count itself now
+- dxmt is athei/dxmt macos-patched of 2026-12-27 (`DXMT_REF` ad4dd3b), 84 commits newer. of the 24 dx11 checks made for
+  the normal wine 16 fail on a6-beta17 (two of them crash), 0 on a6-beta18 (MEASURED). `own/dxmt/0001` is gone, upstream
+  orders the occlusion count itself now
 - `own/wine/0019`: after two or more pads left at once the next one that connects was never started until wine itself
-  restarted. MEASURED on a6-beta17: 10 of 10 (`runtime/test/sp-padlate.c` with `runtime/test/sp-fakepad.c`, no real pad
+  restarted. MEASURED: 10 of 10 on a6-beta17, 0 of 10 on a6-beta18 (`runtime/test/sp-padlate.c` with `runtime/test/sp-fakepad.c`, no real pad
   needed). the same fix as in the normal silver wine
 - the other pad fix of the normal wine (`silver_pad_notify`, a pad connected after the game started) is not here: on
-  a6-beta17 that pad was found 10 of 10 times, this wine sends the device message twice and the second one comes when the
+  a6-beta17 that pad was found 50 of 50 times, 40 of them on a busy mac, this wine sends the device message twice and the second one comes when the
   pad is ready
-- both fex dlls compile in a linux container with the pinned kind of llvm-mingw, that is all that has run so far
+- MEASURED, a6-beta17 and a6-beta18 in turns: the whole gate has 0 failures, the translator checks fail only on the sign
+  of 0/0, mach9's smoke set gives the same verdicts on both (fex alias_view_rx still fails). of the 20 speed numbers 18
+  are the same (3%), many functions is 4% faster, the first run of new code 2% slower
+- nothing but fex, dxmt and winebus differs in code from a6-beta17. the vulkan driver and vkd3d-proton are the same bytes,
+  so the dx12 shader store is not built again
 - the dx11 shader cache is made again after this update
 
 ## todo
