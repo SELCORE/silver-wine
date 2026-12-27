@@ -717,6 +717,28 @@ a cleanup pass after that changed no verdict: the rules that hid behind a value 
 
 third full run, after the cleanup: a6-beta13, fresh clone of commit 3e5d823: 45 of 45 gating cases, no informational failure, 586 s, and the selftest passed on macOS's bash 3.2 in 158 s (MEASURED). kill-8a x86_64 mode 8 met its case once (1 of 40 runs exited with the lock left, in this run and in the run of the changed rows just before it), the other five 8a rows didn't; kill-8b waited on the lock 3 of 40 times; kill-scan was again 10 of 10 judged on both rows, so the `not judged` path is still only seen against the fake wine.
 
+## apple's x64 translator (test only, nothing shipped)
+
+gptk 4.0 beta 4 has `CrossArchitecture.framework` plus a wine side (`libcrossarchitecture.dll` / `.so`): an x64 translator
+that takes fex's place for x86_64 programs. i386 stays on fex. what the sources say (READ, 2026-12-28, nothing run yet):
+
+- wine picks it by itself: ntdll loads the dll named in the default value of `HKLM\Software\Microsoft\Wow64\amd64`. no patch
+  needed. the dll also has to be in the prefix's system32, and the `.so` has to be a link so it finds the framework beside it
+- it needs the same loader entitlement fex's hardware tso needs, so mach9's signed loader should do. yaagl ships it for a wine
+  on the same mach9 v0.8.0 base, macos 26.4 and up
+- all our fex fixes and settings stop counting with it, and it has none of mach9's extra calls (`__wine_fix_memory_info`,
+  `__wine_notify_memory_write`)
+- faults others report with it, in their own wines: flushed code in a second view stays old, a dll mapped as plain data
+  crashes, wrong registers after a caught hardware exception, a guard page fault shown as an access violation, a suspend a
+  tight loop never answers (about 1 run in 8), and one lock around every VirtualProtect that gets slow with many threads.
+  our ntdll has the same code in those places, so expect them here too
+- apple's files are under apple's licence and are not in this repo or in any package
+
+`runtime/test/arm64-xlate.sh <wine dir> <crossarchitecture dir>` compares the two on a copy of a package: 14 checks (one for
+each fault above and then some) and 20 speed numbers, taken fex apple apple fex. it proves which translator is loaded before
+and after, and `XLATE_CONTROL=1` runs fex against fex to show the noise. the checks pass on a plain x86_64 wine, and the ones
+with a `break` form fail there when broken. the whole gate runs under apple's with `GATE_PREFIX_CMD=<out>/to-apple.sh`.
+
 ## host vulkan checks
 
 `runtime/test/arm64-vk-host.sh <wine dir> <mach9 checkout>` builds mach9's `smoke/vk*.c` from a checkout of

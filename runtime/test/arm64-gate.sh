@@ -15,6 +15,8 @@
 #   GATE_HOSTCC     the host compiler for unixcall.exe's unix library (default: xcrun clang)
 #   GATE_ONLY       regular expression: run only the cases whose id matches. A partial run never counts as a gate pass:
 #                   it ends with exit 3 when everything it ran passed, and exit 2 when no case matched
+#   GATE_PREFIX_CMD command run once with the first prefix's path, before the lane copies are made (arm64-xlate.sh uses
+#                   it to switch the x64 translator); non-zero fails the gate before any case
 #   GATE_INFO=1     also run the informational cases (they never change the exit code; they print what they saw)
 # Exit: 0 every gating case of the whole table passed; 1 a gating case failed (a case with no finished run fails);
 #       2 usage, GATE_OUT refused or nothing matched GATE_ONLY; 3 partial run, all passed; 9 stopped by GATE_PRECHECK or GATE_PRESSURE;
@@ -294,6 +296,8 @@ pressure && { note "gate: stopped before the first prefix: memory $(cat "$OUT/ST
     "$W/bin/wine" wineboot -i </dev/null >"$OUT/log/wineboot.txt" 2>&1 ); server "$P0" -w
 if [ ! -s "$P0/drive_c/windows/system32/kernel32.dll" ]; then
   result prefix gate FAIL "wineboot did not make a prefix (log/wineboot.txt); no case was run"; table; exit 1; fi
+if [ -n "${GATE_PREFIX_CMD:-}" ] && ! $GATE_PREFIX_CMD "$P0" >"$OUT/log/prefix-cmd.txt" 2>&1 </dev/null; then
+  result prefix gate FAIL "GATE_PREFIX_CMD failed (log/prefix-cmd.txt); no case was run"; table; exit 1; fi
 for ((j = 1; j < LANES; j++)); do cp -cR "$P0" "$OUT/pfx$j" 2>/dev/null || cp -R "$P0" "$OUT/pfx$j"; done
 
 # ---- run each case ----
