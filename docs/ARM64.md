@@ -699,6 +699,9 @@ small driver patch of ours and five more wine fixes from athei/wine. a build for
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
 - port `silver_dxmt_timestamp` (dxmt itself is built here now: `dxmt` step, getdata, vram, encoder_hold edits)
+- port `silver_bus_unlink` and `silver_pad_notify` (controllers, new in the launcher repo's build-wine.sh). the source
+  here (wine 12.0-rc2) has the same double list_remove in winebus `bus_unlink_hid_device`, and the edit fits as it is.
+  the third one, `silver_pad_slot`, is not needed: this wine already closes the right slot. READ only, not reproduced on arm64
 - mach9 signs its PE files with a build key, my swapped modules are unsigned
 - the driver step is the a6-beta15 candidate above. one thing it fixes that our own patch made worse: the 12/19 pin lacks "kk: Hash all the graphics state the shaders are built from", so two pipelines that differ only in depth clip/clamp, attachment maps, alpha to coverage or lines get one cache key and one is built from the other's shaders. stock mach9 only looks up when the app passes a pipeline cache; with our disk cache patch on (the launcher sets `MESA_SHADER_CACHE_DIR`) every pipeline is looked up, so a4 to a6-beta14 are more exposed (READ; whether the game has such a pair is not known). mach9's `smoke/vkclipcache.c` is the test and it fails on a6-beta14 (MEASURED, below)
 
