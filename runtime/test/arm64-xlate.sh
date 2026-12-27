@@ -11,7 +11,8 @@
 #   XLATE_ROUNDS   speed rounds, each fex apple apple fex (default 3)
 #   XLATE_LIMIT    s before a check counts as hung (default 60)
 #   XLATE_MS       ms per speed sample (default 40)
-#   XLATE_CONTROL=1  leaves the second prefix on FEX too: every check must agree and every ratio must be near 1.00
+#   XLATE_CONTROL=1  leaves the second prefix on FEX too: every check must agree and every ratio must be near 1.00.
+#                  Needs no <crossarchitecture dir>
 #   XLATE_ONLY     regular expression over the check names; "speed" is one of them
 #   XLATE_PRECHECK command run before every Wine start; non-zero stops with exit 9
 # Exit: 0 every check passed under both; 1 a check failed under either (the table says which); 2 usage or setup;
@@ -22,12 +23,14 @@
 # "who", which looks at the DLL that is loaded: without that proof a wrong setup would compare FEX with FEX.
 # To run the whole gate under Apple's: arm64-gate.sh <XLATE_OUT>/wine with GATE_PREFIX_CMD=<XLATE_OUT>/to-apple.sh.
 set -u
-[ $# = 2 ] || { sed -n 2,3p "$0" >&2; exit 2; }
-W=$(cd "$1" && pwd) && A=$(cd "$2" && pwd) || exit 2
+CONTROL=${XLATE_CONTROL:-0}
+[ $# = 2 ] || { [ $# = 1 ] && [ "$CONTROL" = 1 ]; } || { sed -n 2,3p "$0" >&2; exit 2; }
+W=$(cd "$1" && pwd) || exit 2
+A=""; [ "$CONTROL" = 1 ] || A=$(cd "$2" && pwd) || exit 2
 HERE=$(cd "$(dirname "$0")" && pwd)
 for f in "$W/bin/wine" "$W/bin/wineserver" "$W/lib/wine/aarch64-windows/ntdll.dll" "$W/lib/wine/aarch64-unix/ntdll.so" \
-         "$A/wine/aarch64-windows/libcrossarchitecture.dll" "$A/wine/aarch64-unix/libcrossarchitecture.so" \
-         "$A/external/CrossArchitecture.framework"; do
+         ${A:+"$A/wine/aarch64-windows/libcrossarchitecture.dll" "$A/wine/aarch64-unix/libcrossarchitecture.so"} \
+         ${A:+"$A/external/CrossArchitecture.framework"}; do
   [ -e "$f" ] || { echo "xlate: missing $f" >&2; exit 2; }; done
 if [ -n "${XLATE_OUT:-}" ]; then
   mkdir -p "$XLATE_OUT" && OUT=$(cd "$XLATE_OUT" && pwd) || exit 2
@@ -57,18 +60,20 @@ run() { # <prefix> <limit s> <program> [args]
 }
 stopped() { case $1 in *STOPPED) note "xlate: XLATE_PRECHECK said stop"; exit 9;; esac; }
 # the translator a process of this prefix really runs under
-who() { local want=xtajit64.dll o; [ "$1" = apple ] && [ "${XLATE_CONTROL:-0}" != 1 ] && want=libcrossarchitecture.dll
+who() { local want=xtajit64.dll o; [ "$1" = apple ] && [ "$CONTROL" != 1 ] && want=libcrossarchitecture.dll
   o=$(run "$1" 60 arm64-xlate.exe who); stopped "$o"
   printf '%s\n' "$o" | grep -qx "translator $want" && [ "$(printf '%s\n' "$o" | tail -1)" = "rc 0" ] && return
   note "xlate: prefix $1 does not run under $want:"; printf '%s\n' "$o" | tail -20; exit 3; }
 
 # ---- the package copy with Apple's files, the test, the two prefixes ----
-clone "$W" "$OUT/wine" && clone "$A" "$OUT/crossarch" || exit 2
-xattr -dr com.apple.quarantine "$OUT/crossarch" 2>/dev/null
+clone "$W" "$OUT/wine" || exit 2
 L=$(cd "$OUT/wine/lib/wine" && pwd -P)
 case $L/ in "$(cd "$OUT" && pwd -P)"/*) ;; *) echo "xlate: the copy's lib/wine points outside of it: $L" >&2; exit 2;; esac
-cp "$OUT/crossarch/wine/aarch64-windows/libcrossarchitecture.dll" "$L/aarch64-windows/" &&
-  ln -s "$OUT/crossarch/wine/aarch64-unix/libcrossarchitecture.so" "$L/aarch64-unix/libcrossarchitecture.so" || exit 2
+if [ "$CONTROL" != 1 ]; then
+  clone "$A" "$OUT/crossarch" || exit 2
+  cp "$OUT/crossarch/wine/aarch64-windows/libcrossarchitecture.dll" "$L/aarch64-windows/" &&
+    ln -s "$OUT/crossarch/wine/aarch64-unix/libcrossarchitecture.so" "$L/aarch64-unix/libcrossarchitecture.so" || exit 2
+fi
 CC=${LLVM_MINGW:+$LLVM_MINGW/bin/}x86_64-w64-mingw32-clang
 "$CC" -O2 -Wall -Wextra -o "$OUT/x/arm64-xlate.exe" "$HERE/arm64-xlate.c" -lntdll 2>"$OUT/log/build.txt" || { cat "$OUT/log/build.txt" >&2; exit 2; }
 
@@ -87,8 +92,8 @@ chmod +x "$OUT/to-apple.sh"
     "$OUT/wine/bin/wine" wineboot -i </dev/null >"$OUT/log/wineboot.txt" 2>&1 ); server fex -w
 [ -s "$OUT/fex/drive_c/windows/system32/kernel32.dll" ] || { note "xlate: wineboot made no prefix (log/wineboot.txt)"; exit 2; }
 clone "$OUT/fex" "$OUT/apple"
-[ "${XLATE_CONTROL:-0}" = 1 ] || "$OUT/to-apple.sh" "$OUT/apple" || { note "xlate: the registry switch failed"; exit 2; }
-[ "${XLATE_CONTROL:-0}" != 1 ] || note "== CONTROL: both sides are FEX"
+[ "$CONTROL" = 1 ] || "$OUT/to-apple.sh" "$OUT/apple" || { note "xlate: the registry switch failed"; exit 2; }
+[ "$CONTROL" != 1 ] || note "== CONTROL: both sides are FEX"
 note "== translators on $W"; who fex; who apple
 for p in fex apple; do note "$p: $(run $p 60 arm64-xlate.exe cpu | grep '^cpu')"; done
 
