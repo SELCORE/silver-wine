@@ -1,0 +1,97 @@
+ntdll: a program that quits does not wait for ever for a thread that is gone
+ExitProcess ends all other threads first, then every dll gets DLL_PROCESS_DETACH. a dll that then wants an SRW lock, a
+condition variable, WaitOnAddress, a run-once or a timer callback one of those threads had waited for ever: the window
+was gone, the process stayed. now such a wait ends the process with its exit code after 250 ms, as windows does for the
+locks. the same fix as in the normal silver wine, the thread pool part was already in this wine. MEASURED on a linux
+build of this wine: 17 of 34 modes of runtime/test/sp-exitwait.c hang before, 0 of 340 runs after
+---
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 0334b21..1f4bd46 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4043,6 +4043,23 @@ void WINAPI LdrShutdownProcess(void)
+ }
+ 
+ 
++/* once the process is ending all its other threads are gone, so a wait without a timeout for
++ * something only they could do never ends. Such a wait gets exit_wait_timeout() (a thread on its
++ * way out may still let go of a lock in that time), then exit_wait_failed() ends the process. */
++static DWORD exit_code;
++
++const LARGE_INTEGER *exit_wait_timeout(void)
++{
++    static const LARGE_INTEGER timeout = { .QuadPart = -250 * 10000 };
++    return process_detaching ? &timeout : NULL;
++}
++
++void DECLSPEC_NORETURN exit_wait_failed(void)
++{
++    WARN( "a DLL waits for a thread that is gone, ending the process\n" );
++    for (;;) NtTerminateProcess( GetCurrentProcess(), exit_code );
++}
++
+ /******************************************************************
+  *		RtlExitUserProcess (NTDLL.@)
+  */
+@@ -4050,6 +4067,7 @@ void WINAPI RtlExitUserProcess( DWORD status )
+ {
+     RtlEnterCriticalSection( &loader_section );
+     RtlAcquirePebLock();
++    exit_code = status;
+     NtTerminateProcess( 0, status );
+     LdrShutdownProcess();
+     for (;;) NtTerminateProcess( GetCurrentProcess(), status );
+diff --git a/dlls/ntdll/ntdll_misc.h b/dlls/ntdll/ntdll_misc.h
+index 2bf3cfa..50df600 100644
+--- a/dlls/ntdll/ntdll_misc.h
++++ b/dlls/ntdll/ntdll_misc.h
+@@ -81,6 +81,8 @@ extern void set_native_thread_name( DWORD tid, const char *name );
+ 
+ /* init routines */
+ extern void loader_init( CONTEXT *context, void **entry );
++extern const LARGE_INTEGER *exit_wait_timeout(void);
++extern void DECLSPEC_NORETURN exit_wait_failed(void);
+ extern void version_init(void);
+ extern void actctx_init(void);
+ extern void locale_init(void);
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+index 6afc104..223da94 100644
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -84,8 +84,9 @@ DWORD WINAPI RtlRunOnceBeginInitialize( RTL_RUN_ONCE *once, ULONG flags, void **
+             if (flags & RTL_RUN_ONCE_ASYNC) return STATUS_INVALID_PARAMETER;
+             next = val & ~3;
+             if (InterlockedCompareExchangePointer( &once->Ptr, (void *)((ULONG_PTR)&next | 1),
+-                                                   (void *)val ) == (void *)val)
+-                NtWaitForKeyedEvent( 0, &next, FALSE, NULL );
++                                                   (void *)val ) == (void *)val &&
++                NtWaitForKeyedEvent( 0, &next, FALSE, exit_wait_timeout() ) == STATUS_TIMEOUT)
++                exit_wait_failed();
+             break;
+ 
+         case 2:  /* done */
+@@ -960,7 +961,9 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+ 
+     spin_unlock( &queue->lock );
+ 
+-    ret = NtWaitForAlertByThreadId( NULL, timeout );
++    if (timeout) ret = NtWaitForAlertByThreadId( NULL, timeout );
++    else if ((ret = NtWaitForAlertByThreadId( NULL, exit_wait_timeout() )) == STATUS_TIMEOUT)
++        exit_wait_failed();
+ 
+     /* We may have already been removed by a call to RtlWakeAddressSingle() or RtlWakeAddressAll(),
+      * which do that with the queue locked. */
+diff --git a/dlls/ntdll/threadpool.c b/dlls/ntdll/threadpool.c
+index eff6a23..8a9b386 100644
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -1049,7 +1049,8 @@ NTSTATUS WINAPI RtlDeleteTimer(HANDLE TimerQueue, HANDLE Timer,
+     {
+         if (status == STATUS_PENDING)
+         {
+-            NtWaitForSingleObject(event, FALSE, NULL);
++            /* the callback is gone with its thread when the process ends */
++            if (!RtlDllShutdownInProgress()) NtWaitForSingleObject(event, FALSE, NULL);
+             status = STATUS_SUCCESS;
+         }
+         NtClose(event);

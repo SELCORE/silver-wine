@@ -753,6 +753,16 @@ that the code is wrong and the fix right, not how often it happens on a mac.
 - not here: new device names in winebus and hidclass as in the normal wine. 0 collisions of either in all these runs, and
   hidclass lets windows make the names here
 
+a6-beta20 (sources only, not built as a package): a6-beta19 with one more fix the normal silver wine has got.
+
+- `own/wine/0025`: a program that quits hung for good when a dll waited, while the program ends, for a lock, a condition
+  variable, a run-once or a timer of a thread that was already ended. MEASURED on the linux build of this wine: 8 of 17
+  modes of `runtime/test/sp-exitwait.c` hang as x86_64 and 9 of 17 as i686, after it 0 of 340 runs, with the right exit
+  code every time. such an exit takes about 0.25 s longer than a clean one. not tried on arm64 yet, and not known to be
+  what keeps the game from quitting
+- the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
+  whether that is quick on every mac is not measured
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
