@@ -1,7 +1,7 @@
 /* Silver Wine test: does XInput stop answering when a program turns it off and on (XInputEnable, as games do when
  * their window loses and gets the focus) while a pad is connected and lies still? xinput's pad thread wakes for the
  * read that XInputEnable(FALSE) cancels. If XInputEnable(TRUE) has started a new one by then, the thread waits for
- * that one with xinput's lock held (own/wine 0021), and the next XInputEnable or XInputSetState hangs until the pad
+ * that one with xinput's lock held (own/wine 0020), and the next XInputEnable or XInputSetState hangs until the pad
  * sends something. The calls are made on a second thread, the main thread watches the clock.
  *   x86_64-w64-mingw32-gcc -O1 -municode -o sp-padhold.exe sp-padhold.c
  *   wine sp-padhold.exe [rounds, default 2000] [ms a call may take, default 3000] [xinput dll]

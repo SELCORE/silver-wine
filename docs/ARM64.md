@@ -726,23 +726,28 @@ one controller fix. for stability and for dx11, not for speed.
   so the dx12 shader store is not built again
 - the dx11 shader cache is made again after this update
 
-a6-beta19 (sources only, not built): a6-beta18 with three more controller fixes the normal silver wine has got.
+a6-beta19 (sources only, not built as a package): a6-beta18 with four more controller fixes the normal silver wine has got.
+
+these were tried first on a linux x86_64 build of the same patched wine, with the fake pad and one module swapped at a
+time (MEASURED there, 20 s runs of `runtime/test/sp-padrelay.sh`, the pad is replugged all the time). the numbers say
+that the code is wrong and the fix right, not how often it happens on a mac.
 
 - `own/wine/0020`: XInputEnable off and on, as when a window loses and gets the focus, could leave xinput's pad thread
-  waiting with its lock held, so the next xinput call hangs until the pad sends something. MEASURED on a6-beta18: 20 of
-  20 hang, x86_64 and i686 (`runtime/test/sp-padhold.c`)
+  waiting with its lock held, so the next xinput call hangs until the pad sends something (`runtime/test/sp-padhold.c`).
+  20 of 20 hang on a6-beta18 on the mac, 10 of 10 on linux without it, 0 of 10 with it
 - `own/wine/0021`: a pad that goes away while it still starts left an entry for a removed device behind. the one thread
   that starts and removes devices then crashed on it, winedevice.exe was gone and no pad was noticed until wine started
-  again. MEASURED on a6-beta18: 1 of 10 runs of 120 s with a pad replugged all the time (`runtime/test/sp-padrelay.sh`
-  with `runtime/test/sp-padenloop.c`), the log shows the crash right after a pad was removed. that it was a leftover
-  entry is INFERRED from the source, the log does not name the device of the last request. 1 of 10 is too rare to show
-  the fix works, for that build ntoskrnl with and without it and with `runtime/test/sp-pnpdelay.patch` (test only)
+  again. 1 of 10 runs of 120 s on a6-beta18 on the mac. linux: 6 of 6 runs crash without it, 0 of 6 with it; with only
+  this fix 0 of 4, with every other fix but this one 4 of 4
 - `own/wine/0022`: a cancelled read of a pad that ends just before the cancel gets there. the cancel went by address and
   worked on freed memory, or on a newer request at the same address. on the normal wine winedevice died in 6 of 6 runs
-  once freed memory was filled (`GlobalFlag` 0x20 for winedevice.exe). not measured on arm64 yet
-- not here: new device names for each pad (winexinput, hidclass, winebus) as in the normal wine. 0 name collisions of
-  winexinput and hidclass in those 10 runs, and hidclass lets windows make the names here. the winebus one was not
-  counted then, the script did not show it; now it does
+  once freed memory was filled (`GlobalFlag` 0x20 for winedevice.exe). on linux without it 0 of 3 crashed with memory
+  filled, so for this wine it is READ only
+- `own/wine/0023`: a pad that comes back at once fails on the device names of the one that just went away and stays gone
+  until it is connected again. without it 300 to 371 name collisions in each of 6 runs and the pad was there in 2 to 9
+  of 19 seconds, with it 0 collisions and 12 to 17 of 19 seconds. it hid behind 0021: on a6-beta18 the crash comes first
+- not here: new device names in winebus and hidclass as in the normal wine. 0 collisions of either in all these runs, and
+  hidclass lets windows make the names here
 
 ## todo
 
