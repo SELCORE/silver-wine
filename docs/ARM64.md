@@ -788,7 +788,14 @@ that can compile pipelines in the background.
   16 threads, thread and address sanitizer find nothing in it. MEASURED on a mac with small d3d12 programs, no game: 180
   new pipelines created and used once take 11.0 s without it and 1.7 s with it, the pixels are the same in 4 cases, 9 of 9
   quits and kills with a full queue are clean, 20 of 20 threads killed while recording are ok, and a draw that has to wait
-  for its pipeline gets it no later than before (5.2 against 5.3 s). not tried with the game yet
+  for its pipeline gets it no later than before (5.2 against 5.3 s). not tried with the game yet.
+  the old way with the game (MEASURED, a6-beta19 driver code, empty caches): first picture after about 40 s, then 8 to 12
+  cores for the compiler and still not done after 23 minutes, 90 fps at the title and 15 on average in the last minute,
+  where the memory use says the world was loading. so the second form of the patch leaves the cores to the game: pipelines
+  the game dropped before their turn compile on a third of the cores, on one thread while draws have to wait, and what is
+  left at a quit goes on at the next start. only tried on linux with the fake metal: goes on after a quit and after
+  kill -9, damaged cache files, two programs at once, 20 against 5 pipelines a second when the program draws, sanitizers
+  find nothing in it. the mac numbers above are from the first form
 - the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
   whether that is quick on every mac is not measured
 
