@@ -16,7 +16,7 @@ F="kernel32.CancelIoEx;kernel32.CloseHandle;kernel32.CreateFileW;kernel32.GetOve
 pads 0; "$W" reg add 'HKCU\Software\Wine\Debug' /v RelayInclude /d "$F" /f > /dev/null 2>&1
 "$W" reg add 'HKCU\Software\Wine\Debug' /v RelayFromInclude /d xinput1_4 /f > /dev/null 2>&1; "$WS" -w
 pads 1; WINEDEBUG="+timestamp,+tid,+relay,+xinput,fixme-all,fixme+hid" "$W" "$EXE" $MS 1 0 12000 > $L.txt 2> $L.err & p=$!
-for i in $(seq 1 600); do grep -q ready $L.txt && break; kill -0 $p 2>/dev/null || break; sleep .05; done
+for _ in $(seq 1 600); do grep -q ready $L.txt && break; kill -0 $p 2>/dev/null || break; sleep .05; done
 ( n=0; while kill -0 $p 2>/dev/null; do n=$((n+1)); case $((n % 4)) in 0|3) pads "r1 $n";; 1) pads 0;; 2) pads 1;; esac; sleep 0.02; done ) & fp=$!
 wait $p; rc=$?; kill $fp 2>/dev/null; wait $fp 2>/dev/null; "$WS" -k; pads 0
 t=$(grep ':Call user32.MsgWaitForMultipleObjectsEx' $L.err | awk -F: '{print $2}' | sort | uniq -c | sort -rn | head -1 | awk '{print $2}')
