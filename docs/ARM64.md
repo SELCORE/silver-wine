@@ -726,7 +726,7 @@ one controller fix. for stability and for dx11, not for speed.
   so the dx12 shader store is not built again
 - the dx11 shader cache is made again after this update
 
-a6-beta19 (built 2026-12-28 from 08f6150, not published): a6-beta18 with five more controller fixes the normal silver wine has got.
+a6-beta19 (built 2026-12-28 from 08f6150, on the beta since 2026-12-29, source only here): a6-beta18 with five more controller fixes the normal silver wine has got.
 
 these were tried first on a linux x86_64 build of the same patched wine, with the fake pad and one module swapped at a
 time (MEASURED there, 20 s runs of `runtime/test/sp-padrelay.sh`, the pad is replugged all the time). the numbers say

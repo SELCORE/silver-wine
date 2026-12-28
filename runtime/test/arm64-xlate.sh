@@ -50,7 +50,7 @@ run() { # <prefix> <limit s> <program> [args]
   [ -z "${XLATE_PRECHECK:-}" ] || $XLATE_PRECHECK >/dev/null 2>&1 </dev/null || { echo STOPPED; return; }
   o=$(mktemp "$OUT/log/run.XXXXXX")
   ( cd "$OUT/x" && exec env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp}" HOME="$OUT/home" WINEPREFIX="$OUT/$p" \
-      WINEMSYNC=1 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe,winedbg.exe=d' ${XLATE_ENV:-} \
+      WINEMSYNC=1 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe,winedbg.exe=d' \
       "$OUT/wine/bin/wine" "$@" ) </dev/null >"$o" 2>&1 &
   pid=$!
   while kill -0 $pid 2>/dev/null && [ $t -lt $((lim * 10)) ]; do sleep 0.1; t=$((t + 1)); done

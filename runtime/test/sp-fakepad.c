@@ -18,7 +18,7 @@
 #include <string.h>
 
 static SDL_JoystickID ids[8];
-static int count, replug_n = -1;
+static int count;
 static long replug_seq, replug_done;
 
 static int wanted(void)
@@ -27,29 +27,32 @@ static int wanted(void)
     FILE *f = path ? fopen(path, "r") : NULL;
     int n = 0;
     if (!f) return 0;
-    if (fscanf(f, "r%d %ld", &n, &replug_seq) == 2) replug_n = n;
-    else if (fscanf(f, "%d", &n) == 1) replug_n = -1;
-    else n = count;  /* being written */
+    if (fscanf(f, "r%d %ld", &n, &replug_seq) != 2 && fscanf(f, "%d", &n) != 1) n = count;  /* being written */
     fclose(f);
     return n < 0 ? 0 : n > 8 ? 8 : n;
+}
+
+static void detach_to(int n)
+{
+    int i;
+
+    while (count > n)
+    {
+        count--;
+        for (i = SDL_NumJoysticks() - 1; i >= 0; i--)
+            if (SDL_JoystickGetDeviceInstanceID(i) == ids[count]) SDL_JoystickDetachVirtual(i);
+    }
 }
 
 static void update(void)
 {
     int n = wanted(), i;
 
-    if (replug_n >= 0 && replug_seq != replug_done)
+    if (replug_seq != replug_done)
     {
         replug_done = replug_seq;
-        n = replug_n;
-        while (count > 0)
-        {
-            count--;
-            for (i = SDL_NumJoysticks() - 1; i >= 0; i--)
-                if (SDL_JoystickGetDeviceInstanceID(i) == ids[count]) SDL_JoystickDetachVirtual(i);
-        }
+        detach_to(0);
     }
-    if (replug_n >= 0) n = replug_n;
 
     while (count < n)
     {
@@ -69,12 +72,7 @@ static void update(void)
         }
         ids[count++] = SDL_JoystickGetDeviceInstanceID(i);
     }
-    while (count > n)
-    {
-        count--;
-        for (i = SDL_NumJoysticks() - 1; i >= 0; i--)
-            if (SDL_JoystickGetDeviceInstanceID(i) == ids[count]) SDL_JoystickDetachVirtual(i);
-    }
+    detach_to(n);
 }
 
 static void move(void)

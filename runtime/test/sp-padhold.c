@@ -11,12 +11,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-typedef DWORD (WINAPI *get_state_t)(DWORD, void *);
-typedef DWORD (WINAPI *set_state_t)(DWORD, void *);
+typedef DWORD (WINAPI *state_t)(DWORD, void *);
 typedef void (WINAPI *enable_t)(BOOL);
 
-static get_state_t get_state;
-static set_state_t set_state;
+static state_t get_state;
+static state_t set_state;
 static enable_t enable;
 static int rounds;
 static volatile LONG done, step;       /* step: the round times 3, plus the call that is running */
@@ -48,8 +47,8 @@ int wmain(int argc, WCHAR **argv)
 
     setvbuf(stdout, NULL, _IONBF, 0);
     rounds = argc > 1 ? _wtoi(argv[1]) : 2000;
-    get_state = (get_state_t)(void *)GetProcAddress(xinput, "XInputGetState");
-    set_state = (set_state_t)(void *)GetProcAddress(xinput, "XInputSetState");
+    get_state = (state_t)(void *)GetProcAddress(xinput, "XInputGetState");
+    set_state = (state_t)(void *)GetProcAddress(xinput, "XInputSetState");
     enable = (enable_t)(void *)GetProcAddress(xinput, "XInputEnable");
     if (!get_state || !set_state || !enable)
     {
