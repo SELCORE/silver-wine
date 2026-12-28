@@ -742,7 +742,7 @@ that the code is wrong and the fix right, not how often it happens on a mac.
 - `own/wine/0022`: a cancelled read of a pad that ends just before the cancel gets there. the cancel went by address and
   worked on freed memory, or on a newer request at the same address. on the normal wine winedevice died in 6 of 6 runs
   once freed memory was filled (`GlobalFlag` 0x20 for winedevice.exe). on linux without it 0 of 3 crashed with memory
-  filled, so for this wine it is READ only
+  filled, but with 3 ms of delay before the cancel as well 3 of 3 did, and 0 of 3 with the fix
 - `own/wine/0023`: a pad that comes back at once fails on the device names of the one that just went away and stays gone
   until it is connected again. without it 300 to 371 name collisions in each of 6 runs and the pad was there in 2 to 9
   of 19 seconds, with it 0 collisions and 12 to 17 of 19 seconds. it hid behind 0021: on a6-beta18 the crash comes first
