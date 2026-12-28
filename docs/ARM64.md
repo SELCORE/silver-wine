@@ -726,6 +726,16 @@ one controller fix. for stability and for dx11, not for speed.
   so the dx12 shader store is not built again
 - the dx11 shader cache is made again after this update
 
+a6-beta19 (sources only, not built, not tested): a6-beta18 with two more controller fixes the normal silver wine has got.
+
+- `own/wine/0020`: a pad that comes back at once could fail on the device names of the one that just went away and
+  stayed gone until it was connected again. `runtime/test/sp-padrelay.sh` with `runtime/test/sp-padenloop.c`
+- `own/wine/0021`: XInputEnable off and on, as when a window loses and gets the focus, could leave xinput's pad thread
+  waiting with its lock held, so the next xinput call hangs until the pad sends something. `runtime/test/sp-padhold.c`
+- both are READ in this wine's source so far. the tests have to fail on a6-beta18 first, a fix whose test does not goes
+  out again
+- the third one there, new names in hidclass, is not needed: this wine lets windows make those names
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core

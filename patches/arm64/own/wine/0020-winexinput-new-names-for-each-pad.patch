@@ -1,0 +1,36 @@
+winexinput: a pad that comes back at once is not lost
+the two devices made for a pad were named after the address of its bus device. when a pad goes and another comes quickly
+the new bus device can get the same address while the old pair is still there: the name is taken, the new pad is gone
+until it is connected again. a number that is new each time keeps the names apart. the normal silver wine has the same
+fix (4 of 7 runs there before, 0 of 5 after). its hidclass half is not needed here, this wine has windows make the name
+---
+diff --git a/dlls/winexinput.sys/main.c b/dlls/winexinput.sys/main.c
+index e79bb31..57a7a4c 100644
+--- a/dlls/winexinput.sys/main.c
++++ b/dlls/winexinput.sys/main.c
+@@ -567,9 +567,12 @@ static NTSTATUS create_child_pdos(DEVICE_OBJECT *device)
+     UNICODE_STRING name_str;
+     WCHAR *tmp, name[255];
+     NTSTATUS status;
++    /* a new bus device can get the address of a pad that is just going away, whose two devices are still there */
++    static LONG name_index;
++    ULONG index = InterlockedIncrement(&name_index);
+ 
+-    swprintf(name, ARRAY_SIZE(name), L"\\Device\\WINEXINPUT#%p&%p&0",
+-             device->DriverObject, fdo->bus_device);
++    swprintf(name, ARRAY_SIZE(name), L"\\Device\\WINEXINPUT#%p&%p&%lu&0",
++             device->DriverObject, fdo->bus_device, index);
+     RtlInitUnicodeString(&name_str, name);
+ 
+     if ((status = IoCreateDevice(device->DriverObject, sizeof(struct phys_device),
+@@ -579,8 +582,8 @@ static NTSTATUS create_child_pdos(DEVICE_OBJECT *device)
+         return status;
+     }
+ 
+-    swprintf(name, ARRAY_SIZE(name), L"\\Device\\WINEXINPUT#%p&%p&1",
+-             device->DriverObject, fdo->bus_device);
++    swprintf(name, ARRAY_SIZE(name), L"\\Device\\WINEXINPUT#%p&%p&%lu&1",
++             device->DriverObject, fdo->bus_device, index);
+     RtlInitUnicodeString(&name_str, name);
+ 
+     if ((status = IoCreateDevice(device->DriverObject, sizeof(struct phys_device),
