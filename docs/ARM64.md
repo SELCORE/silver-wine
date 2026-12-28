@@ -759,7 +759,8 @@ that the code is wrong and the fix right, not how often it happens on a mac.
 - not here: new device names in winebus and hidclass as in the normal wine. 0 collisions of either in all these runs, and
   hidclass lets windows make the names here
 
-a6-beta20 (sources only, not built as a package): a6-beta19 with two more fixes, both for programs that hang for good.
+a6-beta20 (sources only, not built as a package): a6-beta19 with more fixes for programs that hang or crash, and a driver
+that can compile pipelines in the background.
 
 - `own/wine/0025`: a program that quits hung for good when a dll waited, while the program ends, for a lock, a condition
   variable, a run-once or a timer of a thread that was already ended. MEASURED on the linux build of this wine: 8 of 17
@@ -771,6 +772,17 @@ a6-beta20 (sources only, not built as a package): a6-beta19 with two more fixes,
   for the first time, so while it starts. MEASURED on the linux build with `runtime/test/sp-classicon.c`: 15 of 16 cases
   froze before, 0 of 16 after. found while checking another class bug of the normal wine, which this wine does not have.
   not known to have hit the game
+- `own/wine/0027` to `0038`: fixes of the normal silver wine that this wine needs too (found there with its storm tests,
+  `runtime/test/sp-storm.sh` in silver-palace-launcher). what each one is stands in the patch. MEASURED on the linux build
+  of this wine with those tests, 64 and 32 bit: closing windows 4 of 14 wrong before and 0 after, the first window class
+  hung before, thread pool timers hung, rpc failed with 1727, driver timers hung in 6 of 6 runs, sockets closed under a
+  waiting call gave 40 wrong answers a run, all fine after. not built on a mac yet and not known to have hit the game
+- left out: sound without an output device (xaudio2, only half of it is here), room for the handler of a full stack
+  (written for intel macs), and the longer wait for a second services.exe, which made a new prefix 28 s slower there
+- `mesa/0002`: with `KK_LAZY_PIPELINES=1` the vulkan driver does not wait for metal when the game creates a pipeline.
+  the game makes thousands of them ahead of time after an install or an update, that took 8 to 9 cores for more than 15
+  minutes (MEASURED on a6-beta13 and a6-beta17). off by default. only tried against a fake metal on linux: 19 runs with up
+  to 16 threads, thread and address sanitizer find nothing in it
 - the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
   whether that is quick on every mac is not measured
 

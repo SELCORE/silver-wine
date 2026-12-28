@@ -1,0 +1,26 @@
+gdi32: a text cache is freed twice
+two threads that give back the same usp10 script cache both found it, and the second one freed memory that was gone. each
+takes its own pointer now, and the font metrics in it are freed too. not judged by a test here, the linux build has no
+freetype
+---
+diff --git a/dlls/gdi32/uniscribe/usp10.c b/dlls/gdi32/uniscribe/usp10.c
+index 2880a5f..554e140 100644
+--- a/dlls/gdi32/uniscribe/usp10.c
++++ b/dlls/gdi32/uniscribe/usp10.c
+@@ -837,11 +837,14 @@ static HRESULT init_script_cache(const HDC hdc, SCRIPT_CACHE *psc)
+     {
+         if (sc != *psc && !memcmp(&sc->lf, &lf, sizeof(lf)))
+         {
++            ScriptCache *ours = *psc;
++
+             /* Another thread won the race. Use their cache instead of ours */
+-            list_remove(&sc->entry);
++            list_remove(&ours->entry);
+             sc->refcount++;
+             LeaveCriticalSection(&cs_script_cache);
+-            free(*psc);
++            free(ours->otm);
++            free(ours);
+             *psc = sc;
+             return S_OK;
+         }

@@ -1,0 +1,72 @@
+win32u: the first window class of a program made by two threads
+a second thread waited for the first one in pthread_once, and the first one waited for the loader lock the second one
+had. MEASURED with sp-classrace.c: old hung, new does not
+---
+diff --git a/dlls/win32u/class.c b/dlls/win32u/class.c
+index 7a8724a..c35387d 100644
+--- a/dlls/win32u/class.c
++++ b/dlls/win32u/class.c
+@@ -1066,6 +1066,8 @@ ATOM get_builtin_class_atom( enum ntuser_client_procs proc )
+     return builtin_classes[proc].atom;
+ }
+ 
++static HCURSOR arrow_cursor, ibeam_cursor;  /* shared ones */
++
+ /***********************************************************************
+  *           register_builtin
+  *
+@@ -1088,29 +1090,24 @@ static void register_builtin( enum ntuser_client_procs proc )
+     };
+ 
+     if (descr->atom) return; /* already registered */
+-    if (descr->cursor)
+-        class.hCursor = LoadImageW( 0, (const WCHAR *)descr->cursor, IMAGE_CURSOR,
+-                                    0, 0, LR_SHARED | LR_DEFAULTSIZE );
++    if (descr->cursor) class.hCursor = descr->cursor == IDC_IBEAM ? ibeam_cursor : arrow_cursor;
+ 
+     asciiz_to_unicode( nameW, descr->name );
+     RtlInitUnicodeString( &name, nameW );
+ 
+-    if ((descr->atom = NtUserRegisterClassExWOW( &class, &name, &version, NULL, MAKE_FNID(proc), 0, NULL ))) return;
+-    if (class.hCursor) NtUserDestroyCursor( class.hCursor, 0 );
++    descr->atom = NtUserRegisterClassExWOW( &class, &name, &version, NULL, MAKE_FNID(proc), 0, NULL );
+ }
+ 
+ static void register_builtins(void)
+ {
+     struct builtin_class_descr *edit_class = builtin_classes + NTUSER_WNDPROC_EDIT;
+-    ULONG ret_len, i;
+-    void *ret_ptr;
++    ULONG i;
+ 
+     /* 64-bit Windows use sizeof(UINT64) for all processes, while 32-bit Windows use 6 for extra
+      * bytes size. Civilization II depends on the size being 6, so we use that even in wow64. */
+     if (sizeof(void *) == 4 || NtCurrentTeb()->WowTebOffset) edit_class->extra = 6;
+ 
+     for (i = 0; i < ARRAY_SIZE(builtin_classes); i++) if (builtin_classes[i].name) register_builtin( i );
+-    KeUserModeCallback( NtUserInitBuiltinClasses, NULL, 0, &ret_ptr, &ret_len );
+ }
+ 
+ /***********************************************************************
+@@ -1119,7 +1116,21 @@ static void register_builtins(void)
+ void register_builtin_classes(void)
+ {
+     static pthread_once_t init_once = PTHREAD_ONCE_INIT;
++    static LONG done;
++    ULONG ret_len;
++    void *ret_ptr;
++
++    if (ReadAcquire( &done )) return;
++
++    /* The calls into the program need the loader lock, and a thread that has it may be on its way here, so no
++     * thread may wait for another one that makes them. Doing them twice does no harm. */
++    if (!arrow_cursor)
++        arrow_cursor = LoadImageW( 0, (const WCHAR *)IDC_ARROW, IMAGE_CURSOR, 0, 0, LR_SHARED | LR_DEFAULTSIZE );
++    if (!ibeam_cursor)
++        ibeam_cursor = LoadImageW( 0, (const WCHAR *)IDC_IBEAM, IMAGE_CURSOR, 0, 0, LR_SHARED | LR_DEFAULTSIZE );
+     pthread_once( &init_once, register_builtins );
++    KeUserModeCallback( NtUserInitBuiltinClasses, NULL, 0, &ret_ptr, &ret_len );
++    WriteRelease( &done, 1 );
+ }
+ 
+ /***********************************************************************

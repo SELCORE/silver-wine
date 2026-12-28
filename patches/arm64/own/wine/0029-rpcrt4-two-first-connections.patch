@@ -1,0 +1,127 @@
+rpcrt4: two first connections at a time, and a binding copied by two threads
+each of two first connections got a group number of its own, so a handle opened through one was invalid through the
+other. the count of an association went up without its lock, and an async call gave back a handle from before there was
+one. MEASURED with sp-appstorm.c: old fails with 1727, new does not
+---
+diff --git a/dlls/rpcrt4/ndr_stubless.c b/dlls/rpcrt4/ndr_stubless.c
+index ee1e399..ad2b43b 100644
+--- a/dlls/rpcrt4/ndr_stubless.c
++++ b/dlls/rpcrt4/ndr_stubless.c
+@@ -742,7 +742,11 @@ static LONG_PTR ndr_client_call( const MIDL_STUB_DESC *stub_desc, const PFORMAT_
+ 
+         /* we only need a handle if this isn't an object method */
+         if (!(proc_header->Oi_flags & Oi_OBJECT_PROC))
++        {
++            /* the cleanup below gives back what it finds here, not a copy from before there was a handle */
+             hbinding = client_get_handle(stub_msg, proc_header, handle_format);
++            finally_ctx.hbinding = hbinding;
++        }
+ 
+         stub_msg->BufferLength = 0;
+ 
+diff --git a/dlls/rpcrt4/rpc_assoc.c b/dlls/rpcrt4/rpc_assoc.c
+index c3eec95..1ed7780 100644
+--- a/dlls/rpcrt4/rpc_assoc.c
++++ b/dlls/rpcrt4/rpc_assoc.c
+@@ -184,6 +184,13 @@ RPC_STATUS RpcServerAssoc_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr,
+     return RPC_S_OK;
+ }
+ 
++void RpcAssoc_AddRef(RpcAssoc *assoc)
++{
++    EnterCriticalSection(&assoc_list_cs);
++    assoc->refs++;
++    LeaveCriticalSection(&assoc_list_cs);
++}
++
+ ULONG RpcAssoc_Release(RpcAssoc *assoc)
+ {
+     ULONG refs;
+@@ -395,6 +402,7 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
+ {
+     RpcConnection *NewConnection;
+     RPC_STATUS status;
++    BOOL first;
+ 
+     *Connection = RpcAssoc_GetIdleConnection(assoc, InterfaceId, TransferSyntax, AuthInfo, QOS);
+     if (*Connection) {
+@@ -411,7 +419,9 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
+     if (status != RPC_S_OK)
+         return status;
+ 
++    /* counted from here on, because RPCRT4_ReleaseConnection counts down for one that failed as well */
+     NewConnection->assoc = assoc;
++    InterlockedIncrement(&assoc->connection_cnt);
+     status = RPCRT4_OpenClientConnection(NewConnection);
+     if (status != RPC_S_OK)
+     {
+@@ -419,15 +429,23 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
+         return status;
+     }
+ 
++    /* The server gives the first connection a number and the others have to name it. Two first ones at a time got two
++       numbers, and a handle opened through one of them was invalid through the other. */
++    EnterCriticalSection(&assoc->cs);
++    first = !assoc->assoc_group_id;
++    if (!first) LeaveCriticalSection(&assoc->cs);
+     status = RpcAssoc_BindConnection(assoc, NewConnection, InterfaceId, TransferSyntax);
++    if (first)
++    {
++        if (status == RPC_S_OK) assoc->assoc_group_id = NewConnection->assoc_group_id;
++        LeaveCriticalSection(&assoc->cs);
++    }
+     if (status != RPC_S_OK)
+     {
+         RPCRT4_ReleaseConnection(NewConnection);
+         return status;
+     }
+ 
+-    InterlockedIncrement(&assoc->connection_cnt);
+-
+     TRACE("return new connection %p for association %p\n", *Connection, assoc);
+     *Connection = NewConnection;
+     if (from_cache) *from_cache = FALSE;
+@@ -446,11 +464,13 @@ void RpcAssoc_ReleaseIdleConnection(RpcAssoc *assoc, RpcConnection *Connection)
+ 
+ void RpcAssoc_ConnectionReleased(RpcAssoc *assoc)
+ {
+-    if (InterlockedDecrement(&assoc->connection_cnt))
+-        return;
+-
+-    TRACE("Last %p connection released\n", assoc);
+-    assoc->assoc_group_id = 0;
++    EnterCriticalSection(&assoc->cs);
++    if (!InterlockedDecrement(&assoc->connection_cnt))
++    {
++        TRACE("Last %p connection released\n", assoc);
++        assoc->assoc_group_id = 0;
++    }
++    LeaveCriticalSection(&assoc->cs);
+ }
+ 
+ RPC_STATUS RpcServerAssoc_AllocateContextHandle(RpcAssoc *assoc, void *CtxGuard,
+diff --git a/dlls/rpcrt4/rpc_assoc.h b/dlls/rpcrt4/rpc_assoc.h
+index f3275f0..1291ef5 100644
+--- a/dlls/rpcrt4/rpc_assoc.h
++++ b/dlls/rpcrt4/rpc_assoc.h
+@@ -52,6 +52,7 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc, const RPC_SYNTAX_IDENTI
+     const RPC_SYNTAX_IDENTIFIER *TransferSyntax, RpcAuthInfo *AuthInfo, RpcQualityOfService *QOS,
+     LPCWSTR CookieAuth, RpcConnection **Connection, BOOL *from_cache);
+ void RpcAssoc_ReleaseIdleConnection(RpcAssoc *assoc, RpcConnection *Connection);
++void RpcAssoc_AddRef(RpcAssoc *assoc);
+ ULONG RpcAssoc_Release(RpcAssoc *assoc);
+ RPC_STATUS RpcServerAssoc_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr, LPCSTR Endpoint, LPCWSTR NetworkOptions, ULONG assoc_gid, RpcAssoc **assoc_out);
+ RPC_STATUS RpcServerAssoc_AllocateContextHandle(RpcAssoc *assoc, void *CtxGuard, NDR_SCONTEXT *SContext);
+diff --git a/dlls/rpcrt4/rpc_binding.c b/dlls/rpcrt4/rpc_binding.c
+index d4e35bd..b318cdb 100644
+--- a/dlls/rpcrt4/rpc_binding.c
++++ b/dlls/rpcrt4/rpc_binding.c
+@@ -984,7 +984,7 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
+   DestBinding->Endpoint = strdup(SrcBinding->Endpoint);
+   DestBinding->NetworkOptions = wcsdup(SrcBinding->NetworkOptions);
+   DestBinding->CookieAuth = wcsdup(SrcBinding->CookieAuth);
+-  if (SrcBinding->Assoc) SrcBinding->Assoc->refs++;
++  if (SrcBinding->Assoc) RpcAssoc_AddRef(SrcBinding->Assoc);
+   DestBinding->Assoc = SrcBinding->Assoc;
+ 
+   if (SrcBinding->AuthInfo) RpcAuthInfo_AddRef(SrcBinding->AuthInfo);

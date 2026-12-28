@@ -1,0 +1,75 @@
+server, ws2_32: a socket closed while a call waits on it
+recv and accept came back with error 676 or 10022, windows says 1236, 995, 10053 or 10004. MEASURED with
+sp-netstorm.c: old 40 wrong in each run, new 0
+---
+diff --git a/dlls/ws2_32/socket.c b/dlls/ws2_32/socket.c
+index 1c55f12..0ce039a 100644
+--- a/dlls/ws2_32/socket.c
++++ b/dlls/ws2_32/socket.c
+@@ -722,6 +722,12 @@ static HANDLE get_sync_event(void)
+     return data->sync_event;
+ }
+ 
++/* a call that blocks and is cancelled, because another thread closed the socket, was interrupted */
++static DWORD blocking_error( NTSTATUS status )
++{
++    return status == STATUS_CANCELLED ? WSAEINTR : NtStatusToWSAError( status );
++}
++
+ static DWORD wait_event_alertable( HANDLE event )
+ {
+     DWORD ret;
+@@ -926,7 +932,7 @@ SOCKET WINAPI accept( SOCKET s, struct sockaddr *addr, int *len )
+     if (status)
+     {
+         TRACE( "failed, status %#lx\n", status );
+-        WSASetLastError( NtStatusToWSAError( status ) );
++        WSASetLastError( blocking_error( status ) );
+         return INVALID_SOCKET;
+     }
+ 
+@@ -1134,7 +1140,7 @@ static int WS2_recv_base( SOCKET s, WSABUF *buffers, DWORD buffer_count, DWORD *
+         status = piosb->Status;
+     }
+     if (!status && ret_size) *ret_size = piosb->Information;
+-    SetLastError( NtStatusToWSAError( status ) );
++    SetLastError( overlapped ? NtStatusToWSAError( status ) : blocking_error( status ) );
+     TRACE( "status %#lx.\n", status );
+     return status ? -1 : 0;
+ }
+@@ -1202,7 +1208,7 @@ static int WS2_sendto( SOCKET s, WSABUF *buffers, DWORD buffer_count, WSABUF *co
+         status = piosb->Status;
+     }
+     if (!status && ret_size) *ret_size = piosb->Information;
+-    SetLastError( NtStatusToWSAError( status ) );
++    SetLastError( overlapped ? NtStatusToWSAError( status ) : blocking_error( status ) );
+     TRACE( "status %#lx.\n", status );
+     return status ? -1 : 0;
+ }
+@@ -1407,7 +1413,7 @@ int WINAPI connect( SOCKET s, const struct sockaddr *addr, int len )
+     if (status)
+     {
+         /* NtStatusToWSAError() has no mapping for WSAEALREADY */
+-        SetLastError( status == STATUS_ADDRESS_ALREADY_ASSOCIATED ? WSAEALREADY : NtStatusToWSAError( status ) );
++        SetLastError( status == STATUS_ADDRESS_ALREADY_ASSOCIATED ? WSAEALREADY : blocking_error( status ) );
+         TRACE( "failed, status %#lx.\n", status );
+         return -1;
+     }
+diff --git a/server/sock.c b/server/sock.c
+index dfb7ce1..6d10326 100644
+--- a/server/sock.c
++++ b/server/sock.c
+@@ -1704,6 +1704,13 @@ static int sock_close_handle( struct object *obj, struct process *process, obj_h
+     {
+         struct accept_req *accept_req, *accept_next;
+         struct poll_req *poll_req, *poll_next;
++        unsigned int status = STATUS_CANCELLED;
++
++        /* what Windows says about sends and receives that wait while the socket closes. free_async_queue() says
++         * STATUS_HANDLES_CLOSED. */
++        if (sock->type == WS_SOCK_STREAM && sock->state == SOCK_CONNECTED) status = STATUS_CONNECTION_ABORTED;
++        async_wake_up( &sock->read_q, status );
++        async_wake_up( &sock->write_q, status );
+ 
+         if (sock->accept_recv_req)
+             async_terminate( sock->accept_recv_req->async, STATUS_CANCELLED );

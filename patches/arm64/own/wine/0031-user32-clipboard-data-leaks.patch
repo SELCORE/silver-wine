@@ -1,0 +1,21 @@
+user32: clipboard data that is in the cache already leaks
+GetClipboardData asked the server and then found that another thread had put the same data into the cache
+---
+diff --git a/dlls/user32/clipboard.c b/dlls/user32/clipboard.c
+index 4a05d40..9bc2fab 100644
+--- a/dlls/user32/clipboard.c
++++ b/dlls/user32/clipboard.c
+@@ -639,7 +639,12 @@ HANDLE WINAPI GetClipboardData( UINT format )
+         params.data_size = 0;
+         if (!(params.data = GlobalAlloc( GMEM_FIXED, params.size ))) break;
+         ret = NtUserGetClipboardData( format, &params );
+-        if (ret) break;
++        if (ret)
++        {
++            /* it is in the cache already */
++            GlobalFree( params.data );
++            break;
++        }
+         if (params.data_size == ~0) /* needs unmarshaling */
+         {
+             struct set_clipboard_params set_params = { .cache_only = TRUE, .seqno = params.seqno };
