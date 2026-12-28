@@ -1,0 +1,18 @@
+ntdll: Don't zero high FP registers when the server context doesn't include them
+from https://github.com/wine-mirror/wine 42f7a512555cb74a779993c8ec752a2631ab1bfa (after 12.0-rc2), lgpl-2.1-or-later. as it is, without its tests. a context with only the low half of the floating point registers came back with zeros in the other 16, so setting it again wiped them
+---
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+index 23e2263..7a53e9b 100644
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1057,10 +1057,6 @@ static NTSTATUS context_from_server( void *dst, const struct context_data *from,
+                 to->V[i + 16].High = from->vector.arm64_regs.q16[i].high;
+             }
+         }
+-        else if (to_flags & CONTEXT_ARM64_FLOATING_POINT)
+-        {
+-            memset( &to->V[16], 0, 16 * sizeof(*to->V) );
+-        }
+         if (from->flags & SERVER_CTX_TLS)
+         {
+             to->ContextFlags |= CONTEXT_ARM64_X18;

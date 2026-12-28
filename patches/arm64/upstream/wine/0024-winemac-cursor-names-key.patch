@@ -1,0 +1,16 @@
+winemac: Fix inverted open_hkcu_key() check
+from https://github.com/wine-mirror/wine 8233e7e4bd1561efabb57705300cf413f03c2f64 (after 12.0-rc2), lgpl-2.1-or-later. as it is, without its tests. the check for the registry key of cursor names was the wrong way round
+---
+diff --git a/dlls/winemac.drv/mouse.c b/dlls/winemac.drv/mouse.c
+index e35de0f..8dea40c 100644
+--- a/dlls/winemac.drv/mouse.c
++++ b/dlls/winemac.drv/mouse.c
+@@ -173,7 +173,7 @@ CFStringRef copy_system_cursor_name(ICONINFOEXW *info)
+     }
+ 
+     /* @@ Wine registry key: HKCU\Software\Wine\Mac Driver\Cursors */
+-    if (!(key = open_hkcu_key("Software\\Wine\\Mac Driver\\Cursors")))
++    if ((key = open_hkcu_key("Software\\Wine\\Mac Driver\\Cursors")))
+     {
+         char buffer[2048];
+         KEY_VALUE_PARTIAL_INFORMATION *info = (void *)buffer;

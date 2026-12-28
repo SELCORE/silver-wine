@@ -780,6 +780,17 @@ that can compile pipelines in the background.
   the commit message of `0027` to `0038` says all of them fail before and pass after here, that is too much: the text
   cache (0027), the three leaks and connection fixes 0030 to 0032, `0037` and `0038` were only shown failing on the normal
   wine, here they are just built and break nothing
+- `upstream/wine/0016` to `0027`: what wine fixed after the 12.0-rc2 this wine is based on (101 commits up to 2026-12-23,
+  rc3 included) and a game can meet. kept registers of a suspended thread (0016, 0018), stack bounds (0017), which
+  `__finally` blocks an exception runs (0019, 0020), very long timeouts (0021), a thread that waited for a message only
+  wine uses (0022), leaked handles and memory (0023, 0026), the cursor names key (0024), an old error code after a
+  connection check (0025), stepping back in korean text (0027). MEASURED with `runtime/test/sp-rc3.c` on the linux build,
+  3 runs each: `__finally` wrong in ntdll, msvcrt and ucrtbase and korean text wrong before, all right after. the same
+  program does not show 0021, 0023 and 0025 failing before, and 0016, 0018 and 0024 are arm64 and mac code that linux does
+  not build. left out: window menus, x11, 16-bit programs, xml, ntlm, storage files. the closed ime change (92fa9c76) too,
+  mach9 needed two more fixes after it
+- mach9 v0.9.1 (2026-12-28) is on wine 12.0-rc3 already and has about 100 more fixes of its own, a good part of them the
+  same faults our patches fix. so moving the base is the next big step, not more single fixes
 - left out: sound without an output device (xaudio2, only half of it is here), room for the handler of a full stack
   (written for intel macs), and the longer wait for a second services.exe, which made a new prefix 28 s slower there
 - `mesa/0002`: with `KK_LAZY_PIPELINES=1` the vulkan driver does not wait for metal when the game creates a pipeline.

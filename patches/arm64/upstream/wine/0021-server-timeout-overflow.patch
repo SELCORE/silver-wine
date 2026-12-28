@@ -1,0 +1,18 @@
+server: Avoid overflow in timeout_to_abstime
+from https://github.com/wine-mirror/wine 7a89cb87c77d39deaba6e879edb17b6873b3c50f (after 12.0-rc2), lgpl-2.1-or-later. as it is, without its tests. a very long timeout wrapped around and ended right away
+---
+diff --git a/server/file.h b/server/file.h
+index e00c5bb..d6d3037 100644
+--- a/server/file.h
++++ b/server/file.h
+@@ -141,7 +141,9 @@ typedef void (*timeout_callback)( void *private );
+ 
+ static inline abstime_t timeout_to_abstime( timeout_t timeout )
+ {
+-    return timeout > 0 ? timeout : timeout - monotonic_time;
++    if (timeout > 0) return timeout;
++    if (-TIMEOUT_INFINITE + monotonic_time > timeout) return -TIMEOUT_INFINITE;
++    return timeout - monotonic_time;
+ }
+ 
+ static inline timeout_t abstime_to_timeout( abstime_t abstime )
