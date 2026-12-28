@@ -776,13 +776,19 @@ that can compile pipelines in the background.
   `runtime/test/sp-storm.sh` in silver-palace-launcher). what each one is stands in the patch. MEASURED on the linux build
   of this wine with those tests, 64 and 32 bit: closing windows 4 of 14 wrong before and 0 after, the first window class
   hung before, thread pool timers hung, rpc failed with 1727, driver timers hung in 6 of 6 runs, sockets closed under a
-  waiting call gave 40 wrong answers a run, all fine after. not built on a mac yet and not known to have hit the game
+  waiting call gave 40 wrong answers a run, all fine after. not built on a mac yet and not known to have hit the game.
+  the commit message of `0027` to `0038` says all of them fail before and pass after here, that is too much: the text
+  cache (0027), the three leaks and connection fixes 0030 to 0032, `0037` and `0038` were only shown failing on the normal
+  wine, here they are just built and break nothing
 - left out: sound without an output device (xaudio2, only half of it is here), room for the handler of a full stack
   (written for intel macs), and the longer wait for a second services.exe, which made a new prefix 28 s slower there
 - `mesa/0002`: with `KK_LAZY_PIPELINES=1` the vulkan driver does not wait for metal when the game creates a pipeline.
   the game makes thousands of them ahead of time after an install or an update, that took 8 to 9 cores for more than 15
-  minutes (MEASURED on a6-beta13 and a6-beta17). off by default. only tried against a fake metal on linux: 19 runs with up
-  to 16 threads, thread and address sanitizer find nothing in it
+  minutes (MEASURED on a6-beta13 and a6-beta17). off by default. tried against a fake metal on linux: 19 runs with up to
+  16 threads, thread and address sanitizer find nothing in it. MEASURED on a mac with small d3d12 programs, no game: 180
+  new pipelines created and used once take 11.0 s without it and 1.7 s with it, the pixels are the same in 4 cases, 9 of 9
+  quits and kills with a full queue are clean, 20 of 20 threads killed while recording are ok, and a draw that has to wait
+  for its pipeline gets it no later than before (5.2 against 5.3 s). not tried with the game yet
 - the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
   whether that is quick on every mac is not measured
 
