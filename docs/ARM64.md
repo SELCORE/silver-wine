@@ -726,7 +726,7 @@ one controller fix. for stability and for dx11, not for speed.
   so the dx12 shader store is not built again
 - the dx11 shader cache is made again after this update
 
-a6-beta19 (sources only, not built): a6-beta18 with two more controller fixes the normal silver wine has got.
+a6-beta19 (sources only, not built): a6-beta18 with three more controller fixes the normal silver wine has got.
 
 - `own/wine/0020`: XInputEnable off and on, as when a window loses and gets the focus, could leave xinput's pad thread
   waiting with its lock held, so the next xinput call hangs until the pad sends something. MEASURED on a6-beta18: 20 of
@@ -737,6 +737,9 @@ a6-beta19 (sources only, not built): a6-beta18 with two more controller fixes th
   with `runtime/test/sp-padenloop.c`), the log shows the crash right after a pad was removed. that it was a leftover
   entry is INFERRED from the source, the log does not name the device of the last request. 1 of 10 is too rare to show
   the fix works, for that build ntoskrnl with and without it and with `runtime/test/sp-pnpdelay.patch` (test only)
+- `own/wine/0022`: a cancelled read of a pad that ends just before the cancel gets there. the cancel went by address and
+  worked on freed memory, or on a newer request at the same address. on the normal wine winedevice died in 6 of 6 runs
+  once freed memory was filled (`GlobalFlag` 0x20 for winedevice.exe). not measured on arm64 yet
 - not here: new device names for each pad (winexinput, hidclass, winebus) as in the normal wine. 0 name collisions of
   winexinput and hidclass in those 10 runs, and hidclass lets windows make the names here. the winebus one was not
   counted then, the script did not show it; now it does
