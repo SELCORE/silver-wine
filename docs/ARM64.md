@@ -666,7 +666,7 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   the new driver without `MESA_SHADER_CACHE_DIR`, so the driver made its default cache folder in the home
   directory (moved into the test folder, nothing deleted), and the scripts now set the variable and check it
 
-a6-beta17 (2026-12-27, on the beta, not played yet): a6-beta16 with a newer vulkan driver, one
+a6-beta17 (2026-12-27, on the beta until 2026-12-29): a6-beta16 with a newer vulkan driver, one
 small driver patch of ours and five more wine fixes from athei/wine. a build for stability, not for speed.
 
 - the driver is athei/mesa macos-patched of 2026-12-25 (`MESA_KK_REV` 260cbd2). what it brings for a long run: a
