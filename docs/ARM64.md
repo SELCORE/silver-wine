@@ -726,7 +726,7 @@ one controller fix. for stability and for dx11, not for speed.
   so the dx12 shader store is not built again
 - the dx11 shader cache is made again after this update
 
-a6-beta19 (sources only, not built as a package): a6-beta18 with four more controller fixes the normal silver wine has got.
+a6-beta19 (sources only, not built as a package): a6-beta18 with five more controller fixes the normal silver wine has got.
 
 these were tried first on a linux x86_64 build of the same patched wine, with the fake pad and one module swapped at a
 time (MEASURED there, 20 s runs of `runtime/test/sp-padrelay.sh`, the pad is replugged all the time). the numbers say
@@ -746,6 +746,10 @@ that the code is wrong and the fix right, not how often it happens on a mac.
 - `own/wine/0023`: a pad that comes back at once fails on the device names of the one that just went away and stays gone
   until it is connected again. without it 300 to 371 name collisions in each of 6 runs and the pad was there in 2 to 9
   of 19 seconds, with it 0 collisions and 12 to 17 of 19 seconds. it hid behind 0021: on a6-beta18 the crash comes first
+- `own/wine/0024`: a request to a pad looked once whether the pad is gone and then used memory that the removal frees on
+  another thread. never seen by itself: with a 40 ms pause put in after that look (closing, asking, cancelling, one place
+  per build) 6 of 18 runs of `runtime/test/sp-hidstorm.c` crashed or hung without it, 0 of 18 with it (linux, freed memory
+  filled, pads replugged every 200 ms; at 50 ms the test only opens wine's own mouse and shows nothing)
 - not here: new device names in winebus and hidclass as in the normal wine. 0 collisions of either in all these runs, and
   hidclass lets windows make the names here
 
