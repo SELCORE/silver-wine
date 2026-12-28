@@ -726,15 +726,20 @@ one controller fix. for stability and for dx11, not for speed.
   so the dx12 shader store is not built again
 - the dx11 shader cache is made again after this update
 
-a6-beta19 (sources only, not built, not tested): a6-beta18 with two more controller fixes the normal silver wine has got.
+a6-beta19 (sources only, not built): a6-beta18 with two more controller fixes the normal silver wine has got.
 
-- `own/wine/0020`: a pad that comes back at once could fail on the device names of the one that just went away and
-  stayed gone until it was connected again. `runtime/test/sp-padrelay.sh` with `runtime/test/sp-padenloop.c`
-- `own/wine/0021`: XInputEnable off and on, as when a window loses and gets the focus, could leave xinput's pad thread
-  waiting with its lock held, so the next xinput call hangs until the pad sends something. `runtime/test/sp-padhold.c`
-- both are READ in this wine's source so far. the tests have to fail on a6-beta18 first, a fix whose test does not goes
-  out again
-- the third one there, new names in hidclass, is not needed: this wine lets windows make those names
+- `own/wine/0020`: XInputEnable off and on, as when a window loses and gets the focus, could leave xinput's pad thread
+  waiting with its lock held, so the next xinput call hangs until the pad sends something. MEASURED on a6-beta18: 20 of
+  20 hang, x86_64 and i686 (`runtime/test/sp-padhold.c`)
+- `own/wine/0021`: a pad that goes away while it still starts left an entry for a removed device behind. the one thread
+  that starts and removes devices then crashed on it, winedevice.exe was gone and no pad was noticed until wine started
+  again. MEASURED on a6-beta18: 1 of 10 runs of 120 s with a pad replugged all the time (`runtime/test/sp-padrelay.sh`
+  with `runtime/test/sp-padenloop.c`), the log shows the crash right after a pad was removed. that it was a leftover
+  entry is INFERRED from the source, the log does not name the device of the last request. 1 of 10 is too rare to show
+  the fix works, for that build ntoskrnl with and without it and with `runtime/test/sp-pnpdelay.patch` (test only)
+- not here: new device names for each pad (winexinput, hidclass, winebus) as in the normal wine. 0 name collisions of
+  winexinput and hidclass in those 10 runs, and hidclass lets windows make the names here. the winebus one was not
+  counted then, the script did not show it; now it does
 
 ## todo
 

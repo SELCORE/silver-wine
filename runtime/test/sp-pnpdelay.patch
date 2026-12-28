@@ -1,0 +1,16 @@
+TEST ONLY, never in a package: the device thread waits 60 ms before each entry, so a pad that goes away while it
+starts leaves its entry under the one of its bus every time and not once in 10 runs. build dlls/ntoskrnl.exe with it
+with and without own/wine/0021 and run sp-padrelay.sh on both: without 0021 winedevice.exe has to die, with it not
+---
+diff --git a/dlls/ntoskrnl.exe/pnp.c b/dlls/ntoskrnl.exe/pnp.c
+index e34afc9..00adfd7 100644
+--- a/dlls/ntoskrnl.exe/pnp.c
++++ b/dlls/ntoskrnl.exe/pnp.c
+@@ -1786,6 +1786,7 @@ static DWORD CALLBACK device_enum_thread_proc(void *arg)
+     {
+         DEVICE_OBJECT *device;
+ 
++        Sleep( 60 );  /* test only: let a start and a removal wait here together */
+         EnterCriticalSection( &invalidated_devices_cs );
+ 
+         while (!invalidated_devices_count)
