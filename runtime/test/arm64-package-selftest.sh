@@ -344,11 +344,11 @@ if ahead cmd_package '^  part_current dxmt ' '^  rm -f "\$out" "\$out.sha256"' &
 then echo "selftest no-package-left-of-a-stopped-run: ok"
 else echo "selftest no-package-left-of-a-stopped-run: the old package is not removed first, or the new one is written under its last name"; bad=1; fi
 # the modules and the tree are checked at the end of patch, and again before the long build
-if ahead cmd_build 'scripts/bin/build-wine.sh"' '^  changed_modules >/dev/null$' '^  wine_current$' && fn cmd_patch | grep -qx '  changed_modules >/dev/null'
+if ahead cmd_build 'scripts/bin/build-wine.sh"' '^  changed_modules >/dev/null$' '^  wine_current$' && [ -n "$(fn cmd_patch | grep -x '  changed_modules >/dev/null')" ]
 then echo "selftest patch-and-build-check: ok"
 else echo "selftest patch-and-build-check: cmd_patch or cmd_build does not check the modules and the tree before the build"; bad=1; fi
 # "run fetch" must be true advice: fetch gets the x86_64 patches again whenever the check above would refuse them
-if fn fetch_patches | grep -qx '  patches_pinned && return 0'; then echo "selftest fetch-redoes-the-patches: ok"
+if [ -n "$(fn fetch_patches | grep -x '  patches_pinned && return 0')" ]; then echo "selftest fetch-redoes-the-patches: ok"
 else echo "selftest fetch-redoes-the-patches: fetch_patches does not go by patches_pinned"; bad=1; fi
 
 if [ "$bad" = 0 ]; then echo "selftest: all ok"; else echo "selftest: FAILED"; fi
