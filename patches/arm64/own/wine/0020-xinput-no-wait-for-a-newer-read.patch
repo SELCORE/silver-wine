@@ -1,0 +1,23 @@
+xinput: the pad thread does not wait for a read that XInputEnable started again
+the thread wakes for a finished read and then takes the lock. XInputEnable(FALSE) and (TRUE) in between cancel that read
+and start a new one, and the thread waited for the new one with the lock held: XInputSetState and XInputEnable block until
+the pad sends something, which a pad that lies still does not do. the normal silver wine has the same fix for a worse
+form of it (no pad is found again until a restart). READ, not reproduced on arm64
+---
+diff --git a/dlls/xinput1_3/main.c b/dlls/xinput1_3/main.c
+index 5b8b749..c38a1d7 100644
+--- a/dlls/xinput1_3/main.c
++++ b/dlls/xinput1_3/main.c
+@@ -620,8 +620,11 @@ static void read_controller_state(struct xinput_controller *controller)
+     ULONG i, button_length, value;
+     BOOL ret;
+ 
+-    if (!GetOverlappedResult(controller->device, &controller->hid.read_ovl, &read_len, TRUE))
++    /* XInputEnable can have started a new read between the event and the lock. Don't wait for that one with the lock
++     * held, its own event wakes this thread again. */
++    if (!GetOverlappedResult(controller->device, &controller->hid.read_ovl, &read_len, FALSE))
+     {
++        if (GetLastError() == ERROR_IO_INCOMPLETE) return;
+         if (GetLastError() == ERROR_OPERATION_ABORTED) return;
+         if (GetLastError() == ERROR_ACCESS_DENIED || GetLastError() == ERROR_INVALID_HANDLE ||
+             GetLastError() == ERROR_DEVICE_NOT_CONNECTED)

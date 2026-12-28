@@ -2,7 +2,7 @@ FEX: hardware tso stays on during 24 short system calls (waits, events, queries,
 running native code with hardware tso is always correct, only a bit slower. kcall: VirtualQuery 508 -> 400 ns, SetEvent+Wait 965 -> 555 ns. FEX_TSOKEEPON=0 turns it off
 ---
 diff --git a/FEXCore/Source/Interface/Config/Config.json.in b/FEXCore/Source/Interface/Config/Config.json.in
-index c80cbd5c4..0d71f0c9a 100644
+index 1913af6bb..8f7fcfbd1 100644
 --- a/FEXCore/Source/Interface/Config/Config.json.in
 +++ b/FEXCore/Source/Interface/Config/Config.json.in
 @@ -623,6 +623,14 @@
@@ -21,10 +21,10 @@ index c80cbd5c4..0d71f0c9a 100644
          "Type": "bool",
          "Default": "false",
 diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
-index 7ea06ef7d..9e8a0e972 100644
+index a11cdefde..7774f90fe 100644
 --- a/Source/Windows/ARM64EC/Module.S
 +++ b/Source/Windows/ARM64EC/Module.S
-@@ -177,7 +177,7 @@ ExitFunctionSuspendPoint:
+@@ -241,7 +241,7 @@ ExitFunctionSuspendPoint:
    // and x10-x17 are free as the originals overwrite them. The stack pointer is 16-byte aligned as these are called
    // from ARM64EC code. There is no unwind information: nothing can raise an exception here, and only a stack walk of
    // a thread suspended at the trap would see the caller's stack pointer 0x70 off, as with ExitFunctionEC.
@@ -33,7 +33,7 @@ index 7ea06ef7d..9e8a0e972 100644
  .global \Name
  \Name:
    hint 34 // bti c
-@@ -189,6 +189,18 @@ ExitFunctionSuspendPoint:
+@@ -253,6 +253,18 @@ ExitFunctionSuspendPoint:
    cbz x16, 2f
    ldr w17, [x16, #0x4] // CpuStateFrame::HardwareTSOState
    tbz w17, #0, 2f // Only On (1) has bit 0 set
@@ -52,7 +52,7 @@ index 7ea06ef7d..9e8a0e972 100644
    str wzr, [x16, #0x4] // CpuStateFrame::HardwareTSOState = Off, before the trap (see HardwareTSO.h)
    stp x29, x30, [sp, #-0x70]!
    stp x0, x1, [sp, #0x10]
-@@ -216,7 +228,7 @@ ExitFunctionSuspendPoint:
+@@ -280,7 +292,7 @@ ExitFunctionSuspendPoint:
    br x16
  .endm
  
@@ -62,19 +62,19 @@ index 7ea06ef7d..9e8a0e972 100644
  
    // This table will contain all of the possible SVC #x instructions that we might need.
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index b1b564ec2..70981c76e 100644
+index 533f89da7..71baacaa6 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
-@@ -106,6 +106,8 @@ extern void* TSOSyscallDispatcher;
+@@ -110,6 +110,8 @@ extern void* TSOSyscallDispatcher;
  extern void* TSOUnixCallDispatcher;
  void* TSOOrigSyscallDispatcher;
  void* TSOOrigUnixCallDispatcher;
 +// Set for the syscalls that don't switch the thread off, indexed by syscall number, see Module.S
 +uint8_t HardwareTSOKeepOn[0x200];
  
- [[noreturn]]
- void JumpSetStack(uintptr_t PC, uintptr_t SP);
-@@ -366,6 +368,35 @@ void PatchCallChecker() {
+ // The first word of the list Wine queues the cross-process work on, 0 when it is empty, see Module.S
+ static UINT NoCrossProcessWork {};
+@@ -396,6 +398,35 @@ void PatchCallChecker() {
    WriteModuleRVA(Module, CHPEMetadata->__os_arm64x_dispatch_icall_cfg, &CheckCall);
  }
  
@@ -110,7 +110,7 @@ index b1b564ec2..70981c76e 100644
  // Fills in the syscall numbers necessary to call *Native variants of syscalls from FEX under wine.
  void ParseWineSyscallNumbers(HMODULE NtDll) {
    ULONG Size;
-@@ -400,6 +431,11 @@ void ParseWineSyscallNumbers(HMODULE NtDll) {
+@@ -430,6 +461,11 @@ void ParseWineSyscallNumbers(HMODULE NtDll) {
  
    for (auto it = SyscallTable.begin(); it != SyscallTableEnd; it++) {
      uint32_t CurSyscallId = static_cast<uint32_t>(std::distance(SyscallTable.begin(), it));
@@ -122,7 +122,7 @@ index b1b564ec2..70981c76e 100644
      if (strcmp(it->Name, "NtContinue") == 0) {
        WineNtContinueSyscallId = CurSyscallId;
      } else if (strcmp(it->Name, "NtAllocateVirtualMemoryEx") == 0) {
-@@ -499,6 +535,11 @@ void InstallHardwareTSOHooks(HMODULE NtDll) {
+@@ -532,6 +568,11 @@ void InstallHardwareTSOHooks(HMODULE NtDll) {
      return;
    }
  

@@ -166,6 +166,13 @@ scenario pressure-no-reading-off '' "GATE_ONLY=^swrule GATE_PRESSURE=0 GATE_PRES
 scenario no-match '' 'GATE_ONLY=nothing-is-called-this' 2 'no case matched GATE_ONLY'
 scenario no-prefix 'FAKE_NOBOOT=1\n' '' 1 '^prefix +gate FAIL wineboot did not make a prefix.*no case was run;gating failures: 1'
 grep -qE '^(kill|heap|dualx2)' "$F/res-no-prefix.txt" 2>/dev/null && { echo "selftest no-prefix: cases ran without a prefix"; bad=1; }
+# the prefix hook gets the first prefix and its work reaches the lane copies; when it fails, no case runs
+# shellcheck disable=SC2016 # the $ belong to the generated script
+printf '#!/bin/bash\n[ -s "$1/drive_c/windows/system32/kernel32.dll" ] && echo hooked >"$1/hooked"\n' >"$F/hook.sh"; chmod +x "$F/hook.sh"
+scenario prefix-cmd '' "GATE_ONLY=8a-a64-m1 GATE_LANES=2 GATE_REPS=1 GATE_PREFIX_CMD=$F/hook.sh" 3 '^kill-8a-a64-m1 +gate PASS 2 of 2'
+sel prefix-cmd && { [ -s "$F/out-prefix-cmd/pfx0/hooked" ] && [ -s "$F/out-prefix-cmd/pfx1/hooked" ] || { echo "selftest prefix-cmd: the hook's work is not in both lanes"; bad=1; }; }
+scenario prefix-cmd-fails '' 'GATE_ONLY=^swrule GATE_PREFIX_CMD=false' 1 '^prefix +gate FAIL GATE_PREFIX_CMD failed.*no case was run'
+grep -qE '^swrule' "$F/res-prefix-cmd-fails.txt" 2>/dev/null && { echo "selftest prefix-cmd-fails: a case ran"; bad=1; }
 scenario 8a-hang 'FAKE_8A_HANG=1\n' 'GATE_ONLY=8a-a64-m1 GATE_LANES=2 GATE_REPS=1' 1 '^kill-8a-a64-m1 +gate FAIL 0 of 2'
 scenario zero-runs '' 'GATE_ONLY=scan-x64 GATE_REPS=0' 1 '^kill-scan-x64 +gate FAIL no run finished'
 touch "$F/nocc-aarch64"

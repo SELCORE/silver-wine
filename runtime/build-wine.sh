@@ -1412,6 +1412,8 @@ if all(mark in t for t in texts):
     sys.exit(0)
 if any('silver-dxmt-getdata' in t or 'silver-getdata' in t for t in texts):
     sys.exit('ERROR: the DXMT source has another version of this edit or the test build of it: build DXMT from a new clone')
+# athei/dxmt has a Submit() of its own for this since 12/2026
+submit = 'Submit' if '\n  Submit() {\n' in texts[1] else 'Flush'
 edits = [
     # an EVENT query tells which event value it waits for
     (0, '''  virtual EventState CheckEventState(uint64_t coherent_seq_id) = 0;
@@ -1477,12 +1479,12 @@ static void SilverPollDone(CommandQueue &queue, ID3D11Asynchronous *query, bool 
 ''', 'after'),
     # every answer of a known query type goes through it
     (1, '''      cmd_queue.CurrentFrameStatistics().event_stall++;
-      Flush();
+      ''' + submit + '''();
     }
     return hr;
   }
 ''', '''      cmd_queue.CurrentFrameStatistics().event_stall++;
-      Flush();
+      ''' + submit + '''();
     }
     SilverPollDone(cmd_queue, pAsync, hr == S_FALSE, /* ''' + mark + ''' */
                    hr == S_FALSE && desc.Query == D3D11_QUERY_EVENT

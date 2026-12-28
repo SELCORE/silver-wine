@@ -1,0 +1,68 @@
+ntoskrnl: the device thread does not work on a removed device
+IoInvalidateDeviceRelations kept a plain pointer, and the one thread that handles them takes the newest first. hidclass
+and winexinput put a pad there while it starts. if the pad goes away right then its bus is handled first, the pad is
+removed and freed, and the old entry comes next: winedevice.exe crashes (null DriverObject in IoCallDriver) and no pad
+is noticed any more until wine is started again. MEASURED on a6-beta18: 1 of 10 runs of 120 s with a pad replugged all
+the time. now each entry holds a reference and the entries of a removed device are dropped. send_pnp_irp also waited for
+an event it never gave to the request. the same fix as in the normal silver wine
+---
+diff --git a/dlls/ntoskrnl.exe/pnp.c b/dlls/ntoskrnl.exe/pnp.c
+index e0372a0..e34afc9 100644
+--- a/dlls/ntoskrnl.exe/pnp.c
++++ b/dlls/ntoskrnl.exe/pnp.c
+@@ -131,7 +131,7 @@ static NTSTATUS send_pnp_irp( DEVICE_OBJECT *device, UCHAR minor )
+     device = IoGetAttachedDevice( device );
+ 
+     KeInitializeEvent( &event, NotificationEvent, FALSE );
+-    if (!(irp = IoBuildSynchronousFsdRequest( IRP_MJ_PNP, device, NULL, 0, NULL, NULL, &irp_status )))
++    if (!(irp = IoBuildSynchronousFsdRequest( IRP_MJ_PNP, device, NULL, 0, NULL, &event, &irp_status )))
+         return STATUS_NO_MEMORY;
+ 
+     irpsp = IoGetNextIrpStackLocation( irp );
+@@ -688,6 +688,22 @@ static void enumerate_new_device( DEVICE_OBJECT *device, HDEVINFO set, DEVICE_OB
+     start_device( device, set, &sp_device );
+ }
+ 
++/* forget the invalidated relations of a device that was removed */
++static void drop_invalidated_device( DEVICE_OBJECT *device )
++{
++    size_t i, count = 0, dropped;
++
++    EnterCriticalSection( &invalidated_devices_cs );
++    for (i = 0; i < invalidated_devices_count; ++i)
++        if (invalidated_devices[i] != device) invalidated_devices[count++] = invalidated_devices[i];
++    dropped = invalidated_devices_count - count;
++    invalidated_devices_count = count;
++    LeaveCriticalSection( &invalidated_devices_cs );
++
++    if (dropped) TRACE( "dropped %Iu entries of removed device %p.\n", dropped, device );
++    while (dropped--) ObDereferenceObject( device );
++}
++
+ static void send_remove_device_irp( DEVICE_OBJECT *device, UCHAR code )
+ {
+     struct wine_device *wine_device = CONTAINING_RECORD(device, struct wine_device, device_obj);
+@@ -702,6 +718,7 @@ static void send_remove_device_irp( DEVICE_OBJECT *device, UCHAR code )
+     }
+ 
+     send_pnp_irp( device, code );
++    if (code == IRP_MN_REMOVE_DEVICE) drop_invalidated_device( device );
+ }
+ 
+ static void remove_device( DEVICE_OBJECT *device )
+@@ -881,6 +898,7 @@ void WINAPI IoInvalidateDeviceRelations( DEVICE_OBJECT *device_object, DEVICE_RE
+             EnterCriticalSection( &invalidated_devices_cs );
+             invalidated_devices = realloc( invalidated_devices,
+                     (invalidated_devices_count + 1) * sizeof(*invalidated_devices) );
++            ObReferenceObject( device_object );  /* until its relations were handled */
+             invalidated_devices[invalidated_devices_count++] = device_object;
+             LeaveCriticalSection( &invalidated_devices_cs );
+             WakeConditionVariable( &invalidated_devices_cv );
+@@ -1781,6 +1799,7 @@ static DWORD CALLBACK device_enum_thread_proc(void *arg)
+         LeaveCriticalSection( &invalidated_devices_cs );
+ 
+         handle_bus_relations( device );
++        ObDereferenceObject( device );
+     }
+ 
+     return 0;

@@ -2,7 +2,7 @@ JIT: don't lose the single-step trap after a RET or an indirect branch
 blocks compiled for single-stepping left through the call-ret stack and the L1 cache, which skip the TF check. now they go through the dispatcher
 ---
 diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
-index d78a1a6f66da..ddecb00dc695 100644
+index a0c33df6f..9f3fb4e2b 100644
 --- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
 @@ -55,9 +55,13 @@ DEF_OP(ExitFunction) {
@@ -21,10 +21,10 @@ index d78a1a6f66da..ddecb00dc695 100644
      ARMEmitter::ForwardLabel l_ExitLink;
      if (IsInlineRIP) {
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index 2a692fb8d30e..9958902c6fc1 100644
+index 51daa453e..c97454388 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-@@ -900,6 +900,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+@@ -916,6 +916,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
    this->Entry = Entry;
    this->DebugData = DebugData;
    this->IR = IR;
@@ -33,10 +33,10 @@ index 2a692fb8d30e..9958902c6fc1 100644
    SSANodeMultiplier = 24;
  
 diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
-index 0b5112d812e5..f5736f9902b4 100644
+index 4909797fe..2970ba696 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
 +++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
-@@ -741,6 +741,9 @@ private:
+@@ -747,6 +747,9 @@ private:
  
    void EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF);
  

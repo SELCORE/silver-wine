@@ -1,0 +1,82 @@
+ntoskrnl: a cancel that comes after its request ended does nothing
+wineserver queues a cancel (CancelIoEx) with the address of the request. if the request ends first its memory is freed,
+and the cancel that is still on the way then works on freed memory or cancels a newer request that got the same address.
+a pad that leaves while its reads are being cancelled can end winedevice.exe that way. now every request has a number
+and a cancel only counts while the request with that number is there. the server only hands the value back. the same fix
+as in the normal silver wine, where winedevice died in 6 of 6 runs with freed memory filled. NOT measured on arm64 yet
+---
+diff --git a/dlls/ntoskrnl.exe/ntoskrnl.c b/dlls/ntoskrnl.exe/ntoskrnl.c
+index 45aa6ac..bc876c1 100644
+--- a/dlls/ntoskrnl.exe/ntoskrnl.c
++++ b/dlls/ntoskrnl.exe/ntoskrnl.c
+@@ -99,6 +99,8 @@ struct irp_data
+     IRP *irp;
+     BOOL async;
+     BOOL complete;
++    client_ptr_t id;     /* what wineserver knows it by */
++    struct list entry;   /* in dispatched_irps */
+ };
+ 
+ static int wine_drivers_rb_compare( const void *key, const struct wine_rb_entry *entry )
+@@ -509,6 +511,10 @@ static void *create_file_object( HANDLE handle )
+ 
+ DECLARE_CRITICAL_SECTION(irp_completion_cs);
+ 
++/* requests that are not completed yet, needs irp_completion_cs */
++static struct list dispatched_irps = LIST_INIT( dispatched_irps );
++static client_ptr_t last_irp_id;
++
+ static void free_dispatch_irp( struct irp_data *irp_data )
+ {
+     IRP *irp = irp_data->irp;
+@@ -519,6 +525,7 @@ static void free_dispatch_irp( struct irp_data *irp_data )
+         irp->UserBuffer = NULL;
+     }
+ 
++    list_remove( &irp_data->entry );
+     free( irp_data );
+ }
+ 
+@@ -614,6 +621,11 @@ static NTSTATUS dispatch_irp( DEVICE_OBJECT *device, IRP *irp, struct dispatch_c
+     irp_data->async = FALSE;
+     irp_data->complete = FALSE;
+ 
++    EnterCriticalSection( &irp_completion_cs );
++    irp_data->id = ++last_irp_id;
++    list_add_tail( &dispatched_irps, &irp_data->entry );
++    LeaveCriticalSection( &irp_completion_cs );
++
+     IoSetCompletionRoutine( irp, dispatch_irp_completion, irp_data, TRUE, TRUE, TRUE );
+     context->irp_data = irp_data;
+     context->handle = 0;
+@@ -1004,12 +1016,17 @@ static NTSTATUS dispatch_free( struct dispatch_context *context )
+ 
+ static NTSTATUS dispatch_cancel( struct dispatch_context *context )
+ {
+-    IRP *irp = wine_server_get_ptr( context->params.cancel.irp );
+-
+-    TRACE( "%p\n", irp );
++    struct irp_data *irp_data;
+ 
++    /* the request may have been completed and freed in the meantime */
+     EnterCriticalSection( &irp_completion_cs );
+-    IoCancelIrp( irp );
++    LIST_FOR_EACH_ENTRY( irp_data, &dispatched_irps, struct irp_data, entry )
++    {
++        if (irp_data->id != context->params.cancel.irp) continue;
++        TRACE( "%p\n", irp_data->irp );
++        IoCancelIrp( irp_data->irp );  /* may free irp_data */
++        break;
++    }
+     LeaveCriticalSection( &irp_completion_cs );
+     return STATUS_SUCCESS;
+ }
+@@ -1121,7 +1138,7 @@ NTSTATUS CDECL wine_ntoskrnl_main_loop( HANDLE stop_event )
+             {
+                 IRP *irp = context.irp_data->irp;
+ 
+-                req->user_ptr = wine_server_client_ptr( irp );
++                req->user_ptr = context.irp_data->id;
+                 req->status   = status;
+ 
+                 if (context.irp_data->complete)

@@ -2,10 +2,10 @@ dxmt-encoder-hold
 DXMT winemetal: every Metal command encoder is held until endEncoding, so a thread Wine ends from outside (force quit) no longer takes the whole process down (Metal: command encoder released without endEncoding)
 ---
 diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
-index 2d67342..f29f07d 100644
+index 1ddab76..5d2c23f 100644
 --- a/src/winemetal/unix/winemetal_unix.c
 +++ b/src/winemetal/unix/winemetal_unix.c
-@@ -400,10 +400,22 @@ _MTLDevice_newComputePipelineState(void *obj) {
+@@ -408,10 +408,22 @@ _MTLDevice_newComputePipelineState(void *obj) {
    return STATUS_SUCCESS;
  }
  
@@ -28,7 +28,7 @@ index 2d67342..f29f07d 100644
    return STATUS_SUCCESS;
  }
  
-@@ -412,6 +424,7 @@ _MTLCommandBuffer_computeCommandEncoder(void *obj) {
+@@ -420,6 +432,7 @@ _MTLCommandBuffer_computeCommandEncoder(void *obj) {
    struct unixcall_generic_obj_uint64_obj_ret *params = obj;
    params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle
        computeCommandEncoderWithDispatchType:params->arg ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
@@ -36,7 +36,7 @@ index 2d67342..f29f07d 100644
    return STATUS_SUCCESS;
  }
  
-@@ -469,6 +482,7 @@ _MTLCommandBuffer_renderCommandEncoder(void *obj) {
+@@ -477,6 +490,7 @@ _MTLCommandBuffer_renderCommandEncoder(void *obj) {
    }
  
    params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle renderCommandEncoderWithDescriptor:descriptor];
@@ -44,7 +44,7 @@ index 2d67342..f29f07d 100644
  
    [descriptor release];
    return STATUS_SUCCESS;
-@@ -478,6 +492,7 @@ static NTSTATUS
+@@ -486,6 +500,7 @@ static NTSTATUS
  _MTLCommandEncoder_endEncoding(void *obj) {
    struct unixcall_generic_obj_noret *params = obj;
    [(id<MTLCommandEncoder>)params->handle endEncoding];
@@ -52,7 +52,7 @@ index 2d67342..f29f07d 100644
    return STATUS_SUCCESS;
  }
  
-@@ -3041,6 +3056,7 @@ _MTLCommandBuffer_blitCommandEncoderWithSampleBuffers(void *obj) {
+@@ -3129,6 +3144,7 @@ _MTLCommandBuffer_blitCommandEncoderWithSampleBuffers(void *obj) {
    }
  
    params->ret = (obj_handle_t)[cmdbuf blitCommandEncoderWithDescriptor:blit_desc];

@@ -666,7 +666,7 @@ a6-beta15 with one more wine fix from athei/wine and nothing else.
   the new driver without `MESA_SHADER_CACHE_DIR`, so the driver made its default cache folder in the home
   directory (moved into the test folder, nothing deleted), and the scripts now set the variable and check it
 
-a6-beta17 (2026-12-27, on the beta, not played yet): a6-beta16 with a newer vulkan driver, one
+a6-beta17 (2026-12-27, on the beta until 2026-12-29): a6-beta16 with a newer vulkan driver, one
 small driver patch of ours and five more wine fixes from athei/wine. a build for stability, not for speed.
 
 - the driver is athei/mesa macos-patched of 2026-12-25 (`MESA_KK_REV` 260cbd2). what it brings for a long run: a
@@ -695,6 +695,67 @@ small driver patch of ours and five more wine fixes from athei/wine. a build for
   after 25 s and then the metal compiler ran for 3.5 minutes without a frame, until our own script stopped it too early.
   no crash and no gpu error, but nobody has seen the title screen on this build yet
 
+a6-beta18 (2026-12-28, built and tested without the game on one mac, not on the beta, not played): newer fex, newer dxmt,
+one controller fix. for stability and for dx11, not for speed.
+
+- fex is athei/FEX macos-patched of 2026-12-27 (`FEX_REF` 539790d). it fixes two of the three faults the translator test
+  below found in a6-beta17: the upper half of a ymm register was lost when a handler repairs a fault, and an atomic add
+  across two cache lines lost or repeated adds. also threads that link to a block that was just dropped, unchanged code
+  that was translated again, and fex's own memory looking like the program's in VirtualQuery
+- our fex patches were moved to it by hand. 0005 (the heap of a killed thread) and 0007 (appending blocks) are upstream
+  now and gone here, 0012 is only the half upstream does not have, 0009 also checks that the stop worked
+- `fex/0013` takes one upstream commit out (059f0d3): it counts on a newer wine that shows other processes the program's
+  own page protection. ours shows the write trap's, so a WriteProcessMemory into a page with translated code could leave
+  the page read-only for the program (READ, not reproduced)
+- the rest of the new fex fits this wine as far as i can READ: the work list it looks at has the same layout, and wine
+  reads only the low byte of the protection, so the new "only trapping writes" flag does nothing here
+- 0/0 still gives the wrong sign of nan in fex, no fix for it upstream
+- dxmt is athei/dxmt macos-patched of 2026-12-27 (`DXMT_REF` ad4dd3b), 84 commits newer. of the 24 dx11 checks made for
+  the normal wine 16 fail on a6-beta17 (two of them crash), 0 on a6-beta18 (MEASURED). `own/dxmt/0001` is gone, upstream
+  orders the occlusion count itself now
+- `own/wine/0019`: after two or more pads left at once the next one that connects was never started until wine itself
+  restarted. MEASURED: 10 of 10 on a6-beta17, 0 of 10 on a6-beta18 (`runtime/test/sp-padlate.c` with `runtime/test/sp-fakepad.c`, no real pad
+  needed). the same fix as in the normal silver wine
+- the other pad fix of the normal wine (`silver_pad_notify`, a pad connected after the game started) is not here: on
+  a6-beta17 that pad was found 50 of 50 times, 40 of them on a busy mac, this wine sends the device message twice and the second one comes when the
+  pad is ready
+- MEASURED, a6-beta17 and a6-beta18 in turns: the whole gate has 0 failures, the translator checks fail only on the sign
+  of 0/0, mach9's smoke set gives the same verdicts on both (fex alias_view_rx still fails). of the 20 speed numbers 18
+  are the same (3%), many functions is 4% faster, the first run of new code 2% slower
+- nothing but fex, dxmt and winebus differs in code from a6-beta17. the vulkan driver and vkd3d-proton are the same bytes,
+  so the dx12 shader store is not built again
+- the dx11 shader cache is made again after this update
+
+a6-beta19 (built 2026-12-28 from 08f6150, on the beta since 2026-12-29, source only here): a6-beta18 with five more controller fixes the normal silver wine has got.
+
+these were tried first on a linux x86_64 build of the same patched wine, with the fake pad and one module swapped at a
+time (MEASURED there, 20 s runs of `runtime/test/sp-padrelay.sh`, the pad is replugged all the time). the numbers say
+that the code is wrong and the fix right, not how often it happens on a mac.
+
+- `own/wine/0020`: XInputEnable off and on, as when a window loses and gets the focus, could leave xinput's pad thread
+  waiting with its lock held, so the next xinput call hangs until the pad sends something (`runtime/test/sp-padhold.c`).
+  20 of 20 hang on a6-beta18 on the mac, 10 of 10 on linux without it, 0 of 10 with it
+- `own/wine/0021`: a pad that goes away while it still starts left an entry for a removed device behind. the one thread
+  that starts and removes devices then crashed on it, winedevice.exe was gone and no pad was noticed until wine started
+  again. 1 of 10 runs of 120 s on a6-beta18 on the mac. linux: 6 of 6 runs crash without it, 0 of 6 with it; with only
+  this fix 0 of 4, with every other fix but this one 4 of 4
+- `own/wine/0022`: a cancelled read of a pad that ends just before the cancel gets there. the cancel went by address and
+  worked on freed memory, or on a newer request at the same address. on the normal wine winedevice died in 6 of 6 runs
+  once freed memory was filled (`GlobalFlag` 0x20 for winedevice.exe). on linux without it 0 of 3 crashed with memory
+  filled, but with 3 ms of delay before the cancel as well 3 of 3 did, and 0 of 3 with the fix
+- `own/wine/0023`: a pad that comes back at once fails on the device names of the one that just went away and stays gone
+  until it is connected again. without it 300 to 371 name collisions in each of 6 runs and the pad was there in 2 to 9
+  of 19 seconds, with it 0 collisions and 12 to 17 of 19 seconds. it hid behind 0021: on a6-beta18 the crash comes first
+- `own/wine/0024`: a request to a pad looked once whether the pad is gone and then used memory that the removal frees on
+  another thread. never seen by itself: with a 40 ms pause put in after that look (closing, asking, cancelling, one place
+  per build) 6 of 18 runs of `runtime/test/sp-hidstorm.c` crashed or hung without it, 0 of 18 with it (linux, freed memory
+  filled, pads replugged every 200 ms; at 50 ms the test only opens wine's own mouse and shows nothing)
+- the rest is as before (MEASURED): only ntoskrnl, hidclass, winexinput and the xinput modules differ in code from
+  a6-beta18, the gate has 0 failures, mach9's smoke set and the d3d sweep give the same verdicts. all of this without the
+  game and with a fake pad, no real one
+- not here: new device names in winebus and hidclass as in the normal wine. 0 collisions of either in all these runs, and
+  hidclass lets windows make the names here
+
 ## todo
 
 - port `silver_launcher_dock`, `silver_fullscreen_corners`, `silver_spawn`, stage1-macos/0004, misc/0011 and the rest of ace-core
@@ -713,6 +774,44 @@ second full run, after those fixes: a6-beta13 again, fresh clone of commit 97ff1
 a cleanup pass after that changed no verdict: the rules that hid behind a value got names (`8a` was `rc:42` with an extra count, `caught` was `re:FAIL` meaning the opposite of `re:`), the per-run verdict moved into one function, a run cut short by `GATE_PRECHECK` is no longer logged as a failed run, and the selftest got faster. the selftest also checks now that every program line the gate matches by text (the heap lock lines, `scan: not judged`, `STUCK`, `exiting`, `took a trap fault`, `done`) is still in the program's source: its fake wine prints hand copies of those lines, three of which had drifted, and a reworded printf would otherwise leave the selftest green while the real gate goes quiet.
 
 third full run, after the cleanup: a6-beta13, fresh clone of commit 3e5d823: 45 of 45 gating cases, no informational failure, 586 s, and the selftest passed on macOS's bash 3.2 in 158 s (MEASURED). kill-8a x86_64 mode 8 met its case once (1 of 40 runs exited with the lock left, in this run and in the run of the changed rows just before it), the other five 8a rows didn't; kill-8b waited on the lock 3 of 40 times; kill-scan was again 10 of 10 judged on both rows, so the `not judged` path is still only seen against the fake wine.
+
+## apple's x64 translator (test only, nothing shipped)
+
+gptk 4.0 beta 4 has `CrossArchitecture.framework` plus a wine side (`libcrossarchitecture.dll` / `.so`): an x64 translator
+that takes fex's place for x86_64 programs. i386 stays on fex. what the sources say (READ, 2026-12-28):
+
+- wine picks it by itself: ntdll loads the dll named in the default value of `HKLM\Software\Microsoft\Wow64\amd64`. no patch
+  needed. the dll also has to be in the prefix's system32, and the `.so` has to be a link so it finds the framework beside it
+- it needs the same loader entitlement fex's hardware tso needs, so mach9's signed loader should do. yaagl ships it for a wine
+  on the same mach9 v0.8.0 base, macos 26.4 and up
+- all our fex fixes and settings stop counting with it, and it has none of mach9's extra calls (`__wine_fix_memory_info`,
+  `__wine_notify_memory_write`)
+- faults others report with it, in their own wines: flushed code in a second view stays old, a dll mapped as plain data
+  crashes, wrong registers after a caught hardware exception, a guard page fault shown as an access violation, a suspend a
+  tight loop never answers (about 1 run in 8), and one lock around every VirtualProtect that gets slow with many threads.
+  our ntdll has the same code in those places, so expect them here too
+- apple's files are under apple's licence and are not in this repo or in any package
+
+`runtime/test/arm64-xlate.sh <wine dir> <crossarchitecture dir>` compares the two on a copy of a package: 14 checks (one for
+each fault above and then some) and 20 speed numbers, taken fex apple apple fex. it proves which translator is loaded before
+and after, and `XLATE_CONTROL=1` runs fex against fex to show the noise. the checks pass on a plain x86_64 wine, and the ones
+with a `break` form fail there when broken. the whole gate runs under apple's with `GATE_PREFIX_CMD=<out>/to-apple.sh`.
+
+result (MEASURED 2026-12-28, a6-beta17 on an m5 pro, macos 27.0.1, fex against fex stays within 0.97 to 1.03):
+
+| apple's time / fex's time | |
+|---|---|
+| faster | protect with 8 threads 0.28, critical section 0.33, many functions 0.36, new code 0.50, protect 0.56, call 0.85 |
+| the same (5%) | int, branch, sse, loadstore, lock, event, raise, query |
+| slower | heap 1.10, api 1.15, avx2 1.76, `rep movsb` 13.5, x87 16 |
+
+- wrong under apple's, every time: registers after a caught null read, and code flushed through a second view stays old
+- wrong under fex, every time: the upper ymm half after a repaired fault, an atomic add across two cache lines (1 to 31
+  of 400000 adds), the sign of 0/0. the first two are fixed in the fex of a6-beta18
+- the suspend a tight loop never answers did not show: 25 of 25 on both
+- the whole gate under apple's: 8 rows fail that pass with fex. four second-view rows, both gdikill x86_64 rows (stuck
+  after killed threads), tryfault x86_64 (hangs), and one row that expects stale code and gets fresh code
+- so it stays fex. not tried with the game: neither the speed there nor what the anti-cheat makes of it is known
 
 ## host vulkan checks
 

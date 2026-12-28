@@ -1,0 +1,17 @@
+winebus: a controller that went away is taken off the device list only once
+it was taken off twice, once when the bus reports it gone and once when the pnp manager removes it, and list_remove()
+leaves the links of the entry alone. when two or more leave at once the second time damages the list, and a pad that
+connects later is never started until wine itself has restarted. the same fix as the normal silver wine has
+---
+diff --git a/dlls/winebus.sys/main.c b/dlls/winebus.sys/main.c
+index 405e064..ce993fb 100644
+--- a/dlls/winebus.sys/main.c
++++ b/dlls/winebus.sys/main.c
+@@ -440,6 +440,7 @@ static void bus_unlink_hid_device(DEVICE_OBJECT *device)
+ 
+     RtlEnterCriticalSection(&device_list_cs);
+     list_remove(&ext->entry);
++    list_init(&ext->entry);  /* unlinked twice, see IRP_MN_REMOVE_DEVICE */
+     RtlLeaveCriticalSection(&device_list_cs);
+ }
+ 

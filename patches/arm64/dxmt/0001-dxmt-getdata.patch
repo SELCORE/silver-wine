@@ -2,7 +2,7 @@ dxmt-getdata
 DXMT d3d11: a thread spinning on one not-ready query waits for the GPU's next signal on DXMT's shared event (at most 1 ms a time) instead of polling on (WINE_SILVER_DXMT_POLL_WAIT_MS=0 turns it off)
 ---
 diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
-index f2e30f6..de53008 100644
+index a33ef2f..f8f8d01 100644
 --- a/src/d3d11/d3d11_context_imm.cpp
 +++ b/src/d3d11/d3d11_context_imm.cpp
 @@ -9,6 +9,57 @@
@@ -63,9 +63,9 @@ index f2e30f6..de53008 100644
  struct ContextInternalState {
    using device_mutex_t = d3d11_device_mutex;
    CommandQueue &cmd_queue;
-@@ -517,6 +568,9 @@ public:
+@@ -533,6 +584,9 @@ public:
        cmd_queue.CurrentFrameStatistics().event_stall++;
-       Flush();
+       Submit();
      }
 +    SilverPollDone(cmd_queue, pAsync, hr == S_FALSE, /* silver-dxmt-getdata v3 */
 +                   hr == S_FALSE && desc.Query == D3D11_QUERY_EVENT
