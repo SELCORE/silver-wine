@@ -14,7 +14,9 @@ the game is an x86_64 windows exe so something always has to translate it. with 
 
 - x86_64 programs run as ARM64EC processes. wine's dlls are ARM64X, fex (`libarm64ecfex`) runs the program's x86 code. 32-bit stuff (the launcher's installers) goes through fex's wow64 side
 - d3d -> metal translation is still there. d3d10/11 = dxmt, d3d12 = vkd3d-proton on mach9's vulkan driver
-- **no d3dmetal.** apple only ships it as x86_64 PE files
+- **no d3dmetal.** older gptks only had it as x86_64 PE files. gptk 4.0 beta 4 also has an arm64 one (ARM64X `d3d11`,
+  `d3d12`, `dxgi`, `nvapi64` and an arm64 slice in `D3DMetal` and `libd3dshared`, READ from the file headers 2026-12-29).
+  not tried here yet
 - rosetta isn't needed (apple says it's mostly going away with macos 28)
 
 ## why mach9
@@ -829,7 +831,7 @@ a cleanup pass after that changed no verdict: the rules that hid behind a value 
 
 third full run, after the cleanup: a6-beta13, fresh clone of commit 3e5d823: 45 of 45 gating cases, no informational failure, 586 s, and the selftest passed on macOS's bash 3.2 in 158 s (MEASURED). kill-8a x86_64 mode 8 met its case once (1 of 40 runs exited with the lock left, in this run and in the run of the changed rows just before it), the other five 8a rows didn't; kill-8b waited on the lock 3 of 40 times; kill-scan was again 10 of 10 judged on both rows, so the `not judged` path is still only seen against the fake wine.
 
-## apple's x64 translator (test only, nothing shipped)
+## apple's x64 translator (off by default, not part of the package)
 
 gptk 4.0 beta 4 has `CrossArchitecture.framework` plus a wine side (`libcrossarchitecture.dll` / `.so`): an x64 translator
 that takes fex's place for x86_64 programs. i386 stays on fex. what the sources say (READ, 2026-12-28):
@@ -866,6 +868,9 @@ result (MEASURED 2026-12-28, a6-beta17 on an m5 pro, macos 27.0.1, fex against f
 - the whole gate under apple's: 8 rows fail that pass with fex. four second-view rows, both gdikill x86_64 rows (stuck
   after killed threads), tryfault x86_64 (hangs), and one row that expects stale code and gets fresh code
 - so it stays fex. not tried with the game: neither the speed there nor what the anti-cheat makes of it is known
+- the launcher gets an experimental switch for it (setting `arm64_apple`, off). it copies the `.so` and the framework into the
+  wine (`lib/wine/aarch64-unix`, `lib/external`) instead of linking them, and goes back to fex when x64 programs don't start.
+  tested with a fake wine only so far
 
 ## host vulkan checks
 
