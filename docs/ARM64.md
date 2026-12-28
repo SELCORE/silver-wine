@@ -739,6 +739,9 @@ that the code is wrong and the fix right, not how often it happens on a mac.
   that starts and removes devices then crashed on it, winedevice.exe was gone and no pad was noticed until wine started
   again. 1 of 10 runs of 120 s on a6-beta18 on the mac. linux: 6 of 6 runs crash without it, 0 of 6 with it; with only
   this fix 0 of 4, with every other fix but this one 4 of 4
+- MEASURED on the mac as a package (2026-12-28), a6-beta18 against a6-beta19: sp-padhold 2 of 2 hang against 0 of 10,
+  `sp-hidstorm.c` with freed memory filled 2 of 2 crash in the first second against 0 of 4 runs of 30 s, the relay test
+  with freed memory filled 1 of 3 crash against 0 of 3, plain relay runs of 60 s 0 of 3 against 0 of 8
 - `own/wine/0022`: a cancelled read of a pad that ends just before the cancel gets there. the cancel went by address and
   worked on freed memory, or on a newer request at the same address. on the normal wine winedevice died in 6 of 6 runs
   once freed memory was filled (`GlobalFlag` 0x20 for winedevice.exe). on linux without it 0 of 3 crashed with memory
@@ -753,13 +756,18 @@ that the code is wrong and the fix right, not how often it happens on a mac.
 - not here: new device names in winebus and hidclass as in the normal wine. 0 collisions of either in all these runs, and
   hidclass lets windows make the names here
 
-a6-beta20 (sources only, not built as a package): a6-beta19 with one more fix the normal silver wine has got.
+a6-beta20 (sources only, not built as a package): a6-beta19 with two more fixes, both for programs that hang for good.
 
 - `own/wine/0025`: a program that quits hung for good when a dll waited, while the program ends, for a lock, a condition
   variable, a run-once or a timer of a thread that was already ended. MEASURED on the linux build of this wine: 8 of 17
   modes of `runtime/test/sp-exitwait.c` hang as x86_64 and 9 of 17 as i686, after it 0 of 340 runs, with the right exit
   code every time. such an exit takes about 0.25 s longer than a clean one. not tried on arm64 yet, and not known to be
-  what keeps the game from quitting
+  what keeps the game from quitting (the normal silver wine has the same fix)
+- `own/wine/0026`: a program froze when it removed a window class with an icon, or gave it another icon, just as one of
+  its threads ended: two locks taken in opposite order (user lock and loader lock). only until the program sets a cursor
+  for the first time, so while it starts. MEASURED on the linux build with `runtime/test/sp-classicon.c`: 15 of 16 cases
+  froze before, 0 of 16 after. found while checking another class bug of the normal wine, which this wine does not have.
+  not known to have hit the game
 - the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
   whether that is quick on every mac is not measured
 

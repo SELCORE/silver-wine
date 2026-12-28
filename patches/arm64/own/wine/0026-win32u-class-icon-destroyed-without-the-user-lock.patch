@@ -1,0 +1,55 @@
+win32u: the small icon of a class is destroyed without the user lock
+removing a class or giving it another icon destroyed its small icon with the user lock held. until the program has set a
+cursor NtUserDestroyCursor asks user32 for the wait cursor, and finding it takes the loader lock. a thread that ends at
+that moment holds the loader lock and wants the user lock (imm32), so the program froze. MEASURED on a linux build of
+this wine with runtime/test/sp-classicon.c: old 15 of 16 cases froze, new 0 of 16
+---
+diff --git a/dlls/win32u/class.c b/dlls/win32u/class.c
+index 3ebef66..7a8724a 100644
+--- a/dlls/win32u/class.c
++++ b/dlls/win32u/class.c
+@@ -694,6 +694,7 @@ BOOL WINAPI NtUserUnregisterClass( UNICODE_STRING *name, HINSTANCE instance, str
+     struct list drawables = LIST_INIT( drawables );
+     CLASS *class = NULL;
+     HBRUSH background;
++    HICON icon;
+ 
+     /* create the desktop window to trigger builtin class registration */
+     get_desktop_window();
+@@ -722,10 +723,12 @@ BOOL WINAPI NtUserUnregisterClass( UNICODE_STRING *name, HINSTANCE instance, str
+     list_remove( &class->entry );
+     if (background > (HBRUSH)(COLOR_GRADIENTINACTIVECAPTION + 1))
+         NtGdiDeleteObjectApp( background );
+-    NtUserDestroyCursor( class->icon_internal, 0 );
++    icon = class->icon_internal;
+     free( class );
+     user_unlock();
+ 
++    /* without the user lock: it may call user32 to load a cursor, which takes the loader lock */
++    NtUserDestroyCursor( icon, 0 );
+     release_opengl_drawables( &drawables );
+     return TRUE;
+ }
+@@ -913,6 +916,7 @@ static BOOL server_set_class_info( HWND hwnd, INT offset, LONG_PTR newval, UINT
+ static ULONG_PTR set_class_long_size( HWND hwnd, INT offset, LONG_PTR newval, UINT size, BOOL ansi )
+ {
+     ULONG_PTR retval = 0;
++    HICON old_icon = 0;
+     CLASS *class;
+ 
+     if (!(class = get_class_ptr( hwnd, TRUE ))) return 0;
+@@ -956,11 +960,13 @@ static ULONG_PTR set_class_long_size( HWND hwnd, INT offset, LONG_PTR newval, UI
+             icon = wine_server_get_ptr( class_shm->info.icon );
+         }
+ 
+-        NtUserDestroyCursor( class->icon_internal, 0 );
++        old_icon = class->icon_internal;
+         class->icon_internal = icon_small ? 0 : create_small_icon( icon );
+     }
+ 
+     release_class_ptr( class );
++    /* without the user lock, see NtUserUnregisterClass */
++    if (old_icon) NtUserDestroyCursor( old_icon, 0 );
+     return retval;
+ }
+ 
