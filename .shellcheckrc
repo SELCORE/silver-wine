@@ -1,0 +1,3 @@
+# CI runs: shellcheck -S warning. SC2097/SC2098: base() in build-wine.sh puts WORK="$WORK" in front of a command, same value on purpose
+shell=bash
+disable=SC2097,SC2098
