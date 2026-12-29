@@ -850,9 +850,11 @@ cmd_install() {
 # that are changed themselves are built from it. One line for a path, and every line is for a path that is changed
 # (a module's folder may have one too): a line nothing reads stops the run.
 # dlls/msvcrt: ucrtbase is the C runtime x86 programs use (vcruntime140 forwards to it). The change is a faster
-# strlen and its like, and upstream/wine/0020 (which __finally an exception runs). The older msvcr* made from the
-# same sources stay Mach9's, nothing here has seen the game load one.
-ARM64_ALSO_BUILT="dlls/msvcrt d505002ea6a13fdf23016531a43d855844a2d629 ucrtbase
+# strlen and its like, upstream/wine/0020 (which __finally an exception runs) and own/wine/0042 (kept C++ errors),
+# which is in the ones that have std::exception_ptr. The older msvcr* made from the same sources stay Mach9's.
+# dlls/msvcp90: own/wine/0042 changes nothing in msvcp100 to 120.
+ARM64_ALSO_BUILT="dlls/msvcrt 38d153920cd4027b303f8c600a6c2f80b76b4780 ucrtbase msvcr100 msvcr110 msvcr120 concrt140
+dlls/msvcp90 519038fc904fe33cd04a3c7e12fb0bf95e6a495c msvcp140
 dlls/xinput1_3 b89cd6c54af305c82dda919e5f098d9f5f07d2f0 xinput1_1 xinput1_2 xinput1_4 xinputuap
 include/ddk/wdm.h 980cab99d23de8797d343518e0202965eb0adc8a ntoskrnl.exe
 include/wine/unixlib.h ad55eb16dfd95ce4ce8e2fd5564038a338562572 ntdll win32u

@@ -1,0 +1,35 @@
+ntdll: a server request whose data reaches into memory that is not there
+the first half was already on its way, so the server waited for the rest and the thread for an answer, for ever, and every
+thread that needs one of its locks too. what is too long for one piece is looked at first now, the call gives an error as on
+windows. MEASURED on a linux build of this wine, sp-memstorm.c badsize: hung before (x64 and x86), 18800 rounds without after
+---
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index 79ba0e3..d705624 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -231,6 +231,10 @@ static unsigned int send_request( int request_fd, const struct __server_request_
+         vec[0].iov_len = sizeof(req->u.req);
+         for (i = 0; i < req->data_count; i++)
+         {
++            /* a write to a pipe is all or nothing only up to PIPE_BUF. jmp_buf: somebody is ready for the fault already */
++            if (to_write > PIPE_BUF && !get_thread_data()->jmp_buf &&
++                !virtual_check_buffer_for_read( req->data[i].ptr, req->data[i].size ))
++                return STATUS_ACCESS_VIOLATION;
+             vec[i+1].iov_base = (void *)req->data[i].ptr;
+             vec[i+1].iov_len = req->data[i].size;
+         }
+@@ -385,10 +389,12 @@ unsigned int server_call_unlocked( void *req_ptr )
+     struct __server_request_info * const req = req_ptr;
+     unsigned int ret = STATUS_THREAD_IS_TERMINATING;
+ 
+-    if (!is_ended_main_thread() && !(ret = send_request( data->request_fd, req )))
++    BOOL sent = FALSE;
++
++    if (!is_ended_main_thread() && (sent = !(ret = send_request( data->request_fd, req ))))
+         ret = wait_reply( data->reply_fd, req );
+     /* the reply overlays the request, and callers read it after a failure */
+-    if (is_ended_main_thread()) memset( &req->u.reply, 0, sizeof(req->u.reply) );
++    if (!sent || is_ended_main_thread()) memset( &req->u.reply, 0, sizeof(req->u.reply) );
+     return ret;
+ }
+ 

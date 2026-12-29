@@ -1,0 +1,140 @@
+msvcrt, msvcp140: a c++ error that is kept and thrown again
+std::rethrow_exception threw the kept object itself, so the catch block destroyed it and the last std::exception_ptr did again:
+its text was freed twice and the program broke later. every throw gets a copy. assigning a std::exception_ptr to itself freed
+it, and std::future never let go of its error. MEASURED on a linux build of this wine, sp-cxxerror.cpp with msvcr100, 110, 120
+and msvcp140, x64 and x86: 26 rows wrong before, 0 after
+---
+diff --git a/dlls/msvcp90/exception.c b/dlls/msvcp90/exception.c
+index 22d1749..c115104 100644
+--- a/dlls/msvcp90/exception.c
++++ b/dlls/msvcp90/exception.c
+@@ -1166,9 +1166,15 @@ typedef struct
+ static inline void copy_exception( void *object, void **dest, UINT catch_flags,
+                                    const cxx_type_info *type, uintptr_t base );
+ 
+-static void exception_ptr_rethrow(const exception_ptr *ep)
++#if _MSVCP_VER >= 140
++void __cdecl __ExceptionPtrDestroy(exception_ptr *ep);
++#endif
++
++static void exception_ptr_rethrow(exception_ptr *ep, BOOL last)
+ {
+-    TRACE("(%p)\n", ep);
++    EXCEPTION_RECORD rec;
++
++    TRACE("(%p %d)\n", ep, last);
+ 
+     if (!ep->rec)
+     {
+@@ -1190,18 +1196,26 @@ static void exception_ptr_rethrow(const exception_ptr *ep)
+ 
+         e = alloca(ti->size);
+         copy_exception(obj, e, 0, ti, base);
++#if _MSVCP_VER >= 140
++        if (last) __ExceptionPtrDestroy(ep);
++#endif
+         _CxxThrowException(e, et);
+         return;
+     }
+ 
+-    RaiseException(ep->rec->ExceptionCode, ep->rec->ExceptionFlags & ~EXCEPTION_UNWINDING,
+-            ep->rec->NumberParameters, ep->rec->ExceptionInformation);
++    rec = *ep->rec;
++#if _MSVCP_VER >= 140
++    if (last) __ExceptionPtrDestroy(ep);
++#endif
++    RaiseException(rec.ExceptionCode, rec.ExceptionFlags & ~EXCEPTION_UNWINDING,
++            rec.NumberParameters, rec.ExceptionInformation);
+ }
+ 
+ /* ?_Rethrow_future_exception@std@@YAXVexception_ptr@1@@Z */
+-void __cdecl _Rethrow_future_exception(const exception_ptr ep)
++void __cdecl _Rethrow_future_exception(exception_ptr ep)
+ {
+-    exception_ptr_rethrow(&ep);
++    /* ep is ours, the caller made a copy for us and doesn't destroy it */
++    exception_ptr_rethrow(&ep, TRUE);
+ }
+ 
+ /* ?_Throw_C_error@std@@YAXH@Z */
+@@ -1385,12 +1399,16 @@ void __cdecl __ExceptionPtrCopy(exception_ptr *ep, const exception_ptr *copy)
+  */
+ void __cdecl __ExceptionPtrAssign(exception_ptr *ep, const exception_ptr *assign)
+ {
++    exception_ptr old;
++
+     TRACE("(%p %p)\n", ep, assign);
+ 
+-    __ExceptionPtrDestroy(ep);
++    /* it may be the last one, or the same */
++    old = *ep;
++    if (assign->ref)
++        InterlockedIncrement(assign->ref);
+     *ep = *assign;
+-    if (ep->ref)
+-        InterlockedIncrement(ep->ref);
++    __ExceptionPtrDestroy(&old);
+ }
+ 
+ /*********************************************************************
+@@ -1399,7 +1417,7 @@ void __cdecl __ExceptionPtrAssign(exception_ptr *ep, const exception_ptr *assign
+  */
+ void __cdecl __ExceptionPtrRethrow(const exception_ptr *ep)
+ {
+-    exception_ptr_rethrow(ep);
++    exception_ptr_rethrow((exception_ptr *)ep, FALSE);
+ }
+ 
+ void** CDECL __current_exception(void);
+diff --git a/dlls/msvcrt/exception_ptr.c b/dlls/msvcrt/exception_ptr.c
+index 3f25348..a5fd229 100644
+--- a/dlls/msvcrt/exception_ptr.c
++++ b/dlls/msvcrt/exception_ptr.c
+@@ -22,6 +22,7 @@
+ #include <stdbool.h>
+ 
+ #include "windef.h"
++#include <malloc.h>
+ #include "winternl.h"
+ #include "wine/exception.h"
+ #include "wine/debug.h"
+@@ -114,12 +115,16 @@ void __cdecl __ExceptionPtrCopy(exception_ptr *ep, const exception_ptr *copy)
+  */
+ void __cdecl __ExceptionPtrAssign(exception_ptr *ep, const exception_ptr *assign)
+ {
++    exception_ptr old;
++
+     TRACE("(%p %p)\n", ep, assign);
+ 
+-    __ExceptionPtrDestroy(ep);
++    /* it may be the last one, or the same */
++    old = *ep;
++    if (assign->ref)
++        InterlockedIncrement(assign->ref);
+     *ep = *assign;
+-    if (ep->ref)
+-        InterlockedIncrement(ep->ref);
++    __ExceptionPtrDestroy(&old);
+ }
+ 
+ #endif
+@@ -138,6 +143,19 @@ void __cdecl __ExceptionPtrRethrow(const exception_ptr *ep)
+         return;
+     }
+ 
++    if (ep->rec->ExceptionCode == CXX_EXCEPTION)
++    {
++        /* the catch block destroys what it gets, and ep still has it */
++        const cxx_exception_type *et = (void*)ep->rec->ExceptionInformation[2];
++        uintptr_t base = cxx_rva_base( et );
++        const cxx_type_info_table *table = cxx_rva( et->type_info_table, base );
++        const cxx_type_info *ti = cxx_rva( table->info[0], base );
++        void **data = _alloca(ti->size);
++
++        copy_exception((void*)ep->rec->ExceptionInformation[1], data, 0, ti, base);
++        _CxxThrowException(data, et);
++    }
++
+     RaiseException(ep->rec->ExceptionCode, ep->rec->ExceptionFlags & ~EXCEPTION_UNWINDING,
+             ep->rec->NumberParameters, ep->rec->ExceptionInformation);
+ }

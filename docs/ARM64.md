@@ -782,6 +782,11 @@ that can compile pipelines in the background.
   the commit message of `0027` to `0038` says all of them fail before and pass after here, that is too much: the text
   cache (0027), the three leaks and connection fixes 0030 to 0032, `0037` and `0038` were only shown failing on the normal
   wine, here they are just built and break nothing
+- `own/wine/0039` to `0042`: the second lot of fixes from the normal silver wine (sp17). waits, timers and the thread pool
+  end on time and do not follow the system clock (0039), a request with a bad size no longer hangs the program (0040),
+  broken exe and dll files no longer lock up memory or stay in use (0041), a kept c++ error is not destroyed twice (0042).
+  each one wrong before and right after on the linux build of this wine, 64 and 32 bit, numbers in the patches. the "on
+  time" half of 0039 is macos only and was measured there with the normal wine, not with this one yet
 - `upstream/wine/0016` to `0027`: what wine fixed after the 12.0-rc2 this wine is based on (101 commits up to 2026-12-23,
   rc3 included) and a game can meet. kept registers of a suspended thread (0016, 0018), stack bounds (0017), which
   `__finally` blocks an exception runs (0019, 0020), very long timeouts (0021), a thread that waited for a message only
