@@ -2,7 +2,7 @@ name: check
 # Every push and pull request, on linux: nothing is built. The builds themselves run on the maintainer's mac.
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: ["**"]
   pull_request:
 permissions:
   contents: read
