@@ -1052,7 +1052,7 @@ package_module() { # <module> <the package's wine tree> <the build's install pre
         *-windows/*)
           "$strip" --strip-all -o "$lib/$f" "$from/$f" || die "cannot strip $f"
           # without this mark in its DOS header Wine takes the file for a native Windows one
-          head -c 128 "$lib/$f" | LC_ALL=C grep -qa 'Wine builtin DLL' || die "$f is not marked as Wine's own after the strip" ;;
+          LC_ALL=C grep -qa 'Wine builtin DLL' < <(head -c 128 "$lib/$f") || die "$f is not marked as Wine's own after the strip" ;;
         *) cp "$from/$f" "$lib/$f" ;;
       esac
       copied=$((copied + 1))
