@@ -59,17 +59,19 @@ for s in vkd3d d3dmetal; do
   cmp -s "$L/wine/aarch64-windows/d3d12.dll" "$OUT/$s/prefix/drive_c/windows/system32/d3d12.dll" || { echo "d3dmetal: the $s prefix has another d3d12.dll"; exit 3; }
 done
 
-# proof: which files of the mac side a run really has open. One run each, looked at from outside while it draws
+# proof: which files of the mac side a run really has open. One run each, looked at from outside while it draws. Wine loads
+# the Vulkan driver on the d3dmetal side too, so there only D3DMetal counts
 echo "== who draws"
 for s in vkd3d d3dmetal; do
+  case $s in vkd3d) want=libvulkan_kosmickrisp;; *) want=D3DMetal;; esac
   precheck; ( cd "$OUT" && wenv $s "$OUT/$s/wine/bin/wine" passbench.exe ${CASES:-all} 1024 1024 400 ) </dev/null >"$OUT/log/$s-who.txt" 2>&1 & pid=$!
   seen=""; for i in $(seq 100); do
     kill -0 $pid 2>/dev/null || break
     seen=$(for p in $(pgrep -f passbench.exe); do lsof -p "$p" -Fn 2>/dev/null; done | grep -o -E "^n$OUT/$s/.*(D3DMetal|libvulkan_kosmickrisp\.dylib)$" | sort -u)
-    [ -z "$seen" ] || break; sleep 0.2; done
+    case "$seen" in *$want*) break;; esac; sleep 0.2; done
   server $s -k; wait $pid 2>/dev/null
   echo "$s: ${seen:-nothing seen}"
-  case "$s $seen" in "vkd3d "*D3DMetal|"d3dmetal "*kosmickrisp*) exit 3;; "vkd3d "*kosmickrisp*|"d3dmetal "*D3DMetal) ;; *) tail -5 "$OUT/log/$s-who.txt"; exit 3;; esac
+  case "$s $seen" in "vkd3d "*D3DMetal*) exit 3;; *$want*) ;; *) tail -5 "$OUT/log/$s-who.txt"; exit 3;; esac
 done
 
 echo "== passes"; bad=0

@@ -5,7 +5,7 @@
 # Silver Wine (runtime/build-wine.sh) is x86_64 Wine (CrossOver 26.3) that runs under Rosetta 2. This
 # script makes the arm64 variant: Wine, DXMT and the Metal side run natively, and only the game's own
 # x86_64 code is emulated, by FEX (x86_64 programs run as ARM64EC processes). DirectX -> Metal
-# translation stays (DXMT); D3DMetal cannot be used, since Apple ships it as x86_64 PE files only.
+# translation stays (DXMT). D3DMetal is not in it: Apple's arm64 one is new (GPTK 4.0 beta 4, docs/ARM64.md).
 #
 # Base: Mach9 (https://github.com/athei/mach9, zlib license), an arm64 Wine for Apple silicon made to
 # be embedded in launchers: Wine 12.0-rc2 with its macOS arm64 series (athei/wine), FEX, DXMT,

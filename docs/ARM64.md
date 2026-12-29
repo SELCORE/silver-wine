@@ -16,7 +16,10 @@ the game is an x86_64 windows exe so something always has to translate it. with 
 - d3d -> metal translation is still there. d3d10/11 = dxmt, d3d12 = vkd3d-proton on mach9's vulkan driver
 - **no d3dmetal.** older gptks only had it as x86_64 PE files. gptk 4.0 beta 4 also has an arm64 one (ARM64X `d3d11`,
   `d3d12`, `dxgi`, `nvapi64` and an arm64 slice in `D3DMetal` and `libd3dshared`, READ from the file headers 2026-12-29).
-  not tried here yet, `runtime/test/arm64-d3dmetal.sh` compares it with vkd3d-proton off screen (only run on a fake wine so far)
+  it draws: `runtime/test/arm64-d3dmetal.sh`, off screen, a6-beta19, M5 Pro, 2026-12-30, 3 rounds, every case right on both
+  sides. MEASURED against vkd3d-proton: many small command lists and submits 5 to 10 times faster (passes 0.96 against
+  10.1 ms), shader heavy work the same, one case of many draws 2.2 times slower (6.8 against 3.1 ms), adapter shown as amd.
+  no game was started with it, and it is not in a package
 - rosetta isn't needed (apple says it's mostly going away with macos 28)
 
 ## why mach9
