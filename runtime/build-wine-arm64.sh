@@ -1035,9 +1035,10 @@ wine_current() {
 
 # One changed module into the package: each form of it (PE for arm64 and arm64ec, PE for i386, the unix library)
 # that the bundle and the build both have. A form only one of them has stops the package: Mach9's file of a
-# patched module would stay in it, or a file the bundle never had would be left out.
+# patched module would stay in it, or a file the bundle never had would be left out. The PE files are stripped as
+# Mach9 strips its own (bundle-wine.sh, Step 4e): a6-beta19 and the first a6-beta20 kept their debug sections (9 MB).
 package_module() { # <module> <the package's wine tree> <the build's install prefix>
-  local m="$1" lib="$2/lib/wine" from="$3/lib/wine" n f copied=0
+  local m="$1" lib="$2/lib/wine" from="$3/lib/wine" n f copied=0 strip="${MINGW_DIR:-$AWORK/llvm-mingw}/bin/llvm-strip"
   if [ "$m" = wineserver ]; then
     cp "$3/bin/wineserver" "$2/bin/wineserver"; copied=1
   else
@@ -1047,7 +1048,14 @@ package_module() { # <module> <the package's wine tree> <the build's install pre
       case "$m:$f" in msvcrt:i386-*|ucrtbase:i386-*) continue ;; esac
       [ -f "$lib/$f" ] || [ -f "$from/$f" ] || continue
       [ -f "$lib/$f" ] && [ -f "$from/$f" ] || die "$f is in only one of the bundle and the build"
-      cp "$from/$f" "$lib/$f"; copied=$((copied + 1))
+      case "$f" in
+        *-windows/*)
+          "$strip" --strip-all -o "$lib/$f" "$from/$f" || die "cannot strip $f"
+          # without this mark in its DOS header Wine takes the file for a native Windows one
+          head -c 128 "$lib/$f" | LC_ALL=C grep -qa 'Wine builtin DLL' || die "$f is not marked as Wine's own after the strip" ;;
+        *) cp "$from/$f" "$lib/$f" ;;
+      esac
+      copied=$((copied + 1))
     done
   fi
   [ "$copied" -gt 0 ] || die "$m: no file of it in both the bundle and the build"

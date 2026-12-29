@@ -305,8 +305,19 @@ want dxmt-built-after-wine 0
 # one module's files: the forms the bundle and the build both have
 check=module; b="$T/pm/tree/lib/wine"; i="$T/pm/inst/lib/wine"
 mkdir -p "$T/pm/tree/bin" "$T/pm/inst/bin"; for d in aarch64-windows i386-windows aarch64-unix; do mkdir -p "$b/$d" "$i/$d"; done
-put() { local f; for f in "$@"; do echo bundle >"$b/$f"; echo build >"$i/$f"; done; }   # a file both have
-from_build() { [ "$(cat "$@" | sort -u)" = build ]; }
+# in place of llvm-strip: takes the debug line out, fails on a file with "broken" in it, loses the mark with "unmarked"
+mkdir -p "$AWORK/llvm-mingw/bin"; cat >"$AWORK/llvm-mingw/bin/llvm-strip" <<'EOF'
+#!/bin/sh
+[ "$1 $2 $#" = "--strip-all -o 4" ] && ! grep -q broken "$4" || exit 1
+if grep -q unmarked "$4"; then echo build >"$3"; else grep -v debug "$4" >"$3"; fi
+EOF
+chmod +x "$AWORK/llvm-mingw/bin/llvm-strip"
+put() { # <file>...: a file both have. A Windows one of the build has Wine's mark and a debug section
+  local f; for f in "$@"; do
+    echo bundle >"$b/$f"; echo build >"$i/$f"
+    case "$f" in *-windows/*) printf 'build Wine builtin DLL\ndebug\n' >"$i/$f" ;; esac
+  done; }
+from_build() { [ "$(cat "$@" | cut -d' ' -f1 | sort -u)" = build ]; }
 put aarch64-windows/c.dll i386-windows/c.dll
 PM=c want module-two-forms 0 "=replaced c (2 files)"
 also module-two-forms-copied "a file of the build was not copied" from_build "$b/aarch64-windows/c.dll" "$b/i386-windows/c.dll"
@@ -323,6 +334,10 @@ put aarch64-windows/d.dll; echo bundle >"$b/i386-windows/d.dll"   # the build la
 PM=d want module-form-not-built 1 "i386-windows/d.dll is in only one of the bundle and the build"
 rm "$b/i386-windows/d.dll"; echo build >"$i/aarch64-unix/d.so"   # the build has a form the bundle lacks
 PM=d want module-form-not-in-bundle 1 "aarch64-unix/d.so is in only one of the bundle and the build"
+put aarch64-windows/e.dll; echo broken >>"$i/aarch64-windows/e.dll"
+PM=e want module-strip-fails 1 "cannot strip aarch64-windows/e.dll"
+put aarch64-windows/e.dll; echo unmarked >>"$i/aarch64-windows/e.dll"
+PM=e want module-loses-its-mark 1 "aarch64-windows/e.dll is not marked as Wine's own after the strip"
 PM=nowhere want module-nowhere 1 "nowhere: no file of it in both the bundle and the build"
 
 # in the script's text: the three parts go in without a condition, and the checks come before anything is staged
