@@ -44,9 +44,14 @@ for s in vkd3d d3dmetal; do
   L=$OUT/$s/wine/lib
   if [ $s = d3dmetal ]; then
     clone "$G/external/D3DMetal.framework" "$L/external/D3DMetal.framework" && cp "$G/external/libd3dshared.dylib" "$L/external/" || exit 2
-    for n in $NAMES; do
-      rm -f "$L/wine/aarch64-windows/$n.dll" "$L/wine/aarch64-unix/$n.so"
-      cp "$G/wine/aarch64-windows/$n.dll" "$L/wine/aarch64-windows/" && ln -s ../../external/libd3dshared.dylib "$L/wine/aarch64-unix/$n.so" || exit 2
+    # Mach9's compatdb loads these from the tree of its graphics choice (dxgi/dxmt), which has a d3d12.dll of its own
+    for d in "$L/wine" "$L"/wine/dxgi/*; do
+      [ -d "$d/aarch64-windows" ] || continue
+      mkdir -p "$d/aarch64-unix"
+      for n in $NAMES; do
+        rm -f "$d/aarch64-windows/$n.dll" "$d/aarch64-unix/$n.so"
+        cp "$G/wine/aarch64-windows/$n.dll" "$d/aarch64-windows/" && ln -s "$L/external/libd3dshared.dylib" "$d/aarch64-unix/$n.so" || exit 2
+      done
     done
   fi
   run $s "$OUT/log/$s-wineboot.txt" wineboot -i || { echo "d3dmetal: wineboot failed on $s: $(tail -3 "$OUT/log/$s-wineboot.txt")"; exit 2; }

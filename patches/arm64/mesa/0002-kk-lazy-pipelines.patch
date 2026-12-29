@@ -112,10 +112,10 @@ index c93c1cccf784..30dd790d1083 100644
  
 diff --git a/src/kosmickrisp/vulkan/kk_lazy.c b/src/kosmickrisp/vulkan/kk_lazy.c
 new file mode 100644
-index 000000000000..049f6b16e350
+index 000000000000..6ca9ab0f3278
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_lazy.c
-@@ -0,0 +1,532 @@
+@@ -0,0 +1,535 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -216,6 +216,7 @@ index 000000000000..049f6b16e350
 +
 +   bool found = false;
 +   if (_mesa_set_search_or_add(q->early_set, key, &found) == NULL || found) {
++      q->stats.listed += found;
 +      free(key);
 +      return;
 +   }
@@ -253,7 +254,7 @@ index 000000000000..049f6b16e350
 +   struct kk_lazy_list_header header[2] = {0};
 +   uint8_t *data[2];
 +
-+   q->list_loaded = true;
++   q->list_loading = true;
 +   mtx_unlock(&q->lock);
 +   for (uint32_t i = 0u; i < 2u; ++i) {
 +      cache_key key;
@@ -275,6 +276,8 @@ index 000000000000..049f6b16e350
 +         q, data[last] + sizeof(header[last]) + (size_t)i * BLAKE3_KEY_LEN, 0);
 +   q->list_version = header[last].version;
 +   q->stats.loaded = header[last].count;
++   /* A list saved before this would take the place of the one it reads */
++   q->list_loaded = true;
 +   free(data[0]);
 +   free(data[1]);
 +}
@@ -334,13 +337,13 @@ index 000000000000..049f6b16e350
 +   q->stats.next_ns = time_ns + 10000000000ll;
 +   mesa_logi("kk: lazy: %u queued, %u compiled, %u at bind, %u waited for at "
 +             "bind (%.0f ms, longest %.0f ms), %u failed, %u left; destroyed "
-+             "early: %u (%u by their creator), %u from the last start, %u "
-+             "compiled, %u missing, %u left, %u threads",
++             "early: %u (%u by their creator, %u listed before), %u from the "
++             "last start, %u compiled, %u missing, %u left, %u threads",
 +             q->stats.queued, q->stats.compiled, q->stats.compiled_at_bind,
 +             q->stats.waited_at_bind, q->stats.bind_ns / 1e6,
 +             q->stats.bind_max_ns / 1e6, q->stats.failed, list_length(&q->live),
 +             q->stats.early_ends, q->stats.early_ends_by_creator,
-+             q->stats.loaded, q->stats.compiled_early, q->stats.missing,
++             q->stats.listed, q->stats.loaded, q->stats.compiled_early, q->stats.missing,
 +             q->early_set->entries, q->early_threads);
 +}
 +
@@ -444,7 +447,7 @@ index 000000000000..049f6b16e350
 +      const int64_t time_ns = os_time_get_nano();
 +
 +      kk_lazy_print_stats(q, false);
-+      if (!q->list_loaded && q->keep_list &&
++      if (!q->list_loading && q->keep_list &&
 +          q->stats.queued >= KK_LAZY_MIN_PIPELINES)
 +         kk_lazy_load_list(dev);
 +      kk_lazy_save_list(dev, time_ns);
@@ -650,10 +653,10 @@ index 000000000000..049f6b16e350
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_lazy.h b/src/kosmickrisp/vulkan/kk_lazy.h
 new file mode 100644
-index 000000000000..92f8e18133ef
+index 000000000000..de54711a84de
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_lazy.h
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,125 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -728,6 +731,7 @@ index 000000000000..92f8e18133ef
 +
 +   /* The list as it is on the disk, if there is a disk cache */
 +   bool keep_list;
++   bool list_loading;
 +   bool list_loaded;
 +   bool list_changed;
 +   uint64_t list_version;
@@ -751,6 +755,7 @@ index 000000000000..92f8e18133ef
 +      uint32_t missing;
 +      uint32_t early_ends;
 +      uint32_t early_ends_by_creator;
++      uint32_t listed;
 +      uint64_t bind_ns;
 +      uint64_t bind_max_ns;
 +      int64_t next_ns;
