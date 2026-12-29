@@ -3,7 +3,9 @@ macOS never connects a socket again after a failed connect, it says EISCONN for 
 (windows lets them try again). now the server puts a new unix socket in its place, with the same options and address, and
 clients keep no own copy of the number before the connection stands. MEASURED on a linux build of this wine with a shim that
 does what macOS does: sp-netstorm.c refused and again fail before (twice), 34977 and 37943 calls and 0 wrong after. the whole
-network test without the shim is the same before and after (x64 and x86). not measured on a mac yet
+network test without the shim is the same before and after (x64 and x86). not measured on a mac yet.
+the second half of it in the normal wine (a select that waits for the refusal never woke up, macos says only POLLHUP) is
+not needed here, mach9's wine does that already. MEASURED with the same test, "late": fine here, hangs with their line out
 ---
 diff --git a/server/sock.c b/server/sock.c
 index 6d10326..0971928 100644
