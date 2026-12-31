@@ -796,6 +796,8 @@ that can compile pipelines in the background.
 - `own/wine/0044`: a program reads the memory it really uses, not the size of its address space, and a page file that counts
   the swap macos can still make. MEASURED on linux for `PrivateUsage` only (`runtime/test/sp-memnumbers.c` in
   silver-palace-launcher), the macos parts are not measured with this wine yet
+- `own/wine/0045`: a controller that is slow to take its rumble, or never does, no longer stops the game's main thread.
+  MEASURED on linux with a fake pad (`runtime/test/ci-padfreeze.sh` in silver-palace-launcher), not with a real one yet
 - `upstream/wine/0016` to `0027`: what wine fixed after the 12.0-rc2 this wine is based on (101 commits up to 2026-12-23,
   rc3 included) and a game can meet. kept registers of a suspended thread (0016, 0018), stack bounds (0017), which
   `__finally` blocks an exception runs (0019, 0020), very long timeouts (0021), a thread that waited for a message only
