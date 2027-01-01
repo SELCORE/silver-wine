@@ -63,5 +63,19 @@ for e in dict.fromkeys(wine + dxmt + arm_wine + arm_dxmt):
     if not re.search(rf"\b{e}\b", docs):
         errors.append(f"docs/PATCHES.md: nothing about {e}")
 
+# A changed file outside a module's folder (a header, a library) needs a line in ARM64_ALSO_BUILT that says which
+# modules built from it are packaged. The build dies without it, but only on the mac and after the fetch.
+also = re.search(r'^ARM64_ALSO_BUILT="(.*?)"', read(ARM), re.M | re.S)
+also = dict(line.split()[:2] for line in also.group(1).split("\n") if line.strip()) if also else {}
+shared = {}
+for kind in ("upstream", "own"):
+    for path in sorted(p for p in patches if os.path.dirname(p) == os.path.join(ROOT, "patches", "arm64", kind, "wine")):
+        for f, new in re.findall(r"^diff --git a/\S+ b/(\S+)\n(?:(?:new|old|deleted) .*\n)*index \w+\.\.(\w+)", read(os.path.relpath(path, ROOT)), re.M):
+            if not re.match(r"(?:dlls|programs)/[^/]+/|server/", f):
+                shared[f] = (new, os.path.relpath(path, ROOT))
+for f, (new, rel) in sorted(shared.items()):
+    if not also.get(f, "").startswith(new):
+        errors.append(f"{rel}: changes {f}, ARM64_ALSO_BUILT in {ARM} has {also.get(f, 'no line')} for it and the patch makes {new}")
+
 print("\n".join(errors) if errors else f"ok: {len(patches)} patches, {len(wine + dxmt)} x86_64 edits, {len(arm_wine + arm_dxmt)} arm64 edits")
 sys.exit(1 if errors else 0)

@@ -1,0 +1,22 @@
+ntdll: give the server the thread's x18 with a context that has none
+from https://github.com/athei/wine b4ff919fc2336bea233389c15ef7c1164e87e9a3, lgpl-2.1-or-later. without its tests. a debugger or crash handler that wrote such a context back set x18 to 0 and the thread crashed
+---
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+index b45f1a97..8c00f612 100644
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1097,6 +1097,14 @@ static void contexts_to_server( struct context_data server_contexts[2], CONTEXT
+     if (native_context)
+     {
+         context_to_server( &server_contexts[count++], native_machine, native_context, native_machine );
++#ifdef __aarch64__
++        /* contexts from RtlCaptureContext() and of x64 code come without x18 */
++        if (!(server_contexts[0].flags & SERVER_CTX_TLS))
++        {
++            server_contexts[0].flags |= SERVER_CTX_TLS;
++            server_contexts[0].tls.arm64_x18 = (ULONG_PTR)NtCurrentTeb();
++        }
++#endif
+         if (wow_context) context_to_server( &server_contexts[count++], main_image_info.Machine,
+                                             wow_context, main_image_info.Machine );
+         else if (native_machine != main_image_info.Machine)

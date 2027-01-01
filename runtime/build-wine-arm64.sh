@@ -854,12 +854,14 @@ cmd_install() {
 # strlen and its like, upstream/wine/0020 (which __finally an exception runs) and own/wine/0042 (kept C++ errors),
 # which is in the ones that have std::exception_ptr. The older msvcr* made from the same sources stay Mach9's.
 # dlls/msvcp90: own/wine/0042 changes nothing in msvcp100 to 120.
+# include/msctf.idl: own/wine/0055 adds two defines that only msctf uses.
 # dlls/xaudio2_7, libs/faudio: own/wine/0054, in what opens a sound device. xactengine* does too but is for xbox 360 era
 # games and stays Mach9's; x3daudio* and xapofx* only calculate.
 ARM64_ALSO_BUILT="dlls/msvcrt 38d153920cd4027b303f8c600a6c2f80b76b4780 ucrtbase msvcr100 msvcr110 msvcr120 concrt140
 dlls/msvcp90 519038fc904fe33cd04a3c7e12fb0bf95e6a495c msvcp140
 dlls/xinput1_3 b89cd6c54af305c82dda919e5f098d9f5f07d2f0 xinput1_1 xinput1_2 xinput1_4 xinputuap
 include/ddk/wdm.h 980cab99d23de8797d343518e0202965eb0adc8a ntoskrnl.exe
+include/msctf.idl a86c2780e216d57c408695c0722c7f3bebcc4707 msctf
 include/wine/unixlib.h ad55eb16dfd95ce4ce8e2fd5564038a338562572 ntdll win32u
 include/winternl.h 399484089594a58c68c40fea9fc807972d3cdaba ntdll
 dlls/xaudio2_7 93de82cd8241ddb6e2ce616b77d19f27109ed6fe xaudio2_0 xaudio2_1 xaudio2_2 xaudio2_3 xaudio2_4 xaudio2_5 xaudio2_6 xaudio2_7 xaudio2_8 xaudio2_9

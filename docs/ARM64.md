@@ -859,13 +859,17 @@ that can compile pipelines in the background.
   (silver-palace-launcher, `wine-ime.yml`), here they only compile
 - own/wine 0057: the sound goes on when headphones come or go. the program got an error for its latency in that moment.
   two edits of the x86_64 wine, proven there on a mac. here it only applies, the next mac build compiles it
-- `mesa/0003`: textures with views in another format stay compressed when the components are the same. the driver gave every
-  mutable image metal's pixel format view flag, and metal doesn't compress a texture with it. vkd3d-proton makes most render
-  targets mutable (rgba8, bgra8, r10g10b10a2, r16g16b16a16_unorm, r8 and so on). READ in apple's docs and both sources. with
-  vkd3d's own format lists 44 of 96 formats lose the flag, depth, r32, block and planar ones keep it (MEASURED on the linux
-  stub). the cost of the flag on the M5: fill_typeless 2.50 ms, fill_uav 2.22 (MEASURED 01-01). what the fix itself gains is
-  not measured yet. `KK_COMPRESS_VIEWS=0` = as before. `runtime/test/arm64-texviews.m` checks the rule on a real gpu
-- `mesa/0004`: `KK_PASS_STATS=10` logs how an average frame is split into encoders. off by default, for the next test
+- `mesa/0003`: `KK_PASS_STATS=10` logs how an average frame is split into encoders. off by default, for the next test
+- tried and dropped: textures with views in another format without metal's pixel format view flag, so they stay compressed.
+  MEASURED on the M5: 36 of 36 pairs read right, but metal's own checks (MTL_DEBUG_LAYER=1) refuse 32 of them, and the
+  srgb ones it allows are no faster (100 %, only 16 bit float gained, 3.76 to 1.40 ms, and the game's are typed already)
+- `upstream/wine/0028` to `0035`, from athei/wine of 2026-12-27 to 2027-01-01: QueryPerformanceCounter reads the cpu's
+  counter and no longer goes through the unix side, a memory call with a bad result pointer no longer leaves every other
+  thread waiting, an exception walk that never ended, x18 in contexts, memory calls into a process that crashes meanwhile,
+  receives that finish at once, a signal inside malloc, a server crash when a process ends itself by ending another one.
+  not taken: the return to emulated code without a signal (from metalsharp-wine, AGPL), the newer msync waits (they need
+  a rework our tree doesn't have), the thread pool and window changes (not looked at closely enough)
+- `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
 - the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
