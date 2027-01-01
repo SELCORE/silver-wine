@@ -883,8 +883,11 @@ that can compile pipelines in the background.
   at the flush call and is fine now
 - fex 0014: with 0058 in, other threads' VirtualQuery waits 1-2 ms for a free of 1 GB instead of 24, their allocations still
   waited for all of it (MEASURED on the M5). READ why: fex holds ThreadCreationMutex around every memory call. it lets go of it
-  now when the range holds no code. `arm64-freerace.c` looks for old code running at a reused place. compiled in the cloud,
-  not run with fex yet
+  now when the range holds no code. `arm64-freerace.c` looks for old code running at a reused place. MEASURED on the M5:
+  alloc and query wait 1.5-2.9 ms per GB now, both were 24 on a6-beta19. freerace 0 wrong in 4 runs, two builds broken on
+  purpose give 29371 and 4 wrong. small command lists cost the same with and without it
+- 0058, 0060 and 0061 on the M5 (MEASURED, 512 MB): flush view 164 -> 0.05 ms, MEM_RESET 25 -> 0.03, decommit, release and heap
+  free 10-11.6 -> 1.3-1.6, heap grow 12.7 -> 1.5. left: unmap section about 8, unmap file 6, protect 3
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
