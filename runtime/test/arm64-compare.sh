@@ -15,7 +15,8 @@
 #       other d3d12 than it was meant to; 9 stopped by PRECHECK; 130 by a signal.
 set -u
 die() { echo "compare: $*" >&2; exit 2; }
-clone() { cp -cRp "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -Rp "$1" "$2"; }; }   # $2 is always new
+# $2 is always new. -H: a link given as the source is followed, or the copy would still be the original
+clone() { cp -cRpH "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -RpH "$1" "$2"; }; }
 place_d3dmetal() { # <wine dir> <gptk lib dir>
   local L="$1/lib" G d n
   G="$(cd "$2" && pwd)" && [ -e "$G/external/D3DMetal.framework" ] && [ -e "$G/wine/aarch64-windows/d3d12.dll" ] || die "no D3DMetal for arm64 in $2"
@@ -38,9 +39,10 @@ fi
 [ $# -ge 2 ] || { sed -n 2,4p "$0" >&2; exit 2; }
 [ -n "${COLDPIPES:-}${PASSBENCH:-}" ] || die "COLDPIPES or PASSBENCH must be set"
 if [ -n "${OUT:-}" ]; then
-  mkdir -p "$OUT" && OUT="$(cd "$OUT" && pwd)" || exit 2
+  mkdir -p "$OUT" || exit 2
   [ -z "$(ls -A "$OUT")" ] || die "OUT is not empty: $OUT"
 else OUT="$(mktemp -d "${TMPDIR:-/tmp}/arm64-compare.XXXXXX")" || exit 2; fi
+OUT="$(cd "$OUT" && pwd -P)" || exit 2   # as lsof names it, $TMPDIR goes through a link and ends with a slash
 mkdir -p "$OUT/log"; names=()
 
 wenv() { # <side> <command...>, with the side's own variables last
@@ -97,12 +99,14 @@ for ((r = 1; r <= ${ROUNDS:-2}; r++)); do
     case $p in coldpipes) run "$s" "$f" coldpipes.exe ${ARGS_COLD:-200 8} $((seed + n * 100003));; *) run "$s" "$f" passbench.exe ${CASES:-all};; esac; rc=$?
     grep '^RESULT' "$f" | tr -d '\r' | sed "s/^RESULT/$s/" >> "$OUT/results.txt"
     [ $rc = 0 ] || { bad=1; echo "$s $p, run $n: exit $rc $(grep -E 'FAILED|BLACK|WRONG|HANG|SETUP' "$f" | head -n 2 | tr '\n' ' ')"; }
+    [ -z "${draws// /}" ] || : > "$OUT/$s/seen"
     case "$(cat "$OUT/$s/want")/$draws" in   # a short run may end before its libraries are seen
       D3DMetal/*D3DMetal*) ;;
       /*D3DMetal*|D3DMetal/*kosmickrisp*) echo "compare: $s draws with: $draws"; exit 3;;
     esac
   done; done
 done
+for s in "${names[@]}"; do [ -e "$OUT/$s/seen" ] || echo "note: never saw what $s draws with, so that is not checked"; done
 # best median of every case: other work on the Mac only ever makes a run slower
 awk -v names="${names[*]}" '$3 ~ /^[0-9.]+$/ { k = $1 " " $2; if (!(k in m) || $3 + 0 < m[k] + 0) m[k] = $3; if (!($2 in s)) { s[$2] = 1; o[++n] = $2 } }
   END { c = split(names, a, " "); printf "%-26s", "ms, best of the runs"; for (j = 1; j <= c; j++) printf " %12s", a[j]; print ""
