@@ -1,5 +1,5 @@
 /* sp-exitmix: programs that end themselves while their threads are busy with files, the registry, sockets, windows,
- * the heap, timers, libraries and new threads. Each has to end soon, with its own exit code.
+ * the heap, timers, libraries, new threads and the system's numbers. Each has to end soon, with its own exit code.
  *
  * usage: sp-exitmix [programs]
  */
@@ -90,6 +90,22 @@ static void heap( int n )
     for (i = 0; i < 20; i++) HeapFree( GetProcessHeap(), 0, p[i] );
 }
 
+static void numbers( int n )
+{
+    static LONG (WINAPI *query)( ULONG, void *, ULONG, ULONG * );
+    char *buf = HeapAlloc( GetProcessHeap(), 0, 1 << 20 );
+    ULONG size;
+    if (!query) query = (void *)GetProcAddress( GetModuleHandleA( "ntdll" ), "NtQuerySystemInformation" );
+    for (n = (n + 4) / 5; buf && n; n--)   /* slow */
+    {
+        TIME_ZONE_INFORMATION zone;
+        query( 5, buf, 1 << 20, &size );    /* all processes and threads */
+        query( 11, buf, 1 << 20, &size );   /* modules */
+        GetTimeZoneInformation( &zone );
+    }
+    HeapFree( GetProcessHeap(), 0, buf );
+}
+
 static void CALLBACK fired( PTP_CALLBACK_INSTANCE inst, void *arg, PTP_TIMER timer ) { heap( 1 ); }
 static void timers( int n )
 {
@@ -113,7 +129,7 @@ static void libraries( int n )
     while (n--) FreeLibrary( LoadLibraryA( names[n % 5] ) );
 }
 
-static void (*const jobs[])( int ) = { files, registry, sockets, windows, heap, timers, threads, libraries };
+static void (*const jobs[])( int ) = { files, registry, sockets, windows, heap, numbers, timers, threads, libraries };
 
 static DWORD WINAPI busy( void *arg ) { for (;;) jobs[(INT_PTR)arg % ARRAYSIZE(jobs)]( 20 ); return 0; }
 
@@ -121,7 +137,7 @@ static void WINAPI at_exit( void *arg )
 {
     int i;
     if (!ending) return;
-    for (i = 0; i < 5; i++) jobs[(seed + i) % 5]( 5 );   /* no new threads or timers any more at this point */
+    for (i = 0; i < 5; i++) jobs[(seed + i) % 6]( 5 );   /* no new threads or timers any more at this point */
     TerminateProcess( GetCurrentProcess(), 42 );
 }
 
@@ -153,7 +169,7 @@ int main( int argc, char **argv )
         seed = atoi( argv[2] );
         AddVectoredExceptionHandler( TRUE, crashed );
         WSAStartup( 0x202, &data );
-        for (i = 0; i < 8; i++) CreateThread( NULL, 0, busy, (void *)(INT_PTR)(seed % 9 ? i : seed / 9), 0, NULL );
+        for (i = 0; i < 9; i++) CreateThread( NULL, 0, busy, (void *)(INT_PTR)(seed % 9 ? i : seed / 9), 0, NULL );
         Sleep( seed * 7 % 60 );
         FlsSetValue( FlsAlloc( at_exit ), &ending );
         ending = 1;

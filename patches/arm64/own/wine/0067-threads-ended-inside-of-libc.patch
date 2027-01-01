@@ -1,0 +1,44 @@
+ntdll: a thread that is killed inside of fopen, readdir, localtime and the like ends when the call is over
+they take the allocator's lock, a file's or the time zone's. a program that ended while its threads read the process list ended with the wrong code now and then, libc was broken for the rest of it. counted like the locks of 0010 and 0063. from the x86_64 wine of silver-palace-launcher (1208). test: sp-exitmix.c
+---
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -23,6 +23,10 @@
+ 
+ #include <pthread.h>
+ #include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <dirent.h>
++#include <time.h>
+ #include "unixlib.h"
+ #include "wine/unixlib.h"
+ #include "wine/server.h"
+@@ -574,6 +578,26 @@
+ #define free(ptr) silver_free(ptr)
+ #define strdup(str) silver_strdup(str)
+ 
++/* these take the allocator's lock, a file's or the time zone's, and libc is broken for the rest of the program when
++ * a thread ends inside of them. none of them waits for anything */
++#define SILVER_LIBC(call) ({ __typeof__(call) ret_; silver_held_enter(); ret_ = (call); silver_held_leave( get_thread_data() ); ret_; })
++#define fopen(...) SILVER_LIBC( (fopen)(__VA_ARGS__) )
++#define fclose(...) SILVER_LIBC( (fclose)(__VA_ARGS__) )
++#define fgets(...) SILVER_LIBC( (fgets)(__VA_ARGS__) )
++#define fread(...) SILVER_LIBC( (fread)(__VA_ARGS__) )
++#define fscanf(...) SILVER_LIBC( (fscanf)(__VA_ARGS__) )
++#define sscanf(...) SILVER_LIBC( (sscanf)(__VA_ARGS__) )
++#undef snprintf  /* a macro on macOS */
++#define snprintf(...) SILVER_LIBC( (snprintf)(__VA_ARGS__) )
++#define asprintf(...) SILVER_LIBC( (asprintf)(__VA_ARGS__) )
++#define opendir(...) SILVER_LIBC( (opendir)(__VA_ARGS__) )
++#define fdopendir(...) SILVER_LIBC( (fdopendir)(__VA_ARGS__) )
++#define readdir(...) SILVER_LIBC( (readdir)(__VA_ARGS__) )
++#define closedir(...) SILVER_LIBC( (closedir)(__VA_ARGS__) )
++#define realpath(...) SILVER_LIBC( (realpath)(__VA_ARGS__) )
++#define localtime(...) SILVER_LIBC( (localtime)(__VA_ARGS__) )
++#define mktime(...) SILVER_LIBC( (mktime)(__VA_ARGS__) )
++
+ static inline struct async_data server_async( HANDLE handle, struct async_fileio *user, HANDLE event,
+                                               PIO_APC_ROUTINE apc, void *apc_context, client_ptr_t iosb )
+ {
