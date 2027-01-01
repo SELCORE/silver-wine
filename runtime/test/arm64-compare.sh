@@ -18,16 +18,18 @@ die() { echo "compare: $*" >&2; exit 2; }
 # $2 is always new. -H: a link given as the source is followed, or the copy would still be the original
 clone() { cp -cRpH "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -RpH "$1" "$2"; }; }
 place_d3dmetal() { # <wine dir> <gptk lib dir>
-  local L="$1/lib" G d n
+  local L="$1/lib" G d n up
   G="$(cd "$2" && pwd)" && [ -e "$G/external/D3DMetal.framework" ] && [ -e "$G/wine/aarch64-windows/d3d12.dll" ] || die "no D3DMetal for arm64 in $2"
   clone "$G/external/D3DMetal.framework" "$L/external/D3DMetal.framework" && cp "$G/external/libd3dshared.dylib" "$L/external/" || exit 2
   # Mach9's compatdb loads these from the tree of its graphics choice (dxgi/dxmt), which has a d3d12.dll of its own
   for d in "$L/wine" "$L"/wine/dxgi/*; do
     [ -d "$d/aarch64-windows" ] || continue
     mkdir -p "$d/aarch64-unix"
+    # relative: the Wine is moved around after this
+    up=../..; [ "$d" = "$L/wine" ] || up=../../../..
     for n in d3d10 d3d11 d3d12 d3d12core dxgi; do
       rm -f "$d/aarch64-windows/$n.dll" "$d/aarch64-unix/$n.so"
-      cp "$G/wine/aarch64-windows/$n.dll" "$d/aarch64-windows/" && ln -s "$L/external/libd3dshared.dylib" "$d/aarch64-unix/$n.so" || exit 2
+      cp "$G/wine/aarch64-windows/$n.dll" "$d/aarch64-windows/" && ln -s "$up/external/libd3dshared.dylib" "$d/aarch64-unix/$n.so" || exit 2
     done
   done
 }
