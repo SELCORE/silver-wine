@@ -1,0 +1,135 @@
+wineserver: a tcp socket whose connection was refused can try again
+macOS never connects a socket again after a failed connect, it says EISCONN for ever and programs got "already connected"
+(windows lets them try again). now the server puts a new unix socket in its place, with the same options and address, and
+clients keep no own copy of the number before the connection stands. MEASURED on a linux build of this wine with a shim that
+does what macOS does: sp-netstorm.c refused and again fail before (twice), 34977 and 37943 calls and 0 wrong after. the whole
+network test without the shim is the same before and after (x64 and x86). not measured on a mac yet.
+the second half of it in the normal wine (a select that waits for the refusal never woke up, macos says only POLLHUP) is
+not needed here, mach9's wine does that already. MEASURED with the same test, "late": fine here, hangs with their line out
+---
+diff --git a/server/sock.c b/server/sock.c
+index 6d10326..0971928 100644
+--- a/server/sock.c
++++ b/server/sock.c
+@@ -276,6 +276,8 @@ struct sock
+     int                 addr_len;    /* socket name length */
+     union win_sockaddr  peer_addr;   /* peer name */
+     int                 peer_addr_len; /* peer name length */
++    union unix_sockaddr own_addr;    /* what the program bound it to, for silver_new_unix_socket */
++    socklen_t           own_addr_len;
+     unsigned int        rcvbuf;      /* advisory recv buffer size */
+     unsigned int        sndbuf;      /* advisory send buffer size */
+     unsigned int        rcvtimeo;    /* receive timeout in ms */
+@@ -1429,6 +1431,7 @@ static void sock_poll_event( struct fd *fd, int event )
+             sock->state = SOCK_CONNECTED;
+             sock->connect_time = current_time;
+             sock->errors[AFD_POLL_BIT_CONNECT_ERR] = 0;
++            allow_fd_caching( sock->fd );
+             reset_tcp_user_timeout( get_unix_fd( fd ));
+         }
+         break;
+@@ -1812,6 +1815,7 @@ static struct sock *create_socket(void)
+     sock->aborted = 0;
+     sock->nonblocking = 0;
+     sock->bound = 0;
++    sock->own_addr_len = 0;
+     sock->reset = 0;
+     sock->reuseaddr = 0;
+     sock->exclusiveaddruse = 0;
+@@ -2160,6 +2164,66 @@ static struct sock *accept_socket( struct sock *sock )
+     return acceptsock;
+ }
+ 
++/* macOS never connects a socket again after a connection that failed (EISCONN). Put a new one in its place, under the same number. */
++static int silver_new_unix_socket( struct sock *sock )
++{
++    static const struct { int level, name; } options[] =
++    {
++        { SOL_SOCKET, SO_KEEPALIVE }, { SOL_SOCKET, SO_OOBINLINE }, { SOL_SOCKET, SO_LINGER },
++        { SOL_SOCKET, SO_RCVBUF }, { SOL_SOCKET, SO_SNDBUF }, { SOL_SOCKET, SO_REUSEADDR },
++#ifdef SO_REUSEPORT
++        { SOL_SOCKET, SO_REUSEPORT },
++#endif
++        { IPPROTO_TCP, TCP_NODELAY },
++#ifdef TCP_KEEPALIVE  /* how macOS calls TCP_KEEPIDLE */
++        { IPPROTO_TCP, TCP_KEEPALIVE },
++#endif
++#ifdef TCP_KEEPIDLE
++        { IPPROTO_TCP, TCP_KEEPIDLE },
++#endif
++#ifdef TCP_KEEPINTVL
++        { IPPROTO_TCP, TCP_KEEPINTVL },
++#endif
++#ifdef TCP_KEEPCNT
++        { IPPROTO_TCP, TCP_KEEPCNT },
++#endif
++        { IPPROTO_IP, IP_TTL }, { IPPROTO_IP, IP_TOS },
++#ifdef IP_DONTFRAG
++        { IPPROTO_IP, IP_DONTFRAG },
++#endif
++#ifdef IP_BOUND_IF
++        { IPPROTO_IP, IP_BOUND_IF },
++#endif
++#ifdef IPV6_V6ONLY
++        { IPPROTO_IPV6, IPV6_V6ONLY },
++#endif
++        { IPPROTO_IPV6, IPV6_UNICAST_HOPS },
++#ifdef IPV6_DONTFRAG
++        { IPPROTO_IPV6, IPV6_DONTFRAG },
++#endif
++    };
++    int unix_fd = get_unix_fd( sock->fd ), family = get_unix_family( sock->family ), new_fd, ret;
++    char value[64];
++    unsigned int i;
++    socklen_t len;
++
++    if ((new_fd = socket( family, SOCK_STREAM, get_unix_protocol( sock->family, sock->proto ) )) == -1) return 0;
++    fcntl( new_fd, F_SETFL, O_NONBLOCK );
++    for (i = 0; i < ARRAY_SIZE(options); i++)
++    {
++        if (options[i].level == (family == AF_INET6 ? IPPROTO_IP : IPPROTO_IPV6)) continue;
++        len = sizeof(value);
++        if (!getsockopt( unix_fd, options[i].level, options[i].name, value, &len ))
++            setsockopt( new_fd, options[i].level, options[i].name, value, len );
++    }
++    set_fd_events( sock->fd, -1 );  /* the main loop has to meet the new one, sock_reselect does that */
++    ret = dup2( new_fd, unix_fd );
++    close( new_fd );
++    if (ret == -1) return 0;
++    if (sock->own_addr_len && bind( unix_fd, &sock->own_addr.addr, sock->own_addr_len )) return 0;
++    return 1;
++}
++
+ static int accept_into_socket( struct sock *sock, struct sock *acceptsock )
+ {
+     union unix_sockaddr unix_addr;
+@@ -2768,6 +2832,9 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+              * sufficient. */
+             ret = connect( unix_fd, &unix_addr.addr, unix_len );
+         }
++        if (ret < 0 && errno == EISCONN && sock->state == SOCK_UNCONNECTED && is_tcp_socket( sock ) &&
++            silver_new_unix_socket( sock ))
++            ret = connect( unix_fd, &unix_addr.addr, unix_len );
+ 
+         if (ret < 0 && errno == EACCES && sock->state == SOCK_CONNECTIONLESS && unix_addr.addr.sa_family == AF_INET)
+         {
+@@ -2794,8 +2861,8 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+             return;
+         }
+ 
+-        /* a connected or connecting socket can no longer be accepted into */
+-        allow_fd_caching( sock->fd );
++        /* a connected socket can no longer be accepted into, and it stays the one it is */
++        if (!ret || !is_tcp_socket( sock )) allow_fd_caching( sock->fd );
+ 
+         unix_len = sizeof(unix_addr);
+         getsockname( unix_fd, &unix_addr.addr, &unix_len );
+@@ -3153,6 +3220,8 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+         unix_len = sizeof(bind_addr);
+         if (!getsockname( unix_fd, &bind_addr.addr, &unix_len ))
+         {
++            sock->own_addr = bind_addr;
++            sock->own_addr_len = unix_len;
+             /* store the interface or magic loopback address instead of the
+              * actual unix address */
+             if (bind_addr.addr.sa_family == AF_INET)

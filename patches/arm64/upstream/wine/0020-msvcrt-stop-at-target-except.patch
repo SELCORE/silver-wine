@@ -1,0 +1,46 @@
+msvcrt: Stop at the target __except record when unwinding in __C_specific_handler
+from https://github.com/wine-mirror/wine 91c8ca4b612e0596cbde52c0034a9bf2fde23a87 (after 12.0-rc2), lgpl-2.1-or-later. as it is, without its tests. the same for the copy in the c runtime
+---
+diff --git a/dlls/msvcrt/except.c b/dlls/msvcrt/except.c
+index b70d74e..5f71fa3 100644
+--- a/dlls/msvcrt/except.c
++++ b/dlls/msvcrt/except.c
+@@ -1126,7 +1126,11 @@ EXCEPTION_DISPOSITION WINAPI __C_specific_handler( EXCEPTION_RECORD *rec, void *
+         {
+             if (pc < base + table->ScopeRecord[i].BeginAddress) continue;
+             if (pc >= base + table->ScopeRecord[i].EndAddress) continue;
+-            if (table->ScopeRecord[i].JumpTarget) continue;
++            if (table->ScopeRecord[i].JumpTarget)
++            {
++                if (dispatch->TargetPc == base + table->ScopeRecord[i].JumpTarget) break;
++                continue;
++            }
+ 
+             if (rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND &&
+                 dispatch->TargetPc >= base + table->ScopeRecord[i].BeginAddress &&
+@@ -1204,7 +1208,11 @@ EXCEPTION_DISPOSITION WINAPI __C_specific_handler( EXCEPTION_RECORD *rec, void *
+         {
+             if (pc < base + table->ScopeRecord[i].BeginAddress) continue;
+             if (pc >= base + table->ScopeRecord[i].EndAddress) continue;
+-            if (table->ScopeRecord[i].JumpTarget) continue;
++            if (table->ScopeRecord[i].JumpTarget)
++            {
++                if (dispatch->TargetPc == base + table->ScopeRecord[i].JumpTarget) break;
++                continue;
++            }
+ 
+             if (rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND &&
+                 dispatch->TargetPc >= base + table->ScopeRecord[i].BeginAddress &&
+@@ -1281,7 +1289,11 @@ EXCEPTION_DISPOSITION WINAPI __C_specific_handler( EXCEPTION_RECORD *rec, void *
+         {
+             if (pc < base + table->ScopeRecord[i].BeginAddress) continue;
+             if (pc >= base + table->ScopeRecord[i].EndAddress) continue;
+-            if (table->ScopeRecord[i].JumpTarget) continue;
++            if (table->ScopeRecord[i].JumpTarget)
++            {
++                if (dispatch->TargetIp == base + table->ScopeRecord[i].JumpTarget) break;
++                continue;
++            }
+ 
+             if (rec->ExceptionFlags & EXCEPTION_TARGET_UNWIND &&
+                 dispatch->TargetIp >= base + table->ScopeRecord[i].BeginAddress &&

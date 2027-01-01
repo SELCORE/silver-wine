@@ -1,0 +1,99 @@
+winemac: a game with amd frame generation is fast again at once after its window was hidden
+the cap for hidden windows (arm64_hidden_pacing) fills the average amd's frame generation spaces its frames by, and the game
+crawls for 10 to 18 s after coming back. it forgets that average after a gap of more than 0.1 s, so the first frame that can be
+seen again comes 150 ms after the last hidden one. WINE_SILVER_RETURN_GAP in ms, 0 = off. only matters with a driver that
+says amd to the game (apple's d3dmetal), not with the vulkan one. MEASURED with this code in made-up time
+(runtime/test/return-gap.sh in silver-palace-launcher): first 3 s at 41% of the speed before, 94 to 97% now. not built for
+arm64 or seen in a game yet
+---
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index a67da18..e6a131b 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1101,22 +1101,62 @@ static void silver_wait(uint64_t ns)
+     nanosleep(&ts, NULL);
+ }
+ 
+-static void silver_pace_hidden(CAMetalLayer *layer, uint64_t *last)
++/* Frame generation that spaces its frames by the average of the last ones stays slow for 10-18 s after the window
++ * was hidden, because the game waits for the frames it spaces. AMD's forgets the average after a gap of more than
++ * 0.1 s: the least time between the last hidden frame and the first one that can be seen. WINE_SILVER_RETURN_GAP
++ * in ms, 0 turns it off. */
++static uint64_t silver_return_gap(void)
++{
++    static uint64_t cached = UINT64_MAX;
++    uint64_t gap = __atomic_load_n(&cached, __ATOMIC_RELAXED);
++
++    if (gap == UINT64_MAX)
++    {
++        const char *s = getenv("WINE_SILVER_RETURN_GAP");
++        long ms = s && *s ? strtol(s, NULL, 10) : 150;
++
++        gap = ms > 0 && ms <= 1000 ? ms * 1000000ull : 0;
++        __atomic_store_n(&cached, gap, __ATOMIC_RELAXED);
++    }
++    return gap;
++}
++
++static BOOL silver_layer_hidden(CAMetalLayer *layer)
++{
++    id delegate = layer.delegate;
++    NSWindow *window = [delegate isKindOfClass:[NSView class]] ? [(NSView *)delegate window] : nil;
++
++    return [window isKindOfClass:[WineWindow class]] && [(WineWindow *)window silverPresentHidden];
++}
++
++/* held: frames in a row that waited for the cap. 3 are enough to slow the average down. */
++static void silver_pace_hidden(CAMetalLayer *layer, uint64_t *last, unsigned int *held)
+ {
+     uint64_t interval = silver_hidden_interval(), prev, now, due;
+-    id delegate;
+-    NSWindow *window;
++    unsigned int waited = __atomic_load_n(held, __ATOMIC_RELAXED);
+ 
+     if (!interval) return;
+     prev = __atomic_load_n(last, __ATOMIC_RELAXED);
+     now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+     due = prev + interval;
+-    if (prev && now < due)
++    if (prev && (now < due || waited))
+     {
+-        delegate = layer.delegate;
+-        window = [delegate isKindOfClass:[NSView class]] ? [(NSView *)delegate window] : nil;
+-        if ([window isKindOfClass:[WineWindow class]] && [(WineWindow *)window silverPresentHidden])
++        if (!silver_layer_hidden(layer))
++        {
++            if (waited >= 3)
++            {
++                due = prev + silver_return_gap();
++                while (now < due)
++                {
++                    silver_wait(due - now);
++                    now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++                }
++            }
++            if (waited) __atomic_store_n(held, 0, __ATOMIC_RELAXED);
++        }
++        else if (now < due)
+         {
++            if (waited < 3) __atomic_store_n(held, waited + 1, __ATOMIC_RELAXED);
+             while (now < due)
+             {
+                 silver_wait(due - now);
+@@ -1133,6 +1173,7 @@ static void silver_pace_hidden(CAMetalLayer *layer, uint64_t *last)
+ @implementation WineMetalLayer
+ {
+     uint64_t silverLastNext;  /* when the previous frame went on, for silver_pace_hidden */
++    unsigned int silverHeld;  /* frames in a row that waited there */
+ }
+ 
+     /* Extend [CAMetalLayer nextDrawable] so that a Metal layer outside Wine
+@@ -1144,7 +1185,7 @@ @implementation WineMetalLayer
+      */
+     - (id<CAMetalDrawable>) nextDrawable
+     {
+-        silver_pace_hidden(self, &silverLastNext);
++        silver_pace_hidden(self, &silverLastNext, &silverHeld);
+ 
+         if ([self.delegate isKindOfClass:[WineMetalView class]])
+         {

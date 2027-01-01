@@ -1,0 +1,426 @@
+kk: count how a frame is split into encoders (KK_PASS_STATS=10)
+
+off by default. a line every n seconds with the render and compute encoders of an average frame, what they load and store, and
+how many render encoders had the same targets as the one before with nothing between. to see what is worth merging, before
+anyone writes that
+
+---
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 83b09b950055..fa72af382e17 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -130,8 +130,10 @@ end_recording(struct kk_cmd_buffer *cmd, bool flush_ts_resolves)
+     * from a stage to itself, which are in no dependency chain. Start a new
+     * compute encoder, which flushes it. */
+    if ((cmd->barrier.pending.after & enabled_stages) != 0u &&
+-       (cmd->barrier.pending.before & enabled_stages) != 0u)
++       (cmd->barrier.pending.before & enabled_stages) != 0u) {
++      cmd->passes.counts.barrier_only++;
+       cs_get_compute(cmd);
++   }
+ 
+    cs_end(cmd);
+    /* Timestamp resolves are encoded only from vkEndCommandBuffer, after the
+@@ -319,6 +321,7 @@ kk_BeginCommandBuffer(VkCommandBuffer commandBuffer,
+    cmd->one_time_submit =
+       pBeginInfo->flags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    cmd->loop_shaders.count = 0u;
++   memset(&cmd->passes, 0, sizeof(cmd->passes));
+ 
+    /* vk_command_buffer_begin will reset the command buffer meaning the
+     * allocator may be returned to the pool. Request a new one. */
+@@ -647,6 +650,7 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+       }
+    }
+    cmd->metal.cmd_buf_passes++;
++   kk_passes_render(cmd);
+ 
+    cmd->metal.render = mtl_new_render_command_encoder_with_descriptor(
+       cmd->metal.cmd_buf, state->render_pass_descriptor);
+@@ -861,6 +865,7 @@ cs_get_compute_no_query_flush(struct kk_cmd_buffer *cmd)
+    }
+ 
+    if (cmd->metal.compute == NULL) {
++      kk_passes_compute(cmd);
+       cmd->metal.compute = mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
+       cmd->metal.cmd_buf_used = true;
+       kk_ts_run_end(cmd);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 553426acb093..3c7f2c8daec1 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -173,6 +173,8 @@ struct kk_rendering_state {
+    bool loads_attachments;
+    /* The pass began at vkCmdBeginCustomResolveEXT. */
+    bool custom_resolve;
++   /* An encoder of the pass has started (kk_passes_render). */
++   bool had_encoder;
+ };
+ 
+ /* Dirty tracking bits for state not tracked by vk_dynamic_graphics_state or
+@@ -357,6 +359,7 @@ struct kk_loop_shaders {
+ struct kk_cmd_buffer {
+    struct vk_command_buffer vk;
+    struct kk_loop_shaders loop_shaders;
++   struct kk_passes passes;
+ 
+    struct {
+       mtl_command_allocator *allocator;
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 1a433d17d673..0252e93c7cea 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -430,6 +430,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    kk_compile_queue_init(dev);
+    kk_lazy_init(dev);
++   kk_passes_init(dev);
+ 
+    /* We need to initialize the device residency set before any bo is created. */
+    simple_mtx_init(&dev->residency_set.mutex, mtx_plain);
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index c18b5c97295d..b5ef07fe3ec2 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -12,6 +12,7 @@
+ 
+ #include "kk_compile_queue.h"
+ #include "kk_lazy.h"
++#include "kk_passes.h"
+ #include "kk_query_table.h"
+ #include "kk_queue.h"
+ 
+@@ -90,6 +91,7 @@ struct kk_device {
+ 
+    struct kk_compile_queue compile_queue;
+    struct kk_lazy_queue lazy;
++   struct kk_device_passes passes;
+ 
+    /* Dispatch table exposed to the user. Required since we need to record all
+     * commands due to Metal limitations */
+diff --git a/src/kosmickrisp/vulkan/kk_passes.c b/src/kosmickrisp/vulkan/kk_passes.c
+new file mode 100644
+index 000000000000..b6423d1c6431
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_passes.c
+@@ -0,0 +1,192 @@
++/*
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "kk_passes.h"
++
++#include "kk_cmd_buffer.h"
++#include "kk_device.h"
++#include "kk_image_view.h"
++
++#include "vk_format.h"
++
++#include "util/hash_table.h"
++#include "util/log.h"
++#include "util/os_time.h"
++#include "util/timespec.h"
++#include "util/u_debug.h"
++
++DEBUG_GET_ONCE_NUM_OPTION(kk_pass_stats, "KK_PASS_STATS", 0)
++
++void
++kk_passes_init(struct kk_device *dev)
++{
++   dev->passes.period_ns =
++      CLAMP(debug_get_option_kk_pass_stats(), 0, 3600) * NSEC_PER_SEC;
++   dev->passes.start_ns = os_time_get_nano();
++}
++
++static void
++kk_passes_add_target(const struct kk_rendering_state *render,
++                     const struct kk_attachment *att, bool load_all,
++                     struct kk_pass_targets *targets)
++{
++   const struct kk_image_view *iview = att->iview;
++   if (!iview)
++      return;
++
++   const uint64_t key[3] = {
++      (uintptr_t)iview->vk.image,
++      ((uint64_t)iview->vk.base_mip_level << 32) |
++         iview->vk.base_array_layer,
++      ((uint64_t)iview->vk.layer_count << 32) | iview->vk.aspects,
++   };
++   targets->hash = _mesa_hash_data(key, sizeof(key)) + 31u * targets->hash;
++
++   const uint64_t size_B = (uint64_t)render->area.extent.width *
++                           render->area.extent.height *
++                           MAX2(render->layer_count, 1u) *
++                           MAX2(iview->vk.image->samples, 1u) *
++                           vk_format_get_blocksize(iview->vk.format);
++   if (load_all || att->load_op == VK_ATTACHMENT_LOAD_OP_LOAD)
++      targets->load_B += size_B;
++   if (render->force_attachment_store ||
++       att->store_op == VK_ATTACHMENT_STORE_OP_STORE)
++      targets->store_B += size_B;
++}
++
++void
++kk_passes_render(struct kk_cmd_buffer *cmd)
++{
++   struct kk_passes *p = &cmd->passes;
++   struct kk_rendering_state *render = &cmd->state.gfx.render;
++   const bool split = render->had_encoder;
++
++   if (!kk_cmd_buffer_device(cmd)->passes.period_ns)
++      return;
++
++   struct kk_pass_targets targets = {
++      .width = render->area.extent.width,
++      .height = render->area.extent.height,
++   };
++   const bool load_all = split || !render->rendering_to_whole_framebuffer ||
++                         (render->flags & VK_RENDERING_RESUMING_BIT);
++   for (uint32_t i = 0u; i < render->color_att_count; i++)
++      kk_passes_add_target(render, &render->color_att[i], load_all, &targets);
++   kk_passes_add_target(render, &render->depth_att, load_all, &targets);
++   if (render->stencil_att.iview != render->depth_att.iview)
++      kk_passes_add_target(render, &render->stencil_att, load_all, &targets);
++
++   if (p->counts.render == 0u) {
++      p->first = targets;
++      p->first_after_compute = p->compute_since;
++   } else if (p->compute_since) {
++      p->counts.after_compute++;
++   } else if (targets.hash == p->last.hash) {
++      p->counts.same_targets++;
++      p->counts.same_B += targets.load_B + p->last.store_B;
++   } else if ((cmd->barrier.pending.before | cmd->barrier.pending.after) &
++              ~(uint32_t)MTL_STAGE_FRAGMENT) {
++      p->counts.barrier++;
++   } else {
++      p->counts.no_barrier++;
++   }
++
++   p->counts.render++;
++   p->counts.splits += split;
++   p->counts.suspended += !!(render->flags & VK_RENDERING_RESUMING_BIT);
++   p->counts.with_load += targets.load_B != 0u;
++   p->counts.load_B += targets.load_B;
++   p->counts.store_B += targets.store_B;
++   p->last = targets;
++   p->compute_since = false;
++   render->had_encoder = true;
++}
++
++void
++kk_passes_compute(struct kk_cmd_buffer *cmd)
++{
++   cmd->passes.counts.compute++;
++   cmd->passes.compute_since = true;
++}
++
++void
++kk_passes_submit(struct kk_device *dev, const struct kk_cmd_buffer *cmd,
++                 bool presents)
++{
++   struct kk_passes *all = &dev->passes.passes;
++   const struct kk_passes *p = &cmd->passes;
++   const struct kk_pass_counts *c = &p->counts;
++
++   if (!dev->passes.period_ns)
++      return;
++
++   dev->passes.frames += presents;
++   all->counts.cmd_buffers++;
++   all->counts.compute += c->compute;
++   all->counts.barrier_only += c->barrier_only;
++   all->counts.splits += c->splits;
++   all->counts.suspended += c->suspended;
++   all->counts.same_targets += c->same_targets;
++   all->counts.no_barrier += c->no_barrier;
++   all->counts.barrier += c->barrier;
++   all->counts.after_compute += c->after_compute;
++   all->counts.with_load += c->with_load;
++   all->counts.load_B += c->load_B;
++   all->counts.store_B += c->store_B;
++   all->counts.same_B += c->same_B;
++
++   if (c->render == 0u) {
++      all->compute_since |= p->compute_since;
++      return;
++   }
++
++   /* The first render encoder comes after the last one of the command buffer
++    * before, whose barriers are not known here. */
++   if (all->compute_since || p->first_after_compute) {
++      all->counts.after_compute++;
++   } else if (all->last.hash == p->first.hash) {
++      all->counts.same_targets++;
++      all->counts.same_B += p->first.load_B + all->last.store_B;
++   } else {
++      all->counts.barrier++;
++   }
++   all->counts.render += c->render;
++   all->last = p->last;
++   all->compute_since = p->compute_since;
++}
++
++void
++kk_passes_submit_end(struct kk_device *dev)
++{
++   struct kk_device_passes *d = &dev->passes;
++   if (!d->period_ns)
++      return;
++
++   d->submits++;
++   const int64_t now_ns = os_time_get_nano();
++   if (now_ns - d->start_ns < d->period_ns)
++      return;
++
++   const struct kk_pass_counts *c = &d->passes.counts;
++   const double frames = MAX2(d->frames, 1u);
++   mesa_logi("kk: passes: %u frames in %.1f s, each has %.1f submits, %.1f "
++             "command buffers, %.1f compute (%.1f only for a last barrier) and "
++             "%.1f render encoders. Render: "
++             "%.1f same targets as before, %.1f no barrier, %.1f barrier, "
++             "%.1f after compute; %.1f splits, %.1f resumed; %.1f load, %.1f "
++             "MB loaded, %.1f MB stored, %.1f MB of it for the same targets",
++             d->frames, (now_ns - d->start_ns) / 1e9, d->submits / frames,
++             c->cmd_buffers / frames, c->compute / frames,
++             c->barrier_only / frames, c->render / frames,
++             c->same_targets / frames, c->no_barrier / frames,
++             c->barrier / frames, c->after_compute / frames,
++             c->splits / frames, c->suspended / frames, c->with_load / frames,
++             c->load_B / frames / 1e6, c->store_B / frames / 1e6,
++             c->same_B / frames / 1e6);
++
++   memset(&d->passes.counts, 0, sizeof(d->passes.counts));
++   d->frames = 0u;
++   d->submits = 0u;
++   d->start_ns = now_ns;
++}
+diff --git a/src/kosmickrisp/vulkan/kk_passes.h b/src/kosmickrisp/vulkan/kk_passes.h
+new file mode 100644
+index 000000000000..b3cd6990e1d8
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_passes.h
+@@ -0,0 +1,80 @@
++/*
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef KK_PASSES_H
++#define KK_PASSES_H 1
++
++#include "kk_private.h"
++
++#include <stdbool.h>
++#include <stdint.h>
++
++struct kk_cmd_buffer;
++struct kk_device;
++
++/* KK_PASS_STATS=10 logs every 10 seconds how an average frame is split into
++ * encoders, and how many of the render encoders could have gone on in the one
++ * before them. */
++struct kk_pass_counts {
++   uint32_t cmd_buffers;
++   uint32_t compute;
++   /* Started at the end of a command buffer, only for a barrier */
++   uint32_t barrier_only;
++   uint32_t render;
++   /* A render pass that went on in another encoder */
++   uint32_t splits;
++   uint32_t suspended;
++   /* By what came between the render encoder and the one before it: the same
++    * targets and no other work, other targets and no barrier but the one that
++    * keeps passes in order, a barrier, compute work. */
++   uint32_t same_targets;
++   uint32_t no_barrier;
++   uint32_t barrier;
++   uint32_t after_compute;
++   uint32_t with_load;
++   uint64_t load_B;
++   uint64_t store_B;
++   /* What the encoders in same_targets load, and the ones before store */
++   uint64_t same_B;
++};
++
++struct kk_pass_targets {
++   uint64_t hash;
++   uint32_t width;
++   uint32_t height;
++   uint64_t load_B;
++   uint64_t store_B;
++};
++
++struct kk_passes {
++   struct kk_pass_counts counts;
++   struct kk_pass_targets first;
++   struct kk_pass_targets last;
++   /* Compute work before the first render encoder and after the last */
++   bool first_after_compute;
++   bool compute_since;
++};
++
++struct kk_device_passes {
++   /* 0 without KK_PASS_STATS */
++   int64_t period_ns;
++   int64_t start_ns;
++   uint32_t frames;
++   uint32_t submits;
++   struct kk_passes passes;
++};
++
++void kk_passes_init(struct kk_device *dev);
++
++/* Right before a render or a compute encoder starts, with its barriers still
++ * pending */
++void kk_passes_render(struct kk_cmd_buffer *cmd);
++void kk_passes_compute(struct kk_cmd_buffer *cmd);
++
++/* With the lock of kk_queue_submit held */
++void kk_passes_submit(struct kk_device *dev, const struct kk_cmd_buffer *cmd,
++                      bool presents);
++void kk_passes_submit_end(struct kk_device *dev);
++
++#endif /* KK_PASSES_H */
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 6d529fd5e79d..5b8101d67dc7 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -485,6 +485,7 @@ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+    if (result != VK_SUCCESS)
+       goto release;
+ 
++   kk_passes_submit(kk_queue_device(queue), rerecord, cmd->drawable != NULL);
+    if (!kk_cmd_buffer_has_work(rerecord))
+       goto release;
+ 
+@@ -899,6 +900,7 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+          if (result != VK_SUCCESS)
+             return result;
+       } else if (kk_cmd_buffer_has_work(cmd_buffer)) {
++         kk_passes_submit(dev, cmd_buffer, cmd_buffer->drawable != NULL);
+          if (!kk_queue_gather_cmd_bufs(queue, cmd_buffer))
+             return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
+          mtx_lock(&queue->mutex);
+@@ -931,6 +933,8 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+       kk_sync_timeline_set_pending(sync, signal->signal_value);
+    }
+ 
++   kk_passes_submit_end(dev);
++
+    return VK_SUCCESS;
+ }
+ 
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 02e402e5af6e..bf17d7ba62a4 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -71,6 +71,8 @@ kk_files = files(
+   'kk_compile_queue.c',
+   'kk_lazy.h',
+   'kk_lazy.c',
++  'kk_passes.h',
++  'kk_passes.c',
+   'kk_debug.h',
+   'kk_debug.c',
+   'kk_descriptor_set_layout.h',

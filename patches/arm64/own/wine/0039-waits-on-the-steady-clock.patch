@@ -1,0 +1,217 @@
+ntdll, win32u, server: the other waits end on time, and do not follow the system clock
+0008 only covers the waits of msync. condition variables, WaitOnAddress, critical sections, timeSetEvent, waitable timers and
+WM_TIMER still ended up to 2 ms late on macos: they ask for a fifth less now and wait again for what is left. all of these,
+MsgWaitForMultipleObjects and the waits of the thread pool counted a relative timeout on the system clock, so a clock that was
+set back kept them waiting for that long, and one set ahead ended them at once. they use the monotonic clock.
+MEASURED on a linux build of this wine with ci-clock.sh of silver-palace-launcher: 12 of 51 rows wrong before, 0 after. the
+2 ms part is only measured on the mac with the normal silver wine (2.1 ms late, then 0.1), not here yet (sp-late.c)
+---
+diff --git a/dlls/ntdll/threadpool.c b/dlls/ntdll/threadpool.c
+index 2b0509f..529290f 100644
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -1324,6 +1324,19 @@ static void tp_timerqueue_unlock( struct threadpool_object *timer )
+     RtlLeaveCriticalSection( &timerqueue.cs );
+ }
+ 
++/* The moment of the monotonic clock for a wait's timeout, which is a time from now or a moment of the
++ * system clock. That one can be set back while the wait goes on. */
++static ULONGLONG get_wait_deadline( LONGLONG timeout )
++{
++    LARGE_INTEGER now, system;
++
++    NtQueryPerformanceCounter( &now, NULL );
++    if (timeout < 0) return now.QuadPart - timeout;
++    if (timeout == MAXLONGLONG) return timeout;
++    NtQuerySystemTime( &system );
++    return timeout > system.QuadPart ? now.QuadPart + (timeout - system.QuadPart) : now.QuadPart;
++}
++
+ /***********************************************************************
+  *           waitqueue_thread_proc    (internal)
+  */
+@@ -1345,7 +1358,7 @@ static void CALLBACK waitqueue_thread_proc( void *param )
+ 
+     for (;;)
+     {
+-        NtQuerySystemTime( &now );
++        NtQueryPerformanceCounter( &now, NULL );
+         timeout.QuadPart = MAXLONGLONG;
+         num_handles = 0;
+ 
+@@ -1410,6 +1423,7 @@ static void CALLBACK waitqueue_thread_proc( void *param )
+              * that was removed or changed before it looks at the objects. */
+             handles[0] = bucket->update_event;
+             RtlLeaveCriticalSection( &waitqueue.cs );
++            if (timeout.QuadPart != MAXLONGLONG) timeout.QuadPart = now.QuadPart - timeout.QuadPart;
+             status = NtWaitForMultipleObjects( num_handles + 1, handles, WaitAny, bucket->alertable, &timeout );
+             RtlEnterCriticalSection( &waitqueue.cs );
+ 
+@@ -3221,13 +3235,7 @@ VOID WINAPI TpSetWait( TP_WAIT *wait, HANDLE handle, LARGE_INTEGER *timeout )
+         /* Convert relative timeout to absolute timestamp. */
+         if (handle && timeout)
+         {
+-            timestamp = timeout->QuadPart;
+-            if ((LONGLONG)timestamp < 0)
+-            {
+-                LARGE_INTEGER now;
+-                NtQuerySystemTime( &now );
+-                timestamp = now.QuadPart - timestamp;
+-            }
++            timestamp = get_wait_deadline( timeout->QuadPart );
+         }
+ 
+         /* Add wait object back into one of the queues. */
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 8a73f3f..b6f7d66 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -3816,13 +3816,17 @@ NTSTATUS WINAPI NtAlertThreadByThreadId( HANDLE tid )
+ 
+ 
+ #if defined(USE_FUTEX) || defined(HAVE_KQUEUE)
+-static LONGLONG get_absolute_timeout( const LARGE_INTEGER *timeout )
++/* a relative timeout counts on the monotonic clock, as on Windows (the system clock can be set back), marked by the top bit of
++ * the deadline */
++#define SILVER_MONO_DEADLINE 0x8000000000000000ull
++
++static ULONGLONG get_absolute_timeout( const LARGE_INTEGER *timeout )
+ {
+     LARGE_INTEGER now;
+ 
+     if (timeout->QuadPart >= 0) return timeout->QuadPart;
+-    NtQuerySystemTime( &now );
+-    return now.QuadPart - timeout->QuadPart;
++    NtQueryPerformanceCounter( &now, NULL );
++    return (now.QuadPart - timeout->QuadPart) | SILVER_MONO_DEADLINE;
+ }
+ 
+ static LONGLONG update_timeout( ULONGLONG end )
+@@ -3830,8 +3834,9 @@ static LONGLONG update_timeout( ULONGLONG end )
+     LARGE_INTEGER now;
+     LONGLONG timeleft;
+ 
+-    NtQuerySystemTime( &now );
+-    timeleft = end - now.QuadPart;
++    if (end & SILVER_MONO_DEADLINE) NtQueryPerformanceCounter( &now, NULL );
++    else NtQuerySystemTime( &now );
++    timeleft = (end & ~SILVER_MONO_DEADLINE) - now.QuadPart;
+     if (timeleft < 0) timeleft = 0;
+     return timeleft;
+ }
+@@ -3894,11 +3899,19 @@ NTSTATUS WINAPI NtWaitForAlertByThreadId( const void *address, const LARGE_INTEG
+         while (!InterlockedExchange( futex, 0 ))
+ #endif
+         {
++            BOOL early = FALSE;
++
+             if (timeout)
+             {
+                 LONGLONG timeleft = update_timeout( end );
+                 struct timespec timespec;
+ 
++#ifdef __APPLE__
++                /* macOS ends this late by up to a quarter of its length, 2 ms at most (timer coalescing): ask for that much
++                 * less, then wait for what is left */
++                if ((early = timeleft > 3000 && timeleft <= 400000))
++                    timeleft -= timeleft >= 100000 ? 20000 : timeleft / 5;
++#endif
+                 timespec.tv_sec = timeleft / (ULONGLONG)TICKSPERSEC;
+                 timespec.tv_nsec = (timeleft % TICKSPERSEC) * 100;
+                 ret = futex_wait( futex, 0, &timespec );
+@@ -3906,7 +3919,7 @@ NTSTATUS WINAPI NtWaitForAlertByThreadId( const void *address, const LARGE_INTEG
+             else
+                 ret = futex_wait( futex, 0, NULL );
+ 
+-            if (ret == -1 && errno == ETIMEDOUT) return STATUS_TIMEOUT;
++            if (ret == -1 && errno == ETIMEDOUT && !early) return STATUS_TIMEOUT;
+         }
+ #ifdef __aarch64__
+         if (in_emulator && (alerts & TID_ALERT_FROM_PROGRAM)) data->deferred_alert = TRUE;
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 2bc51d3..9f9931e 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -3424,16 +3424,18 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+ {
+     struct thunk_lock_params params = {.dispatch.callback = thunk_lock_callback};
+     WAIT_TYPE type = flags & MWMO_WAITALL ? WaitAll : WaitAny;
+-    LARGE_INTEGER time, now, *abs;
++    LARGE_INTEGER time, now, *left;
++    LONGLONG deadline = 0;
+     void *ret_ptr;
+     ULONG ret_len;
+     HANDLE event;
+     DWORD ret;
+ 
+-    if ((abs = get_nt_timeout( &time, timeout )))
++    /* on the monotonic clock, the system clock can be set back */
++    if ((left = get_nt_timeout( &time, timeout )))
+     {
+-        NtQuerySystemTime( &now );
+-        abs->QuadPart = now.QuadPart - abs->QuadPart;
++        NtQueryPerformanceCounter( &now, NULL );
++        deadline = now.QuadPart - left->QuadPart;
+     }
+ 
+     if (!KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len ) &&
+@@ -3446,7 +3448,15 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+     process_driver_events( QS_ALLINPUT, wake_mask, changed_mask );
+     if (!(changed_mask & QS_SMRESULT) && (event = get_user_thread_info()->idle_event)) NtSetEvent( event, NULL );
+ 
+-    do ret = NtWaitForMultipleObjects( count, handles, type, !!(flags & MWMO_ALERTABLE), abs );
++    do
++    {
++        if (left)
++        {
++            NtQueryPerformanceCounter( &now, NULL );
++            left->QuadPart = min( now.QuadPart - deadline, 0 );
++        }
++        ret = NtWaitForMultipleObjects( count, handles, type, !!(flags & MWMO_ALERTABLE), left );
++    }
+     while (ret == count - 1 && !process_driver_events( QS_ALLINPUT, wake_mask, changed_mask ));
+ 
+     if (HIWORD(ret)) /* is it an error code? */
+diff --git a/server/fd.c b/server/fd.c
+index f87de4a..8dca388 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -843,6 +843,7 @@ static void remove_poll_user( struct fd *fd, int user )
+ static int get_next_timeout( struct timespec *ts )
+ {
+     timeout_t ret = user_shared_data ? user_shared_data_timeout : -1;
++    timeout_t next = -1;  /* the next timer, without the regular update of the shared data */
+ 
+     if (!list_empty( &abs_timeout_list ) || !list_empty( &rel_timeout_list ))
+     {
+@@ -890,6 +891,7 @@ static int get_next_timeout( struct timespec *ts )
+             timeout_t diff = timeout->when - current_time;
+             if (diff < 0) diff = 0;
+             if (ret == -1 || diff < ret) ret = diff;
++            next = diff;
+         }
+ 
+         if ((ptr = list_head( &rel_timeout_list )) != NULL)
+@@ -898,9 +900,22 @@ static int get_next_timeout( struct timespec *ts )
+             timeout_t diff = -timeout->when - monotonic_time;
+             if (diff < 0) diff = 0;
+             if (ret == -1 || diff < ret) ret = diff;
++            if (next == -1 || diff < next) next = diff;
+         }
+     }
+ 
++#ifdef __APPLE__
++    /* macOS ends a kevent() late by up to a quarter of its length, 2 ms at most (timer coalescing): wake up early, the main
++     * loop then waits for the rest */
++    if (next > 3000 && next <= 400000)
++    {
++        next -= next > 100000 ? 20000 : next / 5;
++        if (next < ret || ret == -1) ret = next;
++    }
++#else
++    (void)next;
++#endif
++
+     /* infinite */
+     if (ret == -1) return -1;
+ 

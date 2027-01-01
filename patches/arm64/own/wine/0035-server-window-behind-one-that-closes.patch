@@ -1,0 +1,22 @@
+server: a window put behind one that is being destroyed
+the other window was not in the list any more, so the list ended in nothing and the server went round for ever, and all of
+wine with it. MEASURED with sp-closewalk.c: old 4 of 14 wrong, new 0
+---
+diff --git a/server/window.c b/server/window.c
+index 47105b1..ce9d017 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -393,6 +393,13 @@ static int link_window( struct window *win, struct window *previous )
+         previous = WINPTR_TOP;  /* fallback to the HWND_TOP case */
+     }
+ 
++    /* a window that is being created or destroyed is not in the list, so nothing can go behind it */
++    if (previous != WINPTR_TOP && previous != WINPTR_BOTTOM && previous != WINPTR_TOPMOST && !previous->is_linked)
++    {
++        if (win->is_linked) return 0;
++        previous = WINPTR_TOP;
++    }
++
+     old_prev = win->is_linked ? win->entry.prev : NULL;
+     list_remove( &win->entry );  /* unlink it from the previous location */
+     win->is_linked = 1;

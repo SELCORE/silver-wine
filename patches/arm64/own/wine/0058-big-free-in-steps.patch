@@ -1,0 +1,90 @@
+ntdll: a big free lets the other threads in between
+silver_big_free of the x86_64 wine. one VirtualFree or decommit held the process's memory lock until the kernel was done: on the M5 every other thread's alloc and query waited 24 ms for 1 GB, 4 ms for 256 MB (sp-bigfree.c). in steps of 4 MB now, others get in every millisecond. linux build: 13-17 ms -> 2.5-6 ms, sp-memstorm 40 s clean
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 51606a40..dbf7efaf 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -6019,6 +6019,53 @@ NTSTATUS WINAPI NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE_T *s
+ }
+ 
+ 
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-big-free v1: free or decommit all but the last
++ * step of a big range, and let the other threads at virtual_mutex every millisecond. Returns FALSE when the view is not
++ * what it was any more, then another thread has freed it meanwhile. virtual_mutex must be held by caller. */
++static BOOL silver_free_steps( struct file_view *view, char **base, size_t *size, ULONG type, sigset_t *sigset )
++{
++    static const size_t step = 0x400000;
++    char *view_base = view->base;
++    size_t view_size = view->size;
++    struct timespec start, now;
++
++    /* only plain memory: the others have rules for a partial free */
++    if (view->protect & (VPROT_WRITEWATCH | VPROT_PLACEHOLDER | VPROT_ARM64EC)) return TRUE;
++    if (type == MEM_RELEASE && *size != view_size) return TRUE;
++
++    clock_gettime( CLOCK_MONOTONIC, &start );
++    while (*size > step)
++    {
++        if (type == MEM_RELEASE)
++        {
++            char *from = ROUND_ADDR( *base + *size - 1, step - 1 );
++
++            if (from <= *base) break;
++            if (free_pages( view, from, *base + *size - from )) break;
++            *size = view_size = from - *base;
++        }
++        else
++        {
++            char *to = ROUND_ADDR( *base + step, step - 1 );
++
++            if (decommit_pages( view, *base, to - *base )) break;
++            *size -= to - *base;
++            *base = to;
++        }
++        clock_gettime( CLOCK_MONOTONIC, &now );
++        if ((now.tv_sec - start.tv_sec) * 1000000000ll + now.tv_nsec - start.tv_nsec < 1000000) continue;
++        server_leave_uninterrupted_section( &virtual_mutex, sigset );
++        usleep( 50 );  /* without it this thread has the lock again before a waiting one is awake */
++        server_enter_uninterrupted_section( &virtual_mutex, sigset );
++        clock_gettime( CLOCK_MONOTONIC, &start );
++        if (!(view = find_view( view_base, 0 )) || view->base != view_base || view->size != view_size ||
++            !is_view_valloc( view ))
++            return FALSE;
++    }
++    return TRUE;
++}
++
++
+ /***********************************************************************
+  *             NtFreeVirtualMemory   (NTDLL.@)
+  *             ZwFreeVirtualMemory   (NTDLL.@)
+@@ -6081,12 +6128,24 @@ NTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *si
+     else switch (type)
+     {
+     case MEM_DECOMMIT:
+-        status = decommit_pages( view, base, size );
+-        break;
+     case MEM_RELEASE:
+-        if (!size) size = view->size;
+-        status = free_pages( view, base, size );
++    {
++        char *rest = base;
++        size_t rest_size;
++
++        if (!size && type == MEM_RELEASE) size = view->size;
++        rest_size = size ? size : view->size;
++        if (!silver_free_steps( view, &rest, &rest_size, type, &sigset ))
++        {
++            /* of two threads that release the same memory only one may hear that it did */
++            if (type == MEM_RELEASE) status = STATUS_MEMORY_NOT_ALLOCATED;
++            break;
++        }
++        view = find_view( rest, 0 );
++        if (type == MEM_RELEASE) status = free_pages( view, rest, rest_size );
++        else status = decommit_pages( view, rest, rest_size );
+         break;
++    }
+     case MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER:
+         status = free_pages_preserve_placeholder( view, base, size );
+         break;

@@ -1,0 +1,159 @@
+avrt, faudio: the threads that feed the sound go first
+silver_audio_first of the x86_64 wine. AvSetMmThreadCharacteristics did nothing and xaudio2's mixing thread ran like any other, so with all cores busy the sound came late. linux, full load: 86-108 late wake-ups before, 0 after. WINE_SILVER_AUDIO_PRIO=0 turns it off
+---
+diff --git a/dlls/avrt/main.c b/dlls/avrt/main.c
+index 68af35c8..4019c0a9 100644
+--- a/dlls/avrt/main.c
++++ b/dlls/avrt/main.c
+@@ -27,6 +27,57 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(avrt);
+ 
++/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-audio-first v1: a thread that asks for an audio task runs at
++ * the priority of wine's own sound threads until it gives the task back */
++struct silver_task
++{
++    struct silver_task *next;
++    DWORD tid;
++    int before;     /* the thread's priority before, or THREAD_PRIORITY_ERROR_RETURN for a task that raises nothing */
++};
++static struct silver_task *silver_tasks;
++static CRITICAL_SECTION silver_cs;
++static CRITICAL_SECTION_DEBUG silver_cs_debug =
++{
++    0, 0, &silver_cs,
++    { &silver_cs_debug.ProcessLocksList, &silver_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": silver_cs") }
++};
++static CRITICAL_SECTION silver_cs = { &silver_cs_debug, -1, 0, 0, 0, 0 };
++static LONG silver_last_index;
++
++static BOOL silver_audio_task(const WCHAR *name)
++{
++    static const WCHAR *const names[] = { L"Audio", L"Pro Audio", L"Capture", L"Playback", L"Low Latency" };
++    WCHAR off[2];
++    unsigned int i;
++
++    if (GetEnvironmentVariableW(L"WINE_SILVER_AUDIO_PRIO", off, 2) == 1 && off[0] == '0') return FALSE;
++    for (i = 0; i < ARRAY_SIZE(names); i++) if (!lstrcmpiW(name, names[i])) return TRUE;
++    return FALSE;
++}
++
++static HANDLE silver_start_task(BOOL audio, DWORD *index)
++{
++    struct silver_task *task;
++
++    if (!(task = malloc(sizeof(*task))))
++    {
++        SetLastError(ERROR_OUTOFMEMORY);
++        return NULL;
++    }
++    task->tid = GetCurrentThreadId();
++    task->before = audio ? GetThreadPriority(GetCurrentThread()) : THREAD_PRIORITY_ERROR_RETURN;
++    if (task->before != THREAD_PRIORITY_ERROR_RETURN)
++        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
++    EnterCriticalSection(&silver_cs);
++    task->next = silver_tasks;
++    silver_tasks = task;
++    LeaveCriticalSection(&silver_cs);
++    if (!*index) *index = InterlockedIncrement(&silver_last_index);
++    return task;
++}
++
+ static inline WCHAR *strdupAW(const char *src)
+ {
+     int len;
+@@ -56,7 +107,7 @@ HANDLE WINAPI AvSetMmThreadCharacteristicsA(const char *name, DWORD *index)
+ 
+ HANDLE WINAPI AvSetMmThreadCharacteristicsW(const WCHAR *name, DWORD *index)
+ {
+-    FIXME("(%s,%p): stub\n", debugstr_w(name), index);
++    TRACE("(%s,%p)\n", debugstr_w(name), index);
+ 
+     if (!name)
+     {
+@@ -70,7 +121,7 @@ HANDLE WINAPI AvSetMmThreadCharacteristicsW(const WCHAR *name, DWORD *index)
+         return NULL;
+     }
+ 
+-    return (HANDLE)0x12345678;
++    return silver_start_task(silver_audio_task(name), index);
+ }
+ 
+ BOOL WINAPI AvQuerySystemResponsiveness(HANDLE AvrtHandle, ULONG *value)
+@@ -81,7 +132,29 @@ BOOL WINAPI AvQuerySystemResponsiveness(HANDLE AvrtHandle, ULONG *value)
+ 
+ BOOL WINAPI AvRevertMmThreadCharacteristics(HANDLE AvrtHandle)
+ {
+-    FIXME("(%p): stub\n", AvrtHandle);
++    struct silver_task **ptr, *task = NULL;
++
++    TRACE("(%p)\n", AvrtHandle);
++
++    EnterCriticalSection(&silver_cs);
++    for (ptr = &silver_tasks; *ptr; ptr = &(*ptr)->next)
++    {
++        /* only the thread itself can give it back, as on windows */
++        if (*ptr != AvrtHandle || (*ptr)->tid != GetCurrentThreadId()) continue;
++        task = *ptr;
++        *ptr = task->next;
++        break;
++    }
++    LeaveCriticalSection(&silver_cs);
++    if (!task)
++    {
++        SetLastError(ERROR_INVALID_HANDLE);
++        return FALSE;
++    }
++    /* leave it alone when the program has set another one meanwhile */
++    if (task->before != THREAD_PRIORITY_ERROR_RETURN && GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_TIME_CRITICAL)
++        SetThreadPriority(GetCurrentThread(), task->before);
++    free(task);
+     return TRUE;
+ }
+ 
+@@ -117,9 +190,9 @@ HANDLE WINAPI AvSetMmMaxThreadCharacteristicsA(const char *task1, const char *ta
+ 
+ HANDLE WINAPI AvSetMmMaxThreadCharacteristicsW(const WCHAR *task1, const WCHAR *task2, DWORD *index)
+ {
+-    FIXME("(%s,%s,%p): stub\n", debugstr_w(task1), debugstr_w(task2), index);
++    TRACE("(%s,%s,%p)\n", debugstr_w(task1), debugstr_w(task2), index);
+ 
+-    if (!task1 || task2)
++    if (!task1)
+     {
+         SetLastError(ERROR_INVALID_TASK_NAME);
+         return NULL;
+@@ -131,5 +204,5 @@ HANDLE WINAPI AvSetMmMaxThreadCharacteristicsW(const WCHAR *task1, const WCHAR *
+         return NULL;
+     }
+ 
+-    return (HANDLE)0x12345678;
++    return silver_start_task(silver_audio_task(task1) || (task2 && silver_audio_task(task2)), index);
+ }
+diff --git a/libs/faudio/src/FAudio_platform_win32.c b/libs/faudio/src/FAudio_platform_win32.c
+index a63efed0..841e3e79 100644
+--- a/libs/faudio/src/FAudio_platform_win32.c
++++ b/libs/faudio/src/FAudio_platform_win32.c
+@@ -158,6 +158,7 @@ static DWORD WINAPI FAudio_AudioClientThread(void *user)
+ 	UINT frames = 0, padding = 0;
+ 
+ 	FAudio_set_thread_name(__func__);
++	FAudio_PlatformThreadPriority(FAUDIO_THREAD_PRIORITY_HIGH);
+ 
+ 	hr = IAudioClient_GetService(
+ 		args->client,
+@@ -746,7 +747,12 @@ void FAudio_PlatformWaitThread(FAudioThread thread, int32_t *retval)
+ 
+ void FAudio_PlatformThreadPriority(FAudioThreadPriority priority)
+ {
+-	/* FIXME */
++	/* Silver Palace (runtime/build-wine.sh in silver-palace-launcher), silver-audio-first v1: the mixing thread has to
++	 * be in time whatever else runs */
++	WCHAR off[2];
++	if (GetEnvironmentVariableW(L"WINE_SILVER_AUDIO_PRIO", off, 2) == 1 && off[0] == '0') return;
++	SetThreadPriority(GetCurrentThread(), priority == FAUDIO_THREAD_PRIORITY_HIGH ? THREAD_PRIORITY_TIME_CRITICAL :
++			priority == FAUDIO_THREAD_PRIORITY_LOW ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_NORMAL);
+ }
+ 
+ uint64_t FAudio_PlatformGetThreadID(void)

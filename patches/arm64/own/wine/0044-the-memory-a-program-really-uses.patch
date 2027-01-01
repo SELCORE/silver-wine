@@ -1,0 +1,83 @@
+ntdll, kernelbase: tell a program the memory it really uses
+on macos the page file use of a process was the size of its whole address space, GetProcessMemoryInfo never filled
+PrivateUsage (whatever was in the buffer stayed there), and the page file counted only the swap files macos had made so far,
+so a program saw less room with it than there is. games read these to decide when to clean up. MEASURED on a linux build of
+this wine with sp-memnumbers.c: 3 wrong before, 0 after (x64 and x86), that is the PrivateUsage part. the two macos parts
+were only read here, the normal silver wine has the same lines. not measured in a game
+---
+diff --git a/dlls/kernelbase/debug.c b/dlls/kernelbase/debug.c
+index 1bce8b0..112136d 100644
+--- a/dlls/kernelbase/debug.c
++++ b/dlls/kernelbase/debug.c
+@@ -1670,6 +1670,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetProcessMemoryInfo( HANDLE process, PROCESS_MEMO
+     pmc->QuotaNonPagedPoolUsage = vmc.QuotaNonPagedPoolUsage;
+     pmc->PagefileUsage = vmc.PagefileUsage;
+     pmc->PeakPagefileUsage = vmc.PeakPagefileUsage;
++    if (count >= sizeof(*pmc) + sizeof(SIZE_T))
++    {
++        /* PROCESS_MEMORY_COUNTERS_EX, which our psapi.h doesn't have: PrivateUsage comes next */
++        pmc->cb = sizeof(*pmc) + sizeof(SIZE_T);
++        *(SIZE_T *)(pmc + 1) = vmc.PagefileUsage;
++    }
+     return TRUE;
+ }
+ 
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+index 8a97900..a6ac302 100644
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -1012,6 +1012,20 @@ void fill_vm_counters( VM_COUNTERS_EX *pvmi, int unix_pid )
+         pvmi->WorkingSetSize = info.resident_size;
+         pvmi->PeakWorkingSetSize = info.resident_size_max;
+     }
++#ifdef TASK_VM_INFO  /* virtual_size is the whole address space, hundreds of GB */
++    {
++        static ULONG64 peak;  /* two threads at once: either value is right */
++        task_vm_info_data_t vm;
++        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
++
++        if (task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count ) == KERN_SUCCESS)
++        {
++            pvmi->PagefileUsage = vm.internal + vm.compressed;
++            if (peak < pvmi->PagefileUsage) peak = pvmi->PagefileUsage;
++            pvmi->PeakPagefileUsage = peak;
++        }
++    }
++#endif
+ #endif
+ }
+ 
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index 5e0b76f..feefaf1 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -71,6 +71,7 @@
+ # include <mach/mach_init.h>
+ # include <mach/mach_host.h>
+ # include <mach/vm_map.h>
++# include <sys/mount.h>  /* statfs */
+ #endif
+ 
+ #if defined(HAVE_LIBHWLOC)
+@@ -2831,6 +2832,21 @@ static void get_performance_info( SYSTEM_PERFORMANCE_INFORMATION *info )
+             {
+                 totalswap = swap.xsu_total;
+                 freeswap = swap.xsu_avail;
++#ifdef __APPLE__
++                /* macOS makes swap files when it needs them: half of the free disk, at most as much as there is memory */
++                {
++                    struct statfs disk;
++                    unsigned long long more;
++
++                    if (!statfs( "/System/Volumes/VM", &disk ) || !statfs( "/private/var/vm", &disk ))
++                    {
++                        more = (unsigned long long)disk.f_bavail * disk.f_bsize / 2;
++                        if (more > totalram) more = totalram;
++                        totalswap += more;
++                        freeswap += more;
++                    }
++                }
++#endif
+             }
+         }
+ #endif

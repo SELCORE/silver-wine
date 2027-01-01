@@ -14,7 +14,12 @@ the game is an x86_64 windows exe so something always has to translate it. with 
 
 - x86_64 programs run as ARM64EC processes. wine's dlls are ARM64X, fex (`libarm64ecfex`) runs the program's x86 code. 32-bit stuff (the launcher's installers) goes through fex's wow64 side
 - d3d -> metal translation is still there. d3d10/11 = dxmt, d3d12 = vkd3d-proton on mach9's vulkan driver
-- **no d3dmetal.** apple only ships it as x86_64 PE files
+- **no d3dmetal.** older gptks only had it as x86_64 PE files. gptk 4.0 beta 4 also has an arm64 one (ARM64X `d3d11`,
+  `d3d12`, `dxgi`, `nvapi64` and an arm64 slice in `D3DMetal` and `libd3dshared`, READ from the file headers 2026-12-29).
+  it draws: `runtime/test/arm64-compare.sh` with `D3DMETAL=` on one side, off screen, a6-beta19, M5 Pro, 2026-12-30, 3 rounds, every case right on both
+  sides. MEASURED against vkd3d-proton: many small command lists and submits 5 to 10 times faster (passes 0.96 against
+  10.1 ms), shader heavy work the same, one case of many draws 2.2 times slower (6.8 against 3.1 ms), adapter shown as amd.
+  no game was started with it, and it is not in a package
 - rosetta isn't needed (apple says it's mostly going away with macos 28)
 
 ## why mach9
@@ -739,6 +744,9 @@ that the code is wrong and the fix right, not how often it happens on a mac.
   that starts and removes devices then crashed on it, winedevice.exe was gone and no pad was noticed until wine started
   again. 1 of 10 runs of 120 s on a6-beta18 on the mac. linux: 6 of 6 runs crash without it, 0 of 6 with it; with only
   this fix 0 of 4, with every other fix but this one 4 of 4
+- MEASURED on the mac as a package (2026-12-28), a6-beta18 against a6-beta19: sp-padhold 2 of 2 hang against 0 of 10,
+  `sp-hidstorm.c` with freed memory filled 2 of 2 crash in the first second against 0 of 4 runs of 30 s, the relay test
+  with freed memory filled 1 of 3 crash against 0 of 3, plain relay runs of 60 s 0 of 3 against 0 of 8
 - `own/wine/0022`: a cancelled read of a pad that ends just before the cancel gets there. the cancel went by address and
   worked on freed memory, or on a newer request at the same address. on the normal wine winedevice died in 6 of 6 runs
   once freed memory was filled (`GlobalFlag` 0x20 for winedevice.exe). on linux without it 0 of 3 crashed with memory
@@ -755,6 +763,146 @@ that the code is wrong and the fix right, not how often it happens on a mac.
   game and with a fake pad, no real one
 - not here: new device names in winebus and hidclass as in the normal wine. 0 collisions of either in all these runs, and
   hidclass lets windows make the names here
+
+a6-beta20 (built 2027-01-02 from 2caecef, source only here): a6-beta19 with more fixes for programs that hang or crash, and a driver
+that can compile pipelines in the background.
+
+- `own/wine/0025`: a program that quits hung for good when a dll waited, while the program ends, for a lock, a condition
+  variable, a run-once or a timer of a thread that was already ended. MEASURED on the linux build of this wine: 8 of 17
+  modes of `runtime/test/sp-exitwait.c` hang as x86_64 and 9 of 17 as i686, after it 0 of 340 runs, with the right exit
+  code every time. such an exit takes about 0.25 s longer than a clean one. not tried on arm64 yet, and not known to be
+  what keeps the game from quitting (the normal silver wine has the same fix)
+- `own/wine/0026`: a program froze when it removed a window class with an icon, or gave it another icon, just as one of
+  its threads ended: two locks taken in opposite order (user lock and loader lock). only until the program sets a cursor
+  for the first time, so while it starts. MEASURED on the linux build with `runtime/test/sp-classicon.c`: 15 of 16 cases
+  froze before, 0 of 16 after. found while checking another class bug of the normal wine, which this wine does not have.
+  not known to have hit the game
+- `own/wine/0027` to `0038`: fixes of the normal silver wine that this wine needs too (found there with its storm tests,
+  `runtime/test/sp-storm.sh` in silver-palace-launcher). what each one is stands in the patch. MEASURED on the linux build
+  of this wine with those tests, 64 and 32 bit: closing windows 4 of 14 wrong before and 0 after, the first window class
+  hung before, thread pool timers hung, rpc failed with 1727, driver timers hung in 6 of 6 runs, sockets closed under a
+  waiting call gave 40 wrong answers a run, all fine after. not built on a mac yet and not known to have hit the game.
+  the commit message of `0027` to `0038` says all of them fail before and pass after here, that is too much: the text
+  cache (0027), the three leaks and connection fixes 0030 to 0032, `0037` and `0038` were only shown failing on the normal
+  wine, here they are just built and break nothing
+- `own/wine/0039` to `0042`: the second lot of fixes from the normal silver wine (sp17). waits, timers and the thread pool
+  end on time and do not follow the system clock (0039), a request with a bad size no longer hangs the program (0040),
+  broken exe and dll files no longer lock up memory or stay in use (0041), a kept c++ error is not destroyed twice (0042).
+  each one wrong before and right after on the linux build of this wine, 64 and 32 bit, numbers in the patches. the "on
+  time" half of 0039 is macos only and was measured there with the normal wine, not with this one yet
+- `own/wine/0043`: a tcp socket whose connection was refused can try again. macos never lets one, so programs got "already
+  connected". MEASURED on linux with a shim that does what macos does (`runtime/test/ci-refused.sh` in
+  silver-palace-launcher): fails before, fine after. not measured on a mac yet
+- `own/wine/0044`: a program reads the memory it really uses, not the size of its address space, and a page file that counts
+  the swap macos can still make. MEASURED on linux for `PrivateUsage` only (`runtime/test/sp-memnumbers.c` in
+  silver-palace-launcher), the macos parts are not measured with this wine yet
+- `own/wine/0045`: a controller that is slow to take its rumble, or never does, no longer stops the game's main thread.
+  MEASURED on linux with a fake pad (`runtime/test/ci-padfreeze.sh` in silver-palace-launcher), not with a real one yet
+- `own/wine/0046` to `0048`: one service manager after `wineboot -i` instead of two, and a slow service does not make the
+  next one fail (0046), a registry file that a crash left empty or cut short comes back from the save before (0047), tls
+  keys and certificates of a server are freed (0048). MEASURED on the linux build of this wine, 64 and 32 bit, each one
+  wrong before and right after, numbers in the patches. not measured on a mac with this wine yet
+- `own/wine/0049`: no slow 10 to 18 s after the window was hidden when amd's frame generation runs, which only happens with
+  apple's d3dmetal. MEASURED in made-up time only (`runtime/test/return-gap.sh` in silver-palace-launcher), not in a game
+- `own/wine/0050` to `0052`: window events still arrive after their window is gone (0050), text from several threads at once
+  does not crash (0051), a video player that closes its work queue from its own callback does not freeze (0052). MEASURED on
+  the linux build with `runtime/test/sp-libstorm.c` in silver-palace-launcher: 4 of 4 runs fail before, 0 of 4 after, each
+  fix checked alone too. the fourth one of that lot, lost signals of thread pool waits, is left out: 0039 already looks at
+  its update event first, and 30000 tries here lost none
+- `own/wine/0053`: a thread with no stack left ends the program as on windows, before it vanished with its locks and the rest
+  hung. `0054`: no crash in xaudio2 without an output device. MEASURED on the linux build, sp-memstorm.c and sp-soundstorm.c
+  in silver-palace-launcher, wrong in every run before, nothing wrong after. not on a mac yet. what sp-drvstorm.c still finds
+  wrong on this wine is known: drivers are not told about dlls and handles of other programs, that needs the server protocol
+  changed, and then every module of mach9 would have to be replaced
+- `upstream/wine/0016` to `0027`: what wine fixed after the 12.0-rc2 this wine is based on (101 commits up to 2026-12-23,
+  rc3 included) and a game can meet. kept registers of a suspended thread (0016, 0018), stack bounds (0017), which
+  `__finally` blocks an exception runs (0019, 0020), very long timeouts (0021), a thread that waited for a message only
+  wine uses (0022), leaked handles and memory (0023, 0026), the cursor names key (0024), an old error code after a
+  connection check (0025), stepping back in korean text (0027). MEASURED with `runtime/test/sp-rc3.c` on the linux build,
+  3 runs each: `__finally` wrong in ntdll, msvcrt and ucrtbase and korean text wrong before, all right after. the same
+  program does not show 0021, 0023 and 0025 failing before, and 0016, 0018 and 0024 are arm64 and mac code that linux does
+  not build. left out: window menus, x11, 16-bit programs, xml, ntlm, storage files. the closed ime change (92fa9c76) too,
+  mach9 needed two more fixes after it
+- mach9 v0.9.1 (2026-12-28) is on wine 12.0-rc3 already and has about 100 more fixes of its own, a good part of them the
+  same faults our patches fix. so moving the base is the next big step, not more single fixes
+- left out: more room for the handler of a full stack
+  (written for intel macs), and the longer wait for a second services.exe, which made a new prefix 28 s slower there
+- the vulkan driver is athei/mesa of 2026-12-31 now (0c42cfc8, was 2026-12-25). it compiles pipelines on threads of its
+  own, does not wait for them when a command list only binds them, keeps its disk cache over macos updates and puts fewer
+  fences around image stores. not built or run on a mac with our patches yet
+- `mesa/0002` is written new for it and much smaller. what it still adds: the game makes thousands of pipelines ahead of
+  time after an install or an update and drops most at once (MEASURED on a6-beta13 and a6-beta17: 8 to 9 cores for more
+  than 15 minutes). the new driver would compile all of those too, on 7 of 8 cores at normal priority. with the patch a
+  dropped one leaves only its key, and a few low priority threads compile it when nothing else waits, over several starts
+  if needed. on by default, `KK_LAZY_PIPELINES=0` is the plain driver.
+  tried on linux against a fake metal where a compile takes 100 ms on average (MEASURED, 4 threads, made up numbers for
+  metal, so only good for comparing): 200 pipelines made and dropped take 7.9 s with the old driver, 0.05 s with the new
+  one. 80 pipelines made and most of them drawn with: 3.2 s old, 1.05 s new, 0.95 s new + patch. 3 s after 800 dropped
+  ones the plain driver had compiled 128 shaders, with the patch 25. goes on after a quit and after kill -9, damaged cache files,
+  two programs at once, failing compiles and pipelines dropped while they compile are fine, address sanitizer finds
+  nothing in it, thread sanitizer only races in mesa's own nir and spirv code.
+  the first form of the patch on a mac (small d3d12 programs, no game): 180 new pipelines 11.0 s without, 1.7 s with it
+- fex is athei/FEX of 2026-12-31 (d30aef65, was 12-27): two hot functions no longer push each other out of the small
+  lookup table, no branch for the suspend check at each block, no page query on a read fault, return targets are dropped
+  together. all 11 patches of ours are on it. `fex/0003` only got a new cache number, `fex/0013` also takes back 84555e69b,
+  which needs the same newer wine. both modules compile in the cloud, and fex's own asm tests (7704, a few skipped by fex)
+  pass with our patches on linux arm64 (`.github/workflows/fex.yml`). not run on a mac yet
+- dxmt is athei/dxmt of 2026-12-31 (e98af841, was 12-27), fixes only. all our patches and edits apply, not built yet
+- fex can keep translated code on the disk (`FEX_DISKCACHE=1`). tried on linux arm64 with a python start that runs much
+  code once (MEASURED, 5 runs, medians): 1535 ms without, 1381 ms with it, but the first start takes 1782 ms. 10% for a
+  second file that grows, so it stays off. whether damage in that file is noticed is not checked
+- `runtime/test/arm64-coldpipes.cpp` makes pipelines nobody has seen, uses one half and drops the other, and measures small
+  frames meanwhile. `runtime/test/arm64-compare.sh` runs it and passbench on two or more wines in turns and prints one table.
+  both tried on a linux wine with a software gpu only
+- own/wine 0055 and 0056: letters that are still being put together (korean, japanese, chinese) show in chats that ask msctf
+  for the keyboard, and a half typed one does not come back in the next chat. tried on a github mac with the normal wine
+  (silver-palace-launcher, `wine-ime.yml`), here they only compile
+- own/wine 0057: the sound goes on when headphones come or go. the program got an error for its latency in that moment.
+  two edits of the x86_64 wine, proven there on a mac. here it only applies, the next mac build compiles it
+- `mesa/0003`: `KK_PASS_STATS=10` logs how an average frame is split into encoders. off by default, for the next test
+- tried and dropped: textures with views in another format without metal's pixel format view flag, so they stay compressed.
+  MEASURED on the M5: 36 of 36 pairs read right, but metal's own checks (MTL_DEBUG_LAYER=1) refuse 32 of them, and the
+  srgb ones it allows are no faster (100 %, only 16 bit float gained, 3.76 to 1.40 ms, and the game's are typed already)
+- `upstream/wine/0028` to `0035`, from athei/wine of 2026-12-27 to 2027-01-01: QueryPerformanceCounter reads the cpu's
+  counter and no longer goes through the unix side, a memory call with a bad result pointer no longer leaves every other
+  thread waiting, an exception walk that never ended, x18 in contexts, memory calls into a process that crashes meanwhile,
+  receives that finish at once, a signal inside malloc, a server crash when a process ends itself by ending another one.
+  not taken: the return to emulated code without a signal (from metalsharp-wine, AGPL), the newer msync waits (they need
+  a rework our tree doesn't have), the window changes (not looked at closely enough). the thread pool ones are 0062
+  `sp-badresult.c`: on the old tree the first call hung every other thread, with 0029 all four kinds work (MEASURED on the
+  linux build). `sp-clockcall.c`: what the counter costs and if it is right
+- own/wine 0058: a big VirtualFree goes in steps, the other threads waited 24 ms per GB on the M5 (MEASURED, a6-beta19).
+  from the x86_64 wine (silver_big_free). after the fix only measured on linux: 13-17 ms down to 2.5-6 per GB
+- own/wine 0059 and 0060, also from the x86_64 wine: sound threads (xaudio2's mixing thread, "Pro Audio" ones) get the
+  priority of wine's own sound threads, and FlushViewOfFile no longer holds the memory lock. priority seen on linux (15), not
+  measured on a mac yet
+- own/wine 0061: MEM_RESET without the memory lock on macos. what makes the others wait on a6-beta19, for 512 MB (MEASURED on the
+  M5, sp-standstill.c of the launcher repo): flush view 144-164 ms (0060), MEM_RESET 25, unmap section 7.5, heap grow 12,
+  decommit, release and heap free 10 (0058), protect 3. reading, copying and deleting files hold nobody up
+- MEASURED on the M5 with 0028 to 0035 in: a clock call 39 -> 19 ns and right (sp-clockcall.c), sp-badresult.c hangs a6-beta19
+  at the flush call and is fine now
+- fex 0014: with 0058 in, other threads' VirtualQuery waits 1-2 ms for a free of 1 GB instead of 24, their allocations still
+  waited for all of it (MEASURED on the M5). READ why: fex holds ThreadCreationMutex around every memory call. it lets go of it
+  now when the range holds no code. `arm64-freerace.c` looks for old code running at a reused place. MEASURED on the M5:
+  alloc and query wait 1.5-2.9 ms per GB now, both were 24 on a6-beta19. freerace 0 wrong in 4 runs, two builds broken on
+  purpose give 29371 and 4 wrong. small command lists cost the same with and without it
+- 0058, 0060 and 0061 on the M5 (MEASURED, 512 MB): flush view 164 -> 0.05 ms, MEM_RESET 25 -> 0.03, decommit, release and heap
+  free 10-11.6 -> 1.3-1.6, heap grow 12.7 -> 1.5. left: unmap section about 8, unmap file 6, protect 3
+- own/wine 0062: ten thread pool fixes from athei/wine of 2026-12-26 and 27 (in own/wine because they go on top of 0028 and 0039).
+  wine's own threadpool test of 7ba5ef2 (MEASURED, linux build): the old ntdll fails 25 checks and then hangs, with 0062 0 of 4908
+  in 3 runs. the first port was wrong (a restarted timeout on the other clock), that test caught it. same on the M5 (MEASURED,
+  msync): 23 failed checks and a hang before, 0 of 4908 in 3 runs as x86_64 and 1 as arm64 after
+- own/wine 0063, found by the x86_64 side: a program that ends itself turned wine's own locks off while its other threads were
+  still in memory calls. `sp-exitrace.c` (MEASURED, linux build): 44 of 100 programs crashed or ended with the wrong code, 0 of
+  600 after. with a lock left behind on purpose they still end, after 1.7 s. on the M5 (MEASURED): as arm64 126 of about 160
+  wrong and 24 crash reports before, 0 of 900 after. as x86_64 and i686 under fex it never showed, before or after
+- the package on the M5 (MEASURED, 2027-01-02, title screen, no sound, one start each of ~4.5 min): a6-beta19 119.95 fps and 230-237% cpu,
+  a6-beta20 120.03 fps and 232-239%, memory the same, no error lines. nobody has played it yet, so nothing is known about the world
+- `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
+- fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
+  fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
+- the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
+  whether that is quick on every mac is not measured
 
 ## todo
 
@@ -775,7 +923,7 @@ a cleanup pass after that changed no verdict: the rules that hid behind a value 
 
 third full run, after the cleanup: a6-beta13, fresh clone of commit 3e5d823: 45 of 45 gating cases, no informational failure, 586 s, and the selftest passed on macOS's bash 3.2 in 158 s (MEASURED). kill-8a x86_64 mode 8 met its case once (1 of 40 runs exited with the lock left, in this run and in the run of the changed rows just before it), the other five 8a rows didn't; kill-8b waited on the lock 3 of 40 times; kill-scan was again 10 of 10 judged on both rows, so the `not judged` path is still only seen against the fake wine.
 
-## apple's x64 translator (test only, nothing shipped)
+## apple's x64 translator (off by default, not part of the package)
 
 gptk 4.0 beta 4 has `CrossArchitecture.framework` plus a wine side (`libcrossarchitecture.dll` / `.so`): an x64 translator
 that takes fex's place for x86_64 programs. i386 stays on fex. what the sources say (READ, 2026-12-28):
@@ -812,6 +960,9 @@ result (MEASURED 2026-12-28, a6-beta17 on an m5 pro, macos 27.0.1, fex against f
 - the whole gate under apple's: 8 rows fail that pass with fex. four second-view rows, both gdikill x86_64 rows (stuck
   after killed threads), tryfault x86_64 (hangs), and one row that expects stale code and gets fresh code
 - so it stays fex. not tried with the game: neither the speed there nor what the anti-cheat makes of it is known
+- the launcher gets an experimental switch for it (setting `arm64_apple`, off). it copies the `.so` and the framework into the
+  wine (`lib/wine/aarch64-unix`, `lib/external`) instead of linking them, and goes back to fex when x64 programs don't start.
+  tested with a fake wine only so far
 
 ## host vulkan checks
 

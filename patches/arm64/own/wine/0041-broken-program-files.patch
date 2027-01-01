@@ -1,0 +1,89 @@
+ntdll, kernelbase: program files with broken headers
+a crash while the file is put into memory left the lock for all memory locked. LoadLibraryEx as an image resource gave out
+modules that FreeLibrary refuses, so the file stayed in use. GetFileVersionInfo filled up to 2 GB with zeros because a section
+table said so. MEASURED on a linux build of this wine, sp-memstorm.c badimage: files that can't be deleted before, none after
+(x64 and x86, about 4000 files each)
+---
+diff --git a/dlls/kernelbase/loader.c b/dlls/kernelbase/loader.c
+index 6c6f1f3..a79e888 100644
+--- a/dlls/kernelbase/loader.c
++++ b/dlls/kernelbase/loader.c
+@@ -110,14 +110,14 @@ static BOOL load_library_as_datafile( LPCWSTR load_path, DWORD flags, LPCWSTR na
+     CloseHandle( mapping );
+     if (!module) goto failed;
+ 
++    /* make sure it's a valid PE file. an image too: a section may lie over its headers, and FreeLibrary wants them */
++    if (!RtlImageNtHeader( module ))
++    {
++        SetLastError( ERROR_BAD_EXE_FORMAT );
++        goto failed;
++    }
+     if (!(flags & LOAD_LIBRARY_AS_IMAGE_RESOURCE))
+     {
+-        /* make sure it's a valid PE file */
+-        if (!RtlImageNtHeader( module ))
+-        {
+-            SetLastError( ERROR_BAD_EXE_FORMAT );
+-            goto failed;
+-        }
+         *mod_ret = (HMODULE)((char *)module + 1); /* set bit 0 for data file module */
+ 
+         if (flags & LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE)
+diff --git a/dlls/kernelbase/version.c b/dlls/kernelbase/version.c
+index 809577a..c08a307 100644
+--- a/dlls/kernelbase/version.c
++++ b/dlls/kernelbase/version.c
+@@ -451,6 +451,7 @@ static BOOL find_pe_resource( HANDLE handle, DWORD *resLen, DWORD *resOff, DWORD
+     PIMAGE_SECTION_HEADER sections;
+     LPBYTE resSection;
+     DWORD len, section_size, data_size, resDirSize;
++    LARGE_INTEGER file_size;
+     const void *resDir;
+     const IMAGE_RESOURCE_DIRECTORY *resPtr;
+     const IMAGE_RESOURCE_DATA_ENTRY *resData;
+@@ -511,7 +512,11 @@ static BOOL find_pe_resource( HANDLE handle, DWORD *resLen, DWORD *resOff, DWORD
+     /* Read in resource section */
+     data_size = sections[i].SizeOfRawData;
+     section_size = max( data_size, sections[i].Misc.VirtualSize );
+-    resSection = HeapAlloc( GetProcessHeap(), 0, section_size );
++    /* the sizes may be nonsense, and new memory is zero without being touched */
++    if (GetFileSizeEx( handle, &file_size ) && data_size <= file_size.QuadPart)
++        resSection = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, section_size );
++    else
++        resSection = NULL;
+     if ( !resSection )
+     {
+         HeapFree( GetProcessHeap(), 0, sections );
+@@ -519,7 +524,6 @@ static BOOL find_pe_resource( HANDLE handle, DWORD *resLen, DWORD *resOff, DWORD
+     }
+ 
+     if (read_data( handle, sections[i].PointerToRawData, resSection, data_size ) != data_size) goto done;
+-    if (data_size < section_size) memset( (char *)resSection + data_size, 0, section_size - data_size );
+ 
+     /* Find resource */
+     resDir = resSection + (resDataDir->VirtualAddress - sections[i].VirtualAddress);
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index f007f2a..abd8454 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3666,8 +3666,18 @@ static NTSTATUS virtual_map_image( HANDLE mapping, void **addr_ptr, SIZE_T *size
+     status = map_image_view( &view, &pe_mapping->image, size, limit_low, limit_high, alloc_type );
+     if (status) goto done;
+ 
+-    status = map_image_into_view( view, &pe_mapping->nt_name, unix_fd, &pe_mapping->image,
+-                                  machine, shared_fd, needs_close );
++    /* numbers in a broken file may lead anywhere, and virtual_mutex is locked */
++    __TRY
++    {
++        status = map_image_into_view( view, &pe_mapping->nt_name, unix_fd, &pe_mapping->image,
++                                      machine, shared_fd, needs_close );
++    }
++    __EXCEPT
++    {
++        WARN_(module)( "crash in the headers of %s\n", debugstr_us(&pe_mapping->nt_name) );
++        status = STATUS_INVALID_IMAGE_FORMAT;
++    }
++    __ENDTRY
+     if (status == STATUS_SUCCESS)
+     {
+         if (offset)

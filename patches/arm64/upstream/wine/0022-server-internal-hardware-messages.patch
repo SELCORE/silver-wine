@@ -1,0 +1,26 @@
+server: Only wait for other thread with non-internal messages
+from https://github.com/wine-mirror/wine 8b6132d405f5b29e2c8ca3c1eb972f4c5e01f255 (after 12.0-rc2), lgpl-2.1-or-later. as it is, without its tests. a thread waited for another one because of a message that only wine itself uses
+---
+diff --git a/server/queue.c b/server/queue.c
+index 811c0b9..156fa21 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -2744,7 +2744,8 @@ static int get_hardware_message( struct thread *thread, unsigned int hw_id, user
+             {
+                 /* wake the other thread */
+                 set_queue_bits( win_thread->queue, msg_bit );
+-                got_one = 1;
++                /* only wait for it with non-internal messages */
++                if (msg_bit != QS_HARDWARE) got_one = 1;
+             }
+             else
+             {
+@@ -2758,7 +2759,7 @@ static int get_hardware_message( struct thread *thread, unsigned int hw_id, user
+         }
+         release_object( win_thread );
+ 
+-        /* if we already got a message for another thread, or if it doesn't
++        /* if we already got a non-internal message for another thread, or if it doesn't
+          * match the filter we skip it */
+         if (got_one || !check_hw_message_filter( win, msg_code, filter_win, first, last ))
+         {

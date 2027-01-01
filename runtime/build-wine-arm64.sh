@@ -5,7 +5,7 @@
 # Silver Wine (runtime/build-wine.sh) is x86_64 Wine (CrossOver 26.3) that runs under Rosetta 2. This
 # script makes the arm64 variant: Wine, DXMT and the Metal side run natively, and only the game's own
 # x86_64 code is emulated, by FEX (x86_64 programs run as ARM64EC processes). DirectX -> Metal
-# translation stays (DXMT); D3DMetal cannot be used, since Apple ships it as x86_64 PE files only.
+# translation stays (DXMT). D3DMetal is not in it: Apple's arm64 one is new (GPTK 4.0 beta 4, docs/ARM64.md).
 #
 # Base: Mach9 (https://github.com/athei/mach9, zlib license), an arm64 Wine for Apple silicon made to
 # be embedded in launchers: Wine 12.0-rc2 with its macOS arm64 series (athei/wine), FEX, DXMT,
@@ -70,7 +70,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-$PWD/wine-work}"
 AWORK="$WORK/arm64"
-SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta19}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung); a6-beta5 adds wine's own fix for a wineserver that hangs when many processes start at once; a6-beta6 what a stress test on purpose found: patches/arm64/fex, patches/arm64/own; a6-beta7 the next round of it (32-bit DX11 readbacks, memory of killed threads, debug registers, a suspend crash) and a newer MESA_REV (less memory per DX12 pipeline); a6-beta8 three wait fixes (msync WaitAll on an abandoned mutex, WaitAny on two handles of one object, wait entries of killed threads); a6-beta9 drops the MemoryWineSharedWrite answer from a6-beta6 (fex then checked code in shared sections on every block entry and the game crawled at 1-2 fps from its first frame); a6-beta10 killed threads no longer leave locks taken (wait-on-address queues, ntdll mutexes, malloc), names too long for macos fail like windows, timed waits end on time and a low fragmentation heap for small blocks; a6-beta11 fex reports only views with a second view of their section, faster memcpy for x86 programs, hardware tso stays on during short syscalls, and checked code compiles in linear time; a6-beta12 threads killed in win32u or winemac locks no longer hang drawing, a thread killed in a unix call or a fault caught by __TRY no longer changes the signal mask of every thread (macos longjmp), and FEX_PROFILESTATS works past 40 threads; a6-beta13 no crawl after the title: wine answers MemoryWineSharedWrite only with WINE_SILVER_SHARED_WRITE=1, fex 0011 one 512 MB code buffer for 64-bit programs, fex 0012 threads share one new buffer when it fills; a6-beta14 three ntdll fixes from athei/wine (arm64ec exception record, cross-process flush flag, private copy-on-write of read-only views) and own/wine 0018 (the macos main thread, which has no TEB, no longer dies of SIGBUS when a quit signal reaches it); a6-beta15 the vulkan driver from athei/mesa of 2026-12-24 (MESA_KK_REV: its own disk cache, the fixes arm64-vk-host.sh checks), no mesa patch of ours left; a6-beta16 winemac looks at the cursor on the screen while the game hides it and hides it again (upstream/wine 0010 from athei/wine); a6-beta17 the driver of 2026-12-25 + mesa 0001 (aligned groupshared), upstream/wine 0011-0015 (reads into watched pages, CancelIo, thread pool waits, mutexes of killed processes); a6-beta18 FEX of 2026-12-27 (fex 0005 and 0007 are upstream now) and DXMT of 2026-12-27 (its own form of our occlusion query fix), a controller fix (own/wine 0019); a6-beta19 two more (own/wine 0020 and 0021)
+SILVER_ARM64_REV="${SILVER_ARM64_REV:-a6-beta20}"   # a1, a2: built and run 2026-12-19; a3 adds silver_fullscreen_dock, silver_yield and our own DXMT (2026-12-20: title screen on DX11 at 139% CPU, 297% with them off; not played yet); a4 adds the KosmicKrisp disk cache; a5 the two keyboard fixups (input sources without Latin letters); a6 silver_dxmt_encoder_hold (no Metal abort when a force quit ends the DXMT encode thread) and newer upstream fixes: patches/arm64/upstream, DXMT_REF, MESA_REV, FEX_REF; a6-beta3 adds arm64_hidden_pacing, silver_audio_cushion and two more upstream patches; a6-beta4 only moves FEX_REF (a thread in a tight loop could never be suspended, so exit hung); a6-beta5 adds wine's own fix for a wineserver that hangs when many processes start at once; a6-beta6 what a stress test on purpose found: patches/arm64/fex, patches/arm64/own; a6-beta7 the next round of it (32-bit DX11 readbacks, memory of killed threads, debug registers, a suspend crash) and a newer MESA_REV (less memory per DX12 pipeline); a6-beta8 three wait fixes (msync WaitAll on an abandoned mutex, WaitAny on two handles of one object, wait entries of killed threads); a6-beta9 drops the MemoryWineSharedWrite answer from a6-beta6 (fex then checked code in shared sections on every block entry and the game crawled at 1-2 fps from its first frame); a6-beta10 killed threads no longer leave locks taken (wait-on-address queues, ntdll mutexes, malloc), names too long for macos fail like windows, timed waits end on time and a low fragmentation heap for small blocks; a6-beta11 fex reports only views with a second view of their section, faster memcpy for x86 programs, hardware tso stays on during short syscalls, and checked code compiles in linear time; a6-beta12 threads killed in win32u or winemac locks no longer hang drawing, a thread killed in a unix call or a fault caught by __TRY no longer changes the signal mask of every thread (macos longjmp), and FEX_PROFILESTATS works past 40 threads; a6-beta13 no crawl after the title: wine answers MemoryWineSharedWrite only with WINE_SILVER_SHARED_WRITE=1, fex 0011 one 512 MB code buffer for 64-bit programs, fex 0012 threads share one new buffer when it fills; a6-beta14 three ntdll fixes from athei/wine (arm64ec exception record, cross-process flush flag, private copy-on-write of read-only views) and own/wine 0018 (the macos main thread, which has no TEB, no longer dies of SIGBUS when a quit signal reaches it); a6-beta15 the vulkan driver from athei/mesa of 2026-12-24 (MESA_KK_REV: its own disk cache, the fixes arm64-vk-host.sh checks), no mesa patch of ours left; a6-beta16 winemac looks at the cursor on the screen while the game hides it and hides it again (upstream/wine 0010 from athei/wine); a6-beta17 the driver of 2026-12-25 + mesa 0001 (aligned groupshared), upstream/wine 0011-0015 (reads into watched pages, CancelIo, thread pool waits, mutexes of killed processes); a6-beta18 FEX of 2026-12-27 (fex 0005 and 0007 are upstream now) and DXMT of 2026-12-27 (its own form of our occlusion query fix), a controller fix (own/wine 0019); a6-beta19 two more (own/wine 0020 and 0021)
 
 # Mach9 v0.8.0 (2026-12-13): its scripts, its Wine fork's tag for that release, and the runtime bundle.
 MACH9_REPO=https://github.com/athei/mach9
@@ -84,8 +84,8 @@ BASE_SHA256=59ad449a083849a3e08cd6211b73f41812b4a6764be35bd067bdaab1c39b440c
 # Mach9's other forks are pinned by branch in its pins/*.ref; these are the commits those branches
 # were at for v0.8.0's scripts, passed to its build as *_REF so a rebuild gets the same sources.
 # v0.8.0 itself had FEX babdaa53 and DXMT 1308b66e; since a6 both are newer (docs/ARM64.md).
-FEX_REF="${FEX_REF:-539790db1d46dbff0d56124e8832b922e3b5d3ae}"
-DXMT_REF="${DXMT_REF:-ad4dd3b203916681a406773e3f63f0ad4b1d93bd}"
+FEX_REF="${FEX_REF:-d9520e01d137607e5aebd49b4cb148e53cb306ab}"
+DXMT_REF="${DXMT_REF:-e98af841b790a6e3e87172167fda7d79eb607a00}"
 
 # The commit Mach9's bundle has its Vulkan driver from ("Mesa 27.0.0-devel (git-ec4684d478)" in it).
 MESA_REPO=https://github.com/athei/mesa
@@ -97,7 +97,8 @@ MESA_REV=6ecb972258d9f4806e4f360c1e1cc7940013a05e
 # athei/mesa macos-patched of 2026-12-24, which has a disk cache of its own (ours is gone) and the fixes that
 # runtime/test/arm64-vk-host.sh checks (docs/ARM64.md "host vulkan checks").
 # a6-beta17: the same branch as of 2026-12-25 + one patch of ours.
-MESA_KK_REV="${MESA_KK_REV:-260cbd27c97fb33345379f2ceeeef9631fca52c9}"
+# a6-beta20: 2026-12-31, pipelines compile on the driver's own threads now. mesa 0002 is only the part for dropped ones.
+MESA_KK_REV="${MESA_KK_REV:-0c42cfc8de5f89ea0b455bde00974d0e4941c550}"
 
 # Endfield_FineWine at build-wine.sh's pin; ARM64_PATCHES is the part that fits this Wine.
 ENDFIELD_REV="$(sed -n 's/^ENDFIELD_REV="\${ENDFIELD_REV:-\([0-9a-f]*\)}"$/\1/p' "$HERE/build-wine.sh")"
@@ -850,16 +851,25 @@ cmd_install() {
 # that are changed themselves are built from it. One line for a path, and every line is for a path that is changed
 # (a module's folder may have one too): a line nothing reads stops the run.
 # dlls/msvcrt: ucrtbase is the C runtime x86 programs use (vcruntime140 forwards to it). The change is a faster
-# strlen and its like, no fix, so the older msvcr* made from the same sources stay Mach9's.
-ARM64_ALSO_BUILT="dlls/msvcrt bc1e29aca46baa10dc4ceac1292317de5788a465 ucrtbase
+# strlen and its like, upstream/wine/0020 (which __finally an exception runs) and own/wine/0042 (kept C++ errors),
+# which is in the ones that have std::exception_ptr. The older msvcr* made from the same sources stay Mach9's.
+# dlls/msvcp90: own/wine/0042 changes nothing in msvcp100 to 120.
+# include/msctf.idl: own/wine/0055 adds two defines that only msctf uses.
+# dlls/xaudio2_7, libs/faudio: own/wine/0054 and 0059, in what opens a sound device and mixes. xactengine* does too but is for xbox 360 era
+# games and stays Mach9's; x3daudio* and xapofx* only calculate.
+ARM64_ALSO_BUILT="dlls/msvcrt 38d153920cd4027b303f8c600a6c2f80b76b4780 ucrtbase msvcr100 msvcr110 msvcr120 concrt140
+dlls/msvcp90 519038fc904fe33cd04a3c7e12fb0bf95e6a495c msvcp140
 dlls/xinput1_3 b89cd6c54af305c82dda919e5f098d9f5f07d2f0 xinput1_1 xinput1_2 xinput1_4 xinputuap
 include/ddk/wdm.h 980cab99d23de8797d343518e0202965eb0adc8a ntoskrnl.exe
+include/msctf.idl a86c2780e216d57c408695c0722c7f3bebcc4707 msctf
 include/wine/unixlib.h ad55eb16dfd95ce4ce8e2fd5564038a338562572 ntdll win32u
-include/winternl.h 399484089594a58c68c40fea9fc807972d3cdaba ntdll"
+include/winternl.h 399484089594a58c68c40fea9fc807972d3cdaba ntdll
+dlls/xaudio2_7 93de82cd8241ddb6e2ce616b77d19f27109ed6fe xaudio2_0 xaudio2_1 xaudio2_2 xaudio2_3 xaudio2_4 xaudio2_5 xaudio2_6 xaudio2_7 xaudio2_8 xaudio2_9
+libs/faudio/src/FAudio_platform_win32.c 841e3e795ec69e2487ae0c506541f8d5353088dc xaudio2_0 xaudio2_1 xaudio2_2 xaudio2_3 xaudio2_4 xaudio2_5 xaudio2_6 xaudio2_7 xaudio2_8 xaudio2_9"
 
 # The Wine modules to package, one a line, from the paths that differ from the pinned commit in the tree as it is
-# (new files too): dlls/<module>/... -> <module>, server/... -> wineserver, and what ARM64_ALSO_BUILT names for the
-# path. It prints them all or dies: at a path that needs a line there and has none for what it holds now, at a
+# (new files too): dlls/<module>/... -> <module>, programs/<name>/... -> <name>.exe, server/... -> wineserver, and
+# what ARM64_ALSO_BUILT names for the path. It prints them all or dies: at a path that needs a line there and has none for what it holds now, at a
 # line that is there twice or that nothing reads, at a changed server protocol (every module would have to be
 # replaced), at a tree with no change. So it is called on a line of its own or as x="$(changed_modules)", where
 # the die ends the run, never as "for m in $(changed_modules)".
@@ -880,6 +890,7 @@ changed_modules() {
       dlls/*/*) m="${f#dlls/}"; m="${m%%/*}"; out="$out$m"$'\n'; f="dlls/$m"
         case $'\n'"$parents"$'\n' in *$'\n'"$m"$'\n'*) ;; *) need=0 ;; esac ;;
       server/*) out="${out}wineserver"$'\n'; continue ;;
+      programs/*/*) m="${f#programs/}"; out="$out${m%%/*}.exe"$'\n'; continue ;;
     esac
     keys="$keys$need $f"$'\n'
   done <<< "$paths"
@@ -1032,19 +1043,27 @@ wine_current() {
 
 # One changed module into the package: each form of it (PE for arm64 and arm64ec, PE for i386, the unix library)
 # that the bundle and the build both have. A form only one of them has stops the package: Mach9's file of a
-# patched module would stay in it, or a file the bundle never had would be left out.
+# patched module would stay in it, or a file the bundle never had would be left out. The PE files are stripped as
+# Mach9 strips its own (bundle-wine.sh, Step 4e): a6-beta19 and the first a6-beta20 kept their debug sections (9 MB).
 package_module() { # <module> <the package's wine tree> <the build's install prefix>
-  local m="$1" lib="$2/lib/wine" from="$3/lib/wine" n f copied=0
+  local m="$1" lib="$2/lib/wine" from="$3/lib/wine" n f copied=0 strip="${MINGW_DIR:-$AWORK/llvm-mingw}/bin/llvm-strip"
   if [ "$m" = wineserver ]; then
     cp "$3/bin/wineserver" "$2/bin/wineserver"; copied=1
   else
     case "$m" in *.*) n="$m" ;; *) n="$m.dll" ;; esac
     for f in "aarch64-windows/$n" "i386-windows/$n" "aarch64-unix/${m%.*}.so"; do
-      # the C runtime patches are for arm64 and arm64ec code only: 32-bit programs keep Mach9's
+      # 32-bit programs keep Mach9's msvcrt and ucrtbase. own/wine/0042 (kept C++ errors) is not in those two
       case "$m:$f" in msvcrt:i386-*|ucrtbase:i386-*) continue ;; esac
       [ -f "$lib/$f" ] || [ -f "$from/$f" ] || continue
       [ -f "$lib/$f" ] && [ -f "$from/$f" ] || die "$f is in only one of the bundle and the build"
-      cp "$from/$f" "$lib/$f"; copied=$((copied + 1))
+      case "$f" in
+        *-windows/*)
+          "$strip" --strip-all -o "$lib/$f" "$from/$f" || die "cannot strip $f"
+          # without this mark in its DOS header Wine takes the file for a native Windows one
+          LC_ALL=C grep -qa 'Wine builtin DLL' < <(head -c 128 "$lib/$f") || die "$f is not marked as Wine's own after the strip" ;;
+        *) cp "$from/$f" "$lib/$f" ;;
+      esac
+      copied=$((copied + 1))
     done
   fi
   [ "$copied" -gt 0 ] || die "$m: no file of it in both the bundle and the build"

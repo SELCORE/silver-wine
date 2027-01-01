@@ -1,0 +1,45 @@
+name: fex
+
+# fex's own asm tests on linux arm64 with our patches in. the mac build has no tests for them
+on:
+  push:
+    paths: ['patches/arm64/fex/**', 'runtime/build-wine-arm64.sh', '.github/workflows/fex.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fex-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CC: clang-18
+  CXX: clang++-18
+  FEX_PORTABLE: 1
+
+jobs:
+  asm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends clang-18 lld-18 cmake ninja-build nasm ccache
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: fex-${{ github.run_id }}
+          restore-keys: fex-
+      - name: fex + patches
+        run: |
+          ref="$(sed -n 's/^FEX_REF="${FEX_REF:-\([0-9a-f]*\)}"$/\1/p' runtime/build-wine-arm64.sh)"
+          [ "${#ref}" = 40 ] || { echo "no FEX_REF in build-wine-arm64.sh"; exit 1; }
+          git init -q fex && cd fex && git fetch -q --depth 1 https://github.com/athei/FEX "$ref" && git checkout -q FETCH_HEAD
+          git submodule update -q --init --depth 1 --recursive
+          for p in ../patches/arm64/fex/*.patch; do git apply --index "$p"; done
+      - name: build
+        run: |
+          cmake -S fex -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=False -DENABLE_ASSERTIONS=True -DBUILD_FEXCONFIG=False > /dev/null
+          ninja -C b asm_files 32bit_asm_files > /dev/null && ninja -C b TestHarnessRunner
+      - name: asm tests
+        run: |
+          ninja -C b asm_tests > t.log 2>&1 && rc=0 || rc=$?
+          grep -E "tests passed|\(Failed\)|\(Timeout\)|\*\*\*" t.log | sort -u | tail -n 60; exit $rc

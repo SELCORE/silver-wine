@@ -1,0 +1,33 @@
+ntdll: deleting a timer queue, and cancelled pool jobs
+DeleteTimerQueueEx went round for ever when two timers were at work, and every cancelled thread pool job left the pool
+thinking that one more thread is busy, so it started new ones up to 500. MEASURED on a linux build of this wine with the
+storm tests of silver-palace-launcher (runtime/test/sp-appstorm.c, sp-kernstorm.c): old hangs in timers and has up to 13
+threads where 4 are right, new neither
+---
+diff --git a/dlls/ntdll/threadpool.c b/dlls/ntdll/threadpool.c
+index 8a9b386..2b0509f 100644
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -847,8 +847,12 @@ NTSTATUS WINAPI RtlDeleteTimerQueueEx(HANDLE TimerQueue, HANDLE CompletionEvent)
+     if (list_head(&q->timers))
+         /* When the last timer is removed, it will signal the timer thread to
+            exit...  */
++        /* A timer at work goes to the end of the list, where this comes by again. Two of them took turns
++           there for ever. */
+         LIST_FOR_EACH_ENTRY_SAFE(t, temp, &q->timers, struct queue_timer, entry)
+-            queue_destroy_timer(t);
++        {
++            if (!t->destroy) queue_destroy_timer(t);
++        }
+     else
+         /* However if we have none, we must do it ourselves.  */
+         NtSetEvent(q->event, NULL);
+@@ -2127,6 +2131,8 @@ static void tp_object_cancel( struct threadpool_object *object )
+         pending_callbacks = object->num_pending_callbacks;
+         object->num_pending_callbacks = 0;
+         list_remove( &object->pool_entry );
++        /* the other half of tp_object_prio_queue(), without it the pool thinks one more thread is at work */
++        pool->num_busy_workers--;
+ 
+         if (object->type == TP_OBJECT_TYPE_WAIT)
+             object->u.wait.signaled = 0;

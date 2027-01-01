@@ -1,0 +1,332 @@
+rtworkq: a work queue closed from its own callback does not freeze the program
+media foundation (videos): closing a queue waits for its callbacks, and when one of them was the caller it waited for itself. it
+is closed on another thread now. serial queues also kept everything that went through them, two threads could make the same
+shared queue twice, and a cancelled item said it was cancelled after it ran. MEASURED on the linux build
+(sp-libstorm.c in silver-palace-launcher, 15 s, 6 threads): queue closed from its callback, serial queue, cancelled wait and cancelled
+timer each wrong before (the first three freeze the test), nothing wrong after
+---
+diff --git a/dlls/rtworkq/queue.c b/dlls/rtworkq/queue.c
+index 81ec6df..e7a85e0 100644
+--- a/dlls/rtworkq/queue.c
++++ b/dlls/rtworkq/queue.c
+@@ -198,9 +198,31 @@ struct queue
+     /* Data used for serial queues only. */
+     PTP_SIMPLE_CALLBACK finalization_callback;
+     DWORD target_queue;
++    LONG refcount;  /* of a user queue, its handle and the items of a serial queue */
+ };
+ 
+ static void shutdown_queue(struct queue *queue);
++static void end_user_queue(struct queue *queue);
++static void release_user_queue(struct queue *queue);
++
++/* set on the threads of our pools. They can't wait for the end of their own queue. */
++static DWORD worker_tls = TLS_OUT_OF_INDEXES;
++
++BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
++{
++    if (reason == DLL_PROCESS_ATTACH)
++    {
++        DisableThreadLibraryCalls(instance);
++        worker_tls = TlsAlloc();
++    }
++    else if (reason == DLL_PROCESS_DETACH && !reserved) TlsFree(worker_tls);
++    return TRUE;
++}
++
++static void mark_worker(void)
++{
++    TlsSetValue(worker_tls, ULongToPtr(1));
++}
+ 
+ static HRESULT lock_user_queue(DWORD queue)
+ {
+@@ -225,6 +247,7 @@ static HRESULT unlock_user_queue(DWORD queue)
+ {
+     HRESULT hr = RTWQ_E_INVALID_WORKQUEUE;
+     struct queue_handle *entry;
++    struct queue *ended = NULL;
+ 
+     if (!(queue & RTWQ_CALLBACK_QUEUE_PRIVATE_MASK))
+         return S_OK;
+@@ -236,14 +259,14 @@ static HRESULT unlock_user_queue(DWORD queue)
+         if (--entry->refcount == 0)
+         {
+             if (shared_mt_queue == queue) shared_mt_queue = 0;
+-            shutdown_queue((struct queue *)entry->obj);
+-            free(entry->obj);
++            ended = entry->obj;
+             entry->obj = next_free_user_queue;
+             next_free_user_queue = entry;
+         }
+         hr = S_OK;
+     }
+     LeaveCriticalSection(&queues_section);
++    if (ended) end_user_queue(ended);  /* waits for callbacks, and those may use queues */
+     return hr;
+ }
+ 
+@@ -336,13 +359,12 @@ static HRESULT pool_queue_init(const struct queue_desc *desc, struct queue *queu
+ {
+     TP_CALLBACK_ENVIRON_V3 env;
+     unsigned int max_thread, i;
+-
+-    queue->pool = CreateThreadpool(NULL);
++    TP_POOL *pool = CreateThreadpool(NULL);
+ 
+     memset(&env, 0, sizeof(env));
+     env.Version = 3;
+     env.Size = sizeof(env);
+-    env.Pool = queue->pool;
++    env.Pool = pool;
+     env.CleanupGroup = CreateThreadpoolCleanupGroup();
+     env.CleanupGroupCancelCallback = standard_queue_cleanup_callback;
+     env.CallbackPriority = TP_CALLBACK_PRIORITY_NORMAL;
+@@ -351,13 +373,12 @@ static HRESULT pool_queue_init(const struct queue_desc *desc, struct queue *queu
+         queue->envs[i] = env;
+         queue->envs[i].CallbackPriority = priorities[i];
+     }
+-    list_init(&queue->pending_items);
+-    InitializeCriticalSection(&queue->cs);
+ 
+     max_thread = (desc->queue_type == RTWQ_STANDARD_WORKQUEUE || desc->queue_type == RTWQ_WINDOW_WORKQUEUE) ? 1 : 4;
+ 
+-    SetThreadpoolThreadMinimum(queue->pool, 1);
+-    SetThreadpoolThreadMaximum(queue->pool, max_thread);
++    SetThreadpoolThreadMinimum(pool, 1);
++    SetThreadpoolThreadMaximum(pool, max_thread);
++    InterlockedExchangePointer((void **)&queue->pool, pool);
+ 
+     if (desc->queue_type == RTWQ_WINDOW_WORKQUEUE)
+         FIXME("RTWQ_WINDOW_WORKQUEUE is not supported.\n");
+@@ -382,6 +403,8 @@ static void CALLBACK standard_queue_worker(TP_CALLBACK_INSTANCE *instance, void
+     struct work_item *item = context;
+     RTWQASYNCRESULT *result = (RTWQASYNCRESULT *)item->result;
+ 
++    mark_worker();
++
+     TRACE("result object %p.\n", result);
+ 
+     /* Submitting from serial queue in reply mode, use different result object acting as receipt token.
+@@ -454,7 +477,9 @@ static void CALLBACK serial_queue_finalization_callback(PTP_CALLBACK_INSTANCE in
+ 
+     LeaveCriticalSection(&queue->cs);
+ 
++    IUnknown_Release(&item->IUnknown_iface);  /* the list's */
+     IUnknown_Release(&item->IUnknown_iface);
++    release_user_queue(queue);
+ }
+ 
+ static HRESULT serial_queue_init(const struct queue_desc *desc, struct queue *queue)
+@@ -469,9 +494,7 @@ static HRESULT serial_queue_init(const struct queue_desc *desc, struct queue *qu
+ 
+ static BOOL serial_queue_shutdown(struct queue *queue)
+ {
+-    unlock_user_queue(queue->target_queue);
+-
+-    return TRUE;
++    return TRUE;  /* what is in the list still runs, release_user_queue() lets go of the target */
+ }
+ 
+ static struct work_item * serial_queue_is_ack_token(struct queue *queue, struct work_item *item)
+@@ -491,8 +514,8 @@ static struct work_item * serial_queue_is_ack_token(struct queue *queue, struct
+ 
+ static void serial_queue_submit(struct queue *queue, struct work_item *item)
+ {
+-    struct work_item *head, *next_item = NULL;
+-    struct queue *target_queue;
++    struct work_item *head, *next_item = NULL, *token = NULL;
++    struct queue *target_queue, *previous = NULL;
+     HRESULT hr;
+ 
+     /* In reply mode queue will advance when 'reply_result' is invoked, in regular mode it will advance automatically,
+@@ -509,8 +532,10 @@ static void serial_queue_submit(struct queue *queue, struct work_item *item)
+     /* Serial queues could be chained together, detach from current queue before transitioning item to this one.
+        Items are not detached when submitted to pool queues, because pool queues won't forward them further. */
+     EnterCriticalSection(&item->queue->cs);
++    if (!list_empty(&item->entry)) previous = item->queue;
+     list_remove(&item->entry);
+     LeaveCriticalSection(&item->queue->cs);
++    if (previous) IUnknown_Release(&item->IUnknown_iface);
+ 
+     EnterCriticalSection(&queue->cs);
+ 
+@@ -520,10 +545,11 @@ static void serial_queue_submit(struct queue *queue, struct work_item *item)
+     {
+         /* Ack receipt token - pop waiting item, advance. */
+         next_item = serial_queue_get_next(queue, head);
+-        IUnknown_Release(&head->IUnknown_iface);
++        token = head;
+     }
+     else
+     {
++        InterlockedIncrement(&queue->refcount);
+         if (list_empty(&queue->pending_items))
+             next_item = item;
+         list_add_tail(&queue->pending_items, &item->entry);
+@@ -539,6 +565,14 @@ static void serial_queue_submit(struct queue *queue, struct work_item *item)
+     }
+ 
+     LeaveCriticalSection(&queue->cs);
++
++    if (previous) release_user_queue(previous);
++    if (token)
++    {
++        IUnknown_Release(&token->IUnknown_iface);
++        IUnknown_Release(&item->IUnknown_iface);
++        release_user_queue(queue);
++    }
+ }
+ 
+ static const struct queue_ops serial_queue_ops =
+@@ -631,11 +665,10 @@ static void init_work_queue(const struct queue_desc *desc, struct queue *queue)
+     assert(desc->ops != NULL);
+ 
+     queue->ops = desc->ops;
+-    if (SUCCEEDED(queue->ops->init(desc, queue)))
+-    {
+-        list_init(&queue->pending_items);
+-        InitializeCriticalSection(&queue->cs);
+-    }
++    queue->refcount = 1;
++    list_init(&queue->pending_items);
++    InitializeCriticalSection(&queue->cs);
++    queue->ops->init(desc, queue);
+ }
+ 
+ static HRESULT grab_queue(DWORD queue_id, struct queue **ret)
+@@ -659,6 +692,12 @@ static HRESULT grab_queue(DWORD queue_id, struct queue **ret)
+         struct queue_desc desc;
+ 
+         EnterCriticalSection(&queues_section);
++        if (queue->pool)  /* another thread was first */
++        {
++            LeaveCriticalSection(&queues_section);
++            *ret = queue;
++            return S_OK;
++        }
+         switch (queue_id)
+         {
+             case RTWQ_CALLBACK_QUEUE_IO:
+@@ -686,6 +725,56 @@ static HRESULT grab_queue(DWORD queue_id, struct queue **ret)
+     return *ret ? S_OK : RTWQ_E_INVALID_WORKQUEUE;
+ }
+ 
++static void release_user_queue(struct queue *queue)
++{
++    if (InterlockedDecrement(&queue->refcount)) return;
++    if (queue->ops == &serial_queue_ops) unlock_user_queue(queue->target_queue);
++    DeleteCriticalSection(&queue->cs);
++    free(queue);
++}
++
++static void close_user_queue(struct queue *queue)
++{
++    struct work_item *item, *item2;
++
++    queue->ops->shutdown(queue);
++    if (queue->ops != &serial_queue_ops)
++    {
++        EnterCriticalSection(&queue->cs);
++        LIST_FOR_EACH_ENTRY_SAFE(item, item2, &queue->pending_items, struct work_item, entry)
++        {
++            list_remove(&item->entry);
++            IUnknown_Release(&item->IUnknown_iface);
++        }
++        LeaveCriticalSection(&queue->cs);
++    }
++    release_user_queue(queue);
++}
++
++static void CALLBACK close_user_queue_callback(TP_CALLBACK_INSTANCE *instance, void *context)
++{
++    HMODULE module;
++
++    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++            (const WCHAR *)close_user_queue_callback, &module))
++        FreeLibraryWhenCallbackReturns(instance, module);
++    close_user_queue(context);
++}
++
++/* closing a pool waits for its callbacks, one of them can be the caller */
++static void end_user_queue(struct queue *queue)
++{
++    HMODULE module;
++
++    if (queue->ops != &serial_queue_ops && worker_tls != TLS_OUT_OF_INDEXES && TlsGetValue(worker_tls)
++            && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)close_user_queue_callback, &module))
++    {
++        if (TrySubmitThreadpoolCallback(close_user_queue_callback, queue, NULL)) return;
++        FreeLibrary(module);
++    }
++    close_user_queue(queue);
++}
++
+ static void shutdown_queue(struct queue *queue)
+ {
+     struct work_item *item, *item2;
+@@ -772,6 +861,8 @@ static void CALLBACK waiting_item_callback(TP_CALLBACK_INSTANCE *instance, void
+ {
+     struct work_item *item = context;
+ 
++    mark_worker();
++
+     TRACE("result object %p.\n", item->result);
+ 
+     invoke_async_callback(item->result);
+@@ -784,6 +875,8 @@ static void CALLBACK waiting_item_cancelable_callback(TP_CALLBACK_INSTANCE *inst
+ {
+     struct work_item *item = context;
+ 
++    mark_worker();
++
+     TRACE("result object %p.\n", item->result);
+ 
+     if (queue_release_pending_item(item))
+@@ -796,6 +889,8 @@ static void CALLBACK scheduled_item_callback(TP_CALLBACK_INSTANCE *instance, voi
+ {
+     struct work_item *item = context;
+ 
++    mark_worker();
++
+     TRACE("result object %p.\n", item->result);
+ 
+     invoke_async_callback(item->result);
+@@ -807,6 +902,8 @@ static void CALLBACK scheduled_item_cancelable_callback(TP_CALLBACK_INSTANCE *in
+ {
+     struct work_item *item = context;
+ 
++    mark_worker();
++
+     TRACE("result object %p.\n", item->result);
+ 
+     if (queue_release_pending_item(item))
+@@ -819,6 +916,8 @@ static void CALLBACK periodic_item_callback(TP_CALLBACK_INSTANCE *instance, void
+ {
+     struct work_item *item = context;
+ 
++    mark_worker();
++
+     IUnknown_AddRef(&item->IUnknown_iface);
+ 
+     invoke_async_callback(item->result);
+@@ -904,6 +1003,7 @@ static HRESULT queue_cancel_item(struct queue *queue, RTWQWORKITEM_KEY key)
+     TP_WAIT *wait_object;
+     TP_TIMER *timer_object;
+     struct work_item *item;
++    HRESULT hr = RTWQ_E_NOT_FOUND;  /* it ran while we waited */
+ 
+     EnterCriticalSection(&queue->cs);
+     LIST_FOR_EACH_ENTRY(item, &queue->pending_items, struct work_item, entry)
+@@ -954,9 +1054,10 @@ static HRESULT queue_cancel_item(struct queue *queue, RTWQWORKITEM_KEY key)
+                     invoke_async_callback(item->result);
+                 }
+                 IUnknown_Release(&item->IUnknown_iface);
++                hr = S_OK;
+             }
+             IUnknown_Release(&item->IUnknown_iface);
+-            return S_OK;
++            return hr;
+         }
+     }
+     LeaveCriticalSection(&queue->cs);

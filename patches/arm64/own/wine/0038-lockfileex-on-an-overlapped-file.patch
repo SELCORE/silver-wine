@@ -1,0 +1,57 @@
+ntdll, kernelbase: LockFileEx on an overlapped file
+it said pending and forgot the lock, so the program thought it had one. it waits for the lock now, as a call without
+overlapped does
+---
+diff --git a/dlls/kernelbase/file.c b/dlls/kernelbase/file.c
+index 9bd01e0..3db4547 100644
+--- a/dlls/kernelbase/file.c
++++ b/dlls/kernelbase/file.c
+@@ -3461,6 +3461,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH LockFileEx( HANDLE file, DWORD flags, DWORD reserv
+ {
+     LARGE_INTEGER count, offset;
+     LPVOID cvalue = NULL;
++    NTSTATUS status;
+ 
+     if (reserved)
+     {
+@@ -3478,10 +3479,16 @@ BOOL WINAPI DECLSPEC_HOTPATCH LockFileEx( HANDLE file, DWORD flags, DWORD reserv
+ 
+     if (((ULONG_PTR)overlapped->hEvent & 1) == 0) cvalue = overlapped;
+ 
+-    return set_ntstatus( NtLockFile( file, overlapped->hEvent, NULL, cvalue,
+-                                     NULL, &offset, &count, NULL,
+-                                     flags & LOCKFILE_FAIL_IMMEDIATELY,
+-                                     flags & LOCKFILE_EXCLUSIVE_LOCK ));
++    status = NtLockFile( file, overlapped->hEvent, NULL, cvalue,
++                         NULL, &offset, &count, NULL,
++                         flags & LOCKFILE_FAIL_IMMEDIATELY,
++                         flags & LOCKFILE_EXCLUSIVE_LOCK );
++    if (!status)  /* for GetOverlappedResult() */
++    {
++        overlapped->Internal = status;
++        overlapped->InternalHigh = 0;
++    }
++    return set_ntstatus( status );
+ }
+ 
+ 
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index c2af28a..1b21e83 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -6869,12 +6869,9 @@ NTSTATUS WINAPI NtLockFile( HANDLE file, HANDLE event, PIO_APC_ROUTINE apc, void
+             if (!ret && event) NtSetEvent( event, NULL );
+             return ret;
+         }
+-        if (async)
+-        {
+-            FIXME( "Async I/O lock wait not implemented, might deadlock\n" );
+-            if (handle) NtClose( handle );
+-            return STATUS_PENDING;
+-        }
++        /* nothing would ever finish a pending lock, and the program took it for its own. Wait here, a lock may
++         * also come at once. */
++        if (async) WARN( "waiting for a lock on an overlapped file\n" );
+         if (handle)
+         {
+             NtWaitForSingleObject( handle, FALSE, NULL );

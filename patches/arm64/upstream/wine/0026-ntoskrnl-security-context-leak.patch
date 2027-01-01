@@ -1,0 +1,33 @@
+ntoskrnl: Free the IO_SECURITY_CONTEXT structure
+from https://github.com/wine-mirror/wine ceedc3ff0855269fd609ab1d4153af5b66ad9ef2 (after 12.0-rc2), lgpl-2.1-or-later. as it is, without its tests. every open of a driver's device lost a small structure
+---
+diff --git a/dlls/ntoskrnl.exe/ntoskrnl.c b/dlls/ntoskrnl.exe/ntoskrnl.c
+index 1178a4f..9ff31b2 100644
+--- a/dlls/ntoskrnl.exe/ntoskrnl.c
++++ b/dlls/ntoskrnl.exe/ntoskrnl.c
+@@ -2123,6 +2123,7 @@ NTSTATUS WINAPI IoReportResourceUsage( UNICODE_STRING *name, DRIVER_OBJECT *drv_
+  */
+ VOID WINAPI IoCompleteRequest( IRP *irp, UCHAR priority_boost )
+ {
++    IO_SECURITY_CONTEXT *sec_ctx = NULL;
+     IO_STACK_LOCATION *irpsp;
+     PIO_COMPLETION_ROUTINE routine;
+     NTSTATUS status, stat;
+@@ -2131,6 +2132,9 @@ VOID WINAPI IoCompleteRequest( IRP *irp, UCHAR priority_boost )
+ 
+     TRACE( "%p %u\n", irp, priority_boost );
+ 
++    if (IoGetCurrentIrpStackLocation( irp )->MajorFunction == IRP_MJ_CREATE)
++        sec_ctx = IoGetCurrentIrpStackLocation( irp )->Parameters.Create.SecurityContext;
++
+     status = irp->IoStatus.Status;
+     while (irp->CurrentLocation <= irp->StackCount)
+     {
+@@ -2170,6 +2174,7 @@ VOID WINAPI IoCompleteRequest( IRP *irp, UCHAR priority_boost )
+     if (irp->UserEvent) KeSetEvent( irp->UserEvent, IO_NO_INCREMENT, FALSE );
+ 
+     IoFreeIrp( irp );
++    free( sec_ctx );
+ }
+ 
+ 

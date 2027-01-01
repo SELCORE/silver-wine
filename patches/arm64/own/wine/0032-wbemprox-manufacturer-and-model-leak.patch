@@ -1,0 +1,18 @@
+wbemprox: manufacturer and model leak
+Win32_ComputerSystem did not say that these two strings are allocated, so every query lost them
+---
+diff --git a/dlls/wbemprox/builtin.c b/dlls/wbemprox/builtin.c
+index 648a630..b229fe2 100644
+--- a/dlls/wbemprox/builtin.c
++++ b/dlls/wbemprox/builtin.c
+@@ -109,8 +109,8 @@ static const struct column col_compsys[] =
+     { L"Domain",                    CIM_STRING },
+     { L"DomainRole",                CIM_UINT16 },
+     { L"HypervisorPresent",         CIM_BOOLEAN },
+-    { L"Manufacturer",              CIM_STRING },
+-    { L"Model",                     CIM_STRING },
++    { L"Manufacturer",              CIM_STRING|COL_FLAG_DYNAMIC },
++    { L"Model",                     CIM_STRING|COL_FLAG_DYNAMIC },
+     { L"Name",                      CIM_STRING|COL_FLAG_DYNAMIC },
+     { L"NumberOfLogicalProcessors", CIM_UINT32 },
+     { L"NumberOfProcessors",        CIM_UINT32 },

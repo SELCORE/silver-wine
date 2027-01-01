@@ -1,0 +1,30 @@
+secur32: credentials give their key and certificate back
+every AcquireCredentialsHandle for the server side kept its certificate and private key for good. MEASURED on the linux build
+with the tls part of sp-appstorm.c (in silver-palace-launcher), 4 threads: 69 -> 140 MB in 6 seconds before, steady at 24 MB
+after, x86_64 and i686 the same, 0 wrong in about 17000 connections each
+---
+diff --git a/dlls/secur32/schannel.c b/dlls/secur32/schannel.c
+index 1e149d7..5a5daf2 100644
+--- a/dlls/secur32/schannel.c
++++ b/dlls/secur32/schannel.c
+@@ -810,7 +810,7 @@ static SECURITY_STATUS SEC_ENTRY schan_FreeCredentialsHandle(
+     creds = schan_free_handle(phCredential->dwLower, SCHAN_HANDLE_CRED);
+     if (!creds) return SEC_E_INVALID_HANDLE;
+ 
+-    if (creds->credential_use == SECPKG_CRED_OUTBOUND)
++    /* those of a server too, they hold its certificate and key */
+     {
+         struct free_certificate_credentials_params params = { creds };
+         GNUTLS_CALL( free_certificate_credentials, &params );
+diff --git a/dlls/secur32/schannel_gnutls.c b/dlls/secur32/schannel_gnutls.c
+index 83b9f8f..605f267 100644
+--- a/dlls/secur32/schannel_gnutls.c
++++ b/dlls/secur32/schannel_gnutls.c
+@@ -1364,6 +1364,7 @@ static gnutls_x509_privkey_t get_x509_key(ULONG key_size, const BYTE *key_blob)
+         return NULL;
+     }
+ 
++    pgnutls_privkey_deinit(key);  /* x509key is a copy */
+     return x509key;
+ }
+ 

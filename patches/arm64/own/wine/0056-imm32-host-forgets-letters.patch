@@ -1,0 +1,54 @@
+imm32: the mac's input method forgets a half typed letter too
+when the chat closed half way only the program's side forgot the letter, and the next chat began with it. now the mac is told when the program drops it, when the input context goes away (this wine drops it there), and when a context without an open letter becomes the active one. after silver_ime_leftover in silver-palace-launcher, written new here because this wine ends the composition itself. here it only compiles so far
+---
+diff --git a/dlls/imm32/ime.c b/dlls/imm32/ime.c
+index a6663d7..66da3f1 100644
+--- a/dlls/imm32/ime.c
++++ b/dlls/imm32/ime.c
+@@ -532,17 +532,34 @@ BOOL WINAPI ImeSelect( HIMC himc, BOOL select )
+     return TRUE;
+ }
+ 
++/* The host's input method forgets the letter it is putting together. */
++static void ime_host_forget( INPUTCONTEXT *ctx )
++{
++    NtUserNotifyIMEStatus( ctx->hWnd, FALSE );
++}
++
+ BOOL WINAPI ImeSetActiveContext( HIMC himc, BOOL flag )
+ {
++    struct ime_private *priv;
+     INPUTCONTEXT *ctx;
+     UINT msg;
+ 
+-    TRACE( "himc %p, flag %#x stub!\n", himc, flag );
++    TRACE( "himc %p, flag %#x\n", himc, flag );
++    if (flag && (ctx = ImmLockIMC( himc )))
++    {
++        if ((priv = ImmLockIMCC( ctx->hPrivate )))
++        {
++            if (!priv->in_composition) ime_host_forget( ctx ); /* what it still has is from before */
++            ImmUnlockIMCC( ctx->hPrivate );
++        }
++        ImmUnlockIMC( himc );
++    }
+     if (!flag && (msg = ime_set_composition_status( himc, FALSE )))
+     {
+         if ((ctx = ImmLockIMC( himc )))
+         {
+             input_context_set_comp_str( ctx, NULL, 0 );
++            ime_host_forget( ctx );
+             ImmUnlockIMC( himc );
+         }
+         ime_send_message( himc, msg, 0, 0 );
+@@ -771,7 +788,10 @@ BOOL WINAPI NotifyIME( HIMC himc, DWORD action, DWORD index, DWORD value )
+         case CPS_CANCEL:
+             input_context_set_comp_str( ctx, NULL, 0 );
+             if ((msg = ime_set_composition_status( himc, FALSE )))
++            {
++                ime_host_forget( ctx );
+                 ime_send_message( himc, msg, 0, 0 );
++            }
+             break;
+         default:
+             FIXME( "himc %p, action %#lx, index %#lx, value %#lx stub!\n", himc, action, index, value );

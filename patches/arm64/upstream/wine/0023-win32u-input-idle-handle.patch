@@ -1,0 +1,60 @@
+win32u: Close idle event handle in NtUserWaitForInputIdle()
+from https://github.com/wine-mirror/wine ed66b79e8ae6f482a3085ac009797732c2279f73 (after 12.0-rc2), lgpl-2.1-or-later. as it is, without its tests. every WaitForInputIdle left a handle open
+---
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index f974ccb..b9e2bfe 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -3537,6 +3537,7 @@ DWORD WINAPI NtUserWaitForInputIdle( HANDLE process, DWORD timeout, BOOL wow )
+         LARGE_INTEGER time;
+ 
+         status = NtWaitForMultipleObjects( 2, handles, WaitAny, FALSE, get_nt_timeout( &time, timeout ) );
++        NtClose( handles[1] );
+         if (NT_ERROR(status))
+         {
+             SetLastError( RtlNtStatusToDosError( status ));
+@@ -3550,28 +3551,30 @@ DWORD WINAPI NtUserWaitForInputIdle( HANDLE process, DWORD timeout, BOOL wow )
+         ret = NtUserMsgWaitForMultipleObjectsEx( 2, handles, timeout - elapsed, QS_SENDMESSAGE, 0 );
+         switch (ret)
+         {
+-        case WAIT_OBJECT_0:
+-            return 0;
+         case WAIT_OBJECT_0+2:
+             process_sent_messages();
+-            break;
++            if (timeout != INFINITE)
++            {
++                elapsed = NtGetTickCount() - start_time;
++                if (elapsed > timeout)
++                {
++                    ret = WAIT_TIMEOUT;
++                    break;
++                }
++            }
++            continue;
+         case WAIT_TIMEOUT:
+         case WAIT_FAILED:
+             TRACE("timeout or error\n");
+-            return ret;
+-        default:
++            break;
++         default:
+             TRACE("finished\n");
+-            return 0;
+-        }
+-        if (timeout != INFINITE)
+-        {
+-            elapsed = NtGetTickCount() - start_time;
+-            if (elapsed > timeout)
+-                break;
++            ret = 0;
++            break;
+         }
++        NtClose( handles[1] );
++        return ret;
+     }
+-
+-    return WAIT_TIMEOUT;
+ }
+ 
+ /***********************************************************************

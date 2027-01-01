@@ -1,0 +1,35 @@
+ntdll: MEM_RESET without the memory lock on macos
+the rest of silver_flush_unlocked. VirtualAlloc( MEM_RESET ) of 512 MB kept every other thread's memory calls waiting for 25 ms on the M5 (sp-standstill.c, a6-beta19). MADV_DONTNEED keeps the contents on macos, so another thread can't lose anything. linux stays as it was
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 34d21637..eaf34caf 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -5673,6 +5673,7 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
+     void *base;
+     unsigned int vprot;
+     BOOL is_dos_memory = FALSE;
++    BOOL reset = FALSE;
+     struct file_view *view;
+     sigset_t sigset;
+     SIZE_T size = *size_ptr;
+@@ -5777,7 +5778,11 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
+     else if (type & MEM_RESET)
+     {
+         if (!(view = find_view( base, size ))) status = STATUS_NOT_MAPPED_VIEW;
++#ifdef __APPLE__
++        else reset = TRUE;  /* below, without the lock: here it takes nothing away, and 25 ms for 512 MB */
++#else
+         else madvise( base, size, MADV_DONTNEED );
++#endif
+     }
+     else  /* commit the pages */
+     {
+@@ -5806,6 +5811,7 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
+     if (!status) VIRTUAL_DEBUG_DUMP_VIEW( view );
+ 
+     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++    if (reset) madvise( base, size, MADV_DONTNEED );
+ 
+     if (status == STATUS_SUCCESS)
+     {

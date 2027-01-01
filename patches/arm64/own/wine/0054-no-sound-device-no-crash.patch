@@ -1,0 +1,159 @@
+xaudio2: no output device, or one that goes away, does not crash the program
+faudio had asserts there, and they are compiled out: without a device CreateMasteringVoice used a null pointer, and wine said it
+had worked. it gives an error now, and the thread that plays stops when the device is gone at any of its calls. MEASURED on
+the linux build without a device, sp-soundstorm.c (in silver-palace-launcher): crash in the first second before, 15 s with
+nothing wrong after, as x86_64 and i686. a device that goes away while it plays is only read, not tried
+---
+diff --git a/dlls/xaudio2_7/xaudio_dll.c b/dlls/xaudio2_7/xaudio_dll.c
+index 2c42a99..6161ba9 100644
+--- a/dlls/xaudio2_7/xaudio_dll.c
++++ b/dlls/xaudio2_7/xaudio_dll.c
+@@ -1748,6 +1748,7 @@ static HRESULT WINAPI IXAudio2Impl_CreateMasteringVoice(IXAudio2 *iface,
+ {
+     IXAudio2Impl *This = impl_from_IXAudio2(iface);
+     FAudioEffectChain *chain;
++    HRESULT hr;
+ 
+     TRACE("(%p)->(%p, %u, %u, 0x%x, %p)\n", This,
+             ppMasteringVoice, inputChannels, inputSampleRate, flags, pEffectChain);
+@@ -1777,16 +1778,27 @@ static HRESULT WINAPI IXAudio2Impl_CreateMasteringVoice(IXAudio2 *iface,
+ #if XAUDIO2_VER >= 8
+     TRACE("device id %s, category %#x\n", debugstr_w(deviceId), streamCategory);
+ 
+-    FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
++    hr = FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
+             inputSampleRate, flags, NULL /* TODO: (uint16_t*)deviceId */,
+             This->mst.effect_chain, (FAudioStreamCategory)streamCategory);
+ #else
+     TRACE("device index %u\n", index);
+ 
+-    FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
++    hr = FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
+             inputSampleRate, flags, index, This->mst.effect_chain);
+ #endif
+ 
++    /* without an output there is no voice */
++    if (FAILED(hr))
++    {
++        WARN("no mastering voice, hr %#lx\n", hr);
++        free_effect_chain(This->mst.effect_chain);
++        This->mst.effect_chain = NULL;
++        LeaveCriticalSection(&This->mst.lock);
++        *ppMasteringVoice = NULL;
++        return hr;
++    }
++
+     This->mst.in_use = TRUE;
+ 
+     LeaveCriticalSection(&This->mst.lock);
+diff --git a/libs/faudio/src/FAudio_platform_win32.c b/libs/faudio/src/FAudio_platform_win32.c
+index 714d36c..a63efed 100644
+--- a/libs/faudio/src/FAudio_platform_win32.c
++++ b/libs/faudio/src/FAudio_platform_win32.c
+@@ -153,9 +153,9 @@ static HRESULT FAudio_FillAudioClientBuffer(
+ static DWORD WINAPI FAudio_AudioClientThread(void *user)
+ {
+ 	struct FAudioAudioClientThreadArgs *args = user;
+-	IAudioRenderClient *render_client;
++	IAudioRenderClient *render_client = NULL;
+ 	HRESULT hr = S_OK;
+-	UINT frames, padding = 0;
++	UINT frames = 0, padding = 0;
+ 
+ 	FAudio_set_thread_name(__func__);
+ 
+@@ -164,33 +164,24 @@ static DWORD WINAPI FAudio_AudioClientThread(void *user)
+ 		&IID_IAudioRenderClient,
+ 		(void **)&render_client
+ 	);
+-	FAudio_assert(!FAILED(hr) && "Failed to get IAudioRenderClient service!");
++	/* The device can be gone at any of these calls. Then there is nothing to play on any more. */
++	if (FAILED(hr))
++	{
++		FAudio_free(args);
++		return 0;
++	}
+ 
+ 	hr = IAudioClient_GetBufferSize(args->client, &frames);
+-	FAudio_assert(!FAILED(hr) && "Failed to get IAudioClient buffer size!");
++	if (SUCCEEDED(hr)) hr = FAudio_FillAudioClientBuffer(args, render_client, frames, 0);
++	if (SUCCEEDED(hr)) hr = IAudioClient_Start(args->client);
+ 
+-	hr = FAudio_FillAudioClientBuffer(args, render_client, frames, 0);
+-	FAudio_assert(!FAILED(hr) && "Failed to initialize IAudioClient buffer!");
+-
+-	hr = IAudioClient_Start(args->client);
+-	FAudio_assert(!FAILED(hr) && "Failed to start IAudioClient!");
+-
+-	while (WaitForMultipleObjects(2, args->events, FALSE, INFINITE) == WAIT_OBJECT_0)
++	while (SUCCEEDED(hr) && WaitForMultipleObjects(2, args->events, FALSE, INFINITE) == WAIT_OBJECT_0)
+ 	{
+ 		hr = IAudioClient_GetCurrentPadding(args->client, &padding);
+-		if (hr == AUDCLNT_E_DEVICE_INVALIDATED)
+-		{
+-			/* Device was removed, just exit */
+-			break;
+-		}
+-		FAudio_assert(!FAILED(hr) && "Failed to get IAudioClient current padding!");
+-
+-		hr = FAudio_FillAudioClientBuffer(args, render_client, frames, padding);
+-		FAudio_assert(!FAILED(hr) && "Failed to fill IAudioClient buffer!");
++		if (SUCCEEDED(hr)) hr = FAudio_FillAudioClientBuffer(args, render_client, frames, padding);
+ 	}
+ 
+-	hr = IAudioClient_Stop(args->client);
+-	FAudio_assert(!FAILED(hr) && "Failed to stop IAudioClient!");
++	IAudioClient_Stop(args->client);
+ 
+ 	IAudioRenderClient_Release(render_client);
+ 	FAudio_free(args);
+@@ -393,8 +384,10 @@ void FAudio_PlatformInit(
+ 	data->stopEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+ 	FAudio_assert(!!data->stopEvent && "Failed to create FAudio thread stop event!");
+ 
++	/* no device, no crash.
++	 * FAudio_CreateMasteringVoice turns the missing platformDevice into an error. */
+ 	hr = FAudio_OpenDevice(deviceIndex, &device);
+-	FAudio_assert(!FAILED(hr) && "Failed to get audio device!");
++	if (FAILED(hr)) goto failed;
+ 
+ 	hr = IMMDevice_Activate(
+ 		device,
+@@ -403,8 +396,8 @@ void FAudio_PlatformInit(
+ 		NULL,
+ 		(void **)&data->client
+ 	);
+-	FAudio_assert(!FAILED(hr) && "Failed to create audio client!");
+ 	IMMDevice_Release(device);
++	if (FAILED(hr)) goto failed;
+ 
+ 	if (flags & FAUDIO_1024_QUANTUM) duration = 213333;
+ 	else duration = 100000;
+@@ -418,10 +411,10 @@ void FAudio_PlatformInit(
+ 		&args->format.Format,
+ 		&GUID_NULL
+ 	);
+-	FAudio_assert(!FAILED(hr) && "Failed to initialize audio client!");
++	if (FAILED(hr)) goto failed;
+ 
+ 	hr = IAudioClient_SetEventHandle(data->client, audioEvent);
+-	FAudio_assert(!FAILED(hr) && "Failed to set audio client event!");
++	if (FAILED(hr)) goto failed;
+ 
+ 	mixFormat->Format.wFormatTag = args->format.Format.wFormatTag;
+ 	mixFormat->Format.nChannels = args->format.Format.nChannels;
+@@ -459,6 +452,14 @@ void FAudio_PlatformInit(
+ 	*updateSize = args->updateSize;
+ 	*platformDevice = data;
+ 	return;
++
++failed:
++	if (data->client) IAudioClient_Release(data->client);
++	CloseHandle(data->stopEvent);
++	CloseHandle(audioEvent);
++	FAudio_free(data);
++	FAudio_free(args);
++	FAudio_PlatformRelease();
+ }
+ 
+ void FAudio_PlatformQuit(void* platformDevice)

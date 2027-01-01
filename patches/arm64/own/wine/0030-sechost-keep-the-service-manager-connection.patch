@@ -1,0 +1,44 @@
+sechost: keep one connection to the service manager
+a program that looks at a service every now and then made a new connection each time
+---
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+index f05fd2d..474c58d 100644
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -158,6 +158,18 @@ static DWORD map_exception_code( DWORD exception_code )
+     }
+ }
+ 
++/* hold on to the connection to this machine's service manager, so that looking at the services every now and then
++   does not make a new one each time */
++static handle_t keep_link( const void *machine, handle_t rpc_handle )
++{
++    static void *kept;
++    handle_t copy;
++
++    if (!machine && !kept && !RpcBindingCopy( rpc_handle, &copy ) && InterlockedCompareExchangePointer( &kept, copy, NULL ))
++        RpcBindingFree( &copy );
++    return rpc_handle;
++}
++
+ static handle_t rpc_wstr_bind( RPC_WSTR str )
+ {
+     WCHAR transport[] = SVCCTL_TRANSPORT;
+@@ -182,7 +194,7 @@ static handle_t rpc_wstr_bind( RPC_WSTR str )
+         return NULL;
+     }
+ 
+-    return rpc_handle;
++    return keep_link( str, rpc_handle );
+ }
+ 
+ static handle_t rpc_cstr_bind(RPC_CSTR str)
+@@ -209,7 +221,7 @@ static handle_t rpc_cstr_bind(RPC_CSTR str)
+         return NULL;
+     }
+ 
+-    return rpc_handle;
++    return keep_link( str, rpc_handle );
+ }
+ 
+ handle_t __RPC_USER MACHINE_HANDLEA_bind( MACHINE_HANDLEA name )

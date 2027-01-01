@@ -1,0 +1,25 @@
+ntdll: Avoid modifying 16 bytes below the stack pointer when returning to KiUserEmulationDispatcher
+from https://github.com/wine-mirror/wine fede0b891ad56ba563ebb619b9da06dca84b4b3b (after 12.0-rc2), lgpl-2.1-or-later. as it is, without its tests. a thread of x86_64 code that was suspended lost what it kept in the 16 bytes below its stack pointer. windows leaves them alone, mono's garbage collector needs that
+---
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+index ae8b13f..bb16287 100644
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -379,7 +379,7 @@ static void restore_context( struct thread_data *data, const CONTEXT *context, u
+ 
+     if (is_emulated_code( context->Pc ))
+     {
+-        CONTEXT *user_context = (CONTEXT *)((context->Sp - sizeof(CONTEXT)) & ~15);
++        CONTEXT *user_context = (CONTEXT *)((context->Sp - sizeof(CONTEXT) - 16) & ~15);
+ 
+         data->teb->ChpeV2CpuAreaInfo->InSimulation = 1;
+         *user_context = *context;
+@@ -1620,7 +1620,7 @@ static void usr2_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+ 
+     if (is_emulated_code( frame->pc ))
+     {
+-        CONTEXT *user_context = (CONTEXT *)((frame->sp - sizeof(CONTEXT)) & ~15);
++        CONTEXT *user_context = (CONTEXT *)((frame->sp - sizeof(CONTEXT) - 16) & ~15);
+ 
+         data->teb->ChpeV2CpuAreaInfo->InSimulation = 1;
+         user_context->ContextFlags = CONTEXT_FULL;

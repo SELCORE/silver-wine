@@ -1,0 +1,165 @@
+winebus: a controller that is slow to take its rumble doesn't stop the game
+XInputSetState waits on the calling thread, often the game's main one, until the controller took the rumble. one that never
+answers stopped the program for good, a slow one made every frame longer. a thread of its own sends the rumbles now, always
+the newest one of each controller. WINE_SILVER_PAD_RUMBLE=0 is the old way. MEASURED on a linux build of this wine with
+sp-fakepad.c and sp-padfreeze.c: a rumble that never returns stops the main thread after 6 frames before, runs on after (2 of
+2 runs), 20 ms rumbles worst frame 46 -> 16 ms, and 25 s of sp-hidstorm with replugging and rumbles the same as before. not
+tried with a real controller on this wine
+---
+diff --git a/dlls/winebus.sys/bus_sdl.c b/dlls/winebus.sys/bus_sdl.c
+index 64ec6b0..dc36d31 100644
+--- a/dlls/winebus.sys/bus_sdl.c
++++ b/dlls/winebus.sys/bus_sdl.c
+@@ -38,6 +38,7 @@
+ #endif
+ 
+ #include <pthread.h>
++#include <signal.h>
+ 
+ #include "ntstatus.h"
+ #include "windef.h"
+@@ -64,6 +65,7 @@ static pthread_mutex_t sdl_cs = PTHREAD_MUTEX_INITIALIZER;
+ static const struct bus_options *options;
+ 
+ static void *sdl_handle = NULL;
++static BOOL silver_rumble_on;
+ static UINT quit_event = -1;
+ static struct list event_queue = LIST_INIT(event_queue);
+ static struct list device_list = LIST_INIT(device_list);
+@@ -464,6 +466,102 @@ static void sdl_device_stop(struct unix_device *iface)
+     pthread_mutex_unlock(&sdl_cs);
+ }
+ 
++/* a thread of its own sends the rumbles, the program doesn't wait for the controller */
++struct silver_rumble
++{
++    SDL_JoystickID id;
++    BOOL wanted;
++    USHORT rumble, buzz, left, right;
++    UINT duration_ms;
++};
++static struct silver_rumble silver_rumbles[16];  /* the newest one of each controller */
++static pthread_mutex_t silver_rumble_cs = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t silver_rumble_cond = PTHREAD_COND_INITIALIZER;
++static SDL_Joystick *(*pSDL_JoystickFromInstanceID)(SDL_JoystickID id);
++static void (*pSDL_LockJoysticks)(void);
++static void (*pSDL_UnlockJoysticks)(void);
++
++static void silver_rumble_now(SDL_Joystick *joystick, const struct silver_rumble *r)
++{
++    pSDL_JoystickRumble(joystick, r->rumble, r->buzz, r->duration_ms);
++    if (pSDL_JoystickRumbleTriggers) pSDL_JoystickRumbleTriggers(joystick, r->left, r->right, r->duration_ms);
++}
++
++static void *silver_rumble_thread(void *arg)
++{
++    unsigned int i, next = 0;
++
++    pthread_mutex_lock(&silver_rumble_cs);
++    for (;;)
++    {
++        struct silver_rumble todo;
++        SDL_Joystick *joystick;
++
++        for (i = 0; i < ARRAY_SIZE(silver_rumbles); i++)  /* in turn, so that no controller waits for good */
++            if (silver_rumbles[(next + i) % ARRAY_SIZE(silver_rumbles)].wanted) break;
++        if (i == ARRAY_SIZE(silver_rumbles))
++        {
++            pthread_cond_wait(&silver_rumble_cond, &silver_rumble_cs);
++            continue;
++        }
++        i = (next + i) % ARRAY_SIZE(silver_rumbles);
++        next = i + 1;
++        todo = silver_rumbles[i];
++        silver_rumbles[i].wanted = FALSE;
++        pthread_mutex_unlock(&silver_rumble_cs);
++
++        pSDL_LockJoysticks();  /* it can't be closed meanwhile */
++        if ((joystick = pSDL_JoystickFromInstanceID(todo.id))) silver_rumble_now(joystick, &todo);
++        pSDL_UnlockJoysticks();
++
++        pthread_mutex_lock(&silver_rumble_cs);
++    }
++    return NULL;
++}
++
++static void silver_rumble_start(void)
++{
++    const char *env = getenv("WINE_SILVER_PAD_RUMBLE");
++    sigset_t all, old;
++    pthread_t thread;
++
++    if (env && !strcmp(env, "0")) return;
++    pSDL_JoystickFromInstanceID = dlsym(sdl_handle, "SDL_JoystickFromInstanceID");
++    pSDL_LockJoysticks = dlsym(sdl_handle, "SDL_LockJoysticks");
++    pSDL_UnlockJoysticks = dlsym(sdl_handle, "SDL_UnlockJoysticks");
++    if (!pSDL_JoystickRumble || !pSDL_JoystickFromInstanceID || !pSDL_LockJoysticks || !pSDL_UnlockJoysticks) return;
++
++    sigfillset(&all);  /* Wine's signals are not for this thread */
++    pthread_sigmask(SIG_SETMASK, &all, &old);
++    if (!pthread_create(&thread, NULL, silver_rumble_thread, NULL))
++    {
++        pthread_detach(thread);
++        silver_rumble_on = TRUE;
++    }
++    pthread_sigmask(SIG_SETMASK, &old, NULL);
++}
++
++static void silver_rumble_send(struct sdl_device *impl, UINT duration_ms, USHORT rumble, USHORT buzz, USHORT left, USHORT right)
++{
++    struct silver_rumble new = {impl->id, TRUE, rumble, buzz, left, right, duration_ms};
++    unsigned int i, slot = ARRAY_SIZE(silver_rumbles);
++
++    if (silver_rumble_on)
++    {
++        pthread_mutex_lock(&silver_rumble_cs);
++        for (i = 0; i < ARRAY_SIZE(silver_rumbles); i++)
++        {
++            if (silver_rumbles[i].wanted && silver_rumbles[i].id == impl->id) break;
++            if (!silver_rumbles[i].wanted && slot == ARRAY_SIZE(silver_rumbles)) slot = i;
++        }
++        if (i == ARRAY_SIZE(silver_rumbles)) i = slot;
++        if (i < ARRAY_SIZE(silver_rumbles)) silver_rumbles[i] = new;
++        pthread_cond_signal(&silver_rumble_cond);
++        pthread_mutex_unlock(&silver_rumble_cs);
++    }
++    else silver_rumble_now(impl->sdl_joystick, &new);
++}
++
+ static NTSTATUS sdl_device_haptics_start(struct unix_device *iface, UINT duration_ms,
+                                          USHORT rumble_intensity, USHORT buzz_intensity,
+                                          USHORT left_intensity, USHORT right_intensity)
+@@ -476,11 +574,7 @@ static NTSTATUS sdl_device_haptics_start(struct unix_device *iface, UINT duratio
+     if (!(impl->effect_support & EFFECT_SUPPORT_HAPTICS)) return STATUS_NOT_SUPPORTED;
+ 
+     if (impl->effect_support & WINE_SDL_JOYSTICK_RUMBLE)
+-    {
+-        pSDL_JoystickRumble(impl->sdl_joystick, rumble_intensity, buzz_intensity, duration_ms);
+-        if (pSDL_JoystickRumbleTriggers)
+-            pSDL_JoystickRumbleTriggers(impl->sdl_joystick, left_intensity, right_intensity, duration_ms);
+-    }
++        silver_rumble_send(impl, duration_ms, rumble_intensity, buzz_intensity, left_intensity, right_intensity);
+     else if (impl->effect_support & SDL_HAPTIC_LEFTRIGHT)
+     {
+         SDL_HapticEffect effect;
+@@ -513,11 +607,7 @@ static NTSTATUS sdl_device_haptics_stop(struct unix_device *iface)
+     TRACE("iface %p.\n", iface);
+ 
+     if (impl->effect_support & WINE_SDL_JOYSTICK_RUMBLE)
+-    {
+-        pSDL_JoystickRumble(impl->sdl_joystick, 0, 0, 0);
+-        if (pSDL_JoystickRumbleTriggers)
+-            pSDL_JoystickRumbleTriggers(impl->sdl_joystick, 0, 0, 0);
+-    }
++        silver_rumble_send(impl, 0, 0, 0, 0, 0);
+     else if (impl->effect_support & SDL_HAPTIC_LEFTRIGHT)
+         pSDL_HapticStopAll(impl->sdl_haptic);
+     else if (impl->effect_support & WINE_SDL_HAPTIC_RUMBLE)
+@@ -1198,6 +1288,7 @@ NTSTATUS sdl_bus_init(void *args)
+ 
+     pSDL_JoystickEventState(SDL_ENABLE);
+     pSDL_GameControllerEventState(SDL_ENABLE);
++    silver_rumble_start();
+ 
+     /* Process mappings */
+     if (pSDL_GameControllerAddMapping)
