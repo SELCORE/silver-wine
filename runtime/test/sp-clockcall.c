@@ -41,7 +41,7 @@ static LONG64 wall(void)
 int main( int argc, char **argv )
 {
     int i, bad = 0, n = 2000000;
-    LONG64 a, b, w, last, inside[3];
+    LONG64 a, b, w, last, inside;
     HANDLE t[4];
     double ns, drift;
 
@@ -79,7 +79,6 @@ int main( int argc, char **argv )
     {
         char cmd[MAX_PATH + 16], line[64] = "";
         FILE *p;
-        GetModuleFileNameA( NULL, line, 0 );
         cmd[0] = '"';
         GetModuleFileNameA( NULL, cmd + 1, MAX_PATH );
         strcat( cmd, "\" child" );
@@ -88,9 +87,9 @@ int main( int argc, char **argv )
         fgets( line, sizeof(line), p );
         _pclose( p );
         b = now();
-        inside[i] = _atoi64( line );
-        if (inside[i] < a || inside[i] > b)
-            printf( "clockcall: WRONG, another process says %lld between %lld and %lld\n", inside[i], a, b ), bad++;
+        inside = _atoi64( line );
+        if (inside < a || inside > b)
+            printf( "clockcall: WRONG, another process says %lld between %lld and %lld\n", inside, a, b ), bad++;
     }
     printf( "clockcall: %d wrong\n", bad );
     return bad;

@@ -16,7 +16,7 @@ enum { CODE = 4, PLAIN = 4, SLOTS = 65536 };
 static volatile LONG stop, wrong, runs, reused, next;
 static HANDLE sections[8];
 static volatile LONG mapped;
-static volatile LONG was_plain[SLOTS], was_code[SLOTS];
+static volatile LONG used[SLOTS];
 
 static LONG slot( void *p ) { return ((ULONG_PTR)p >> 16) % SLOTS; }
 
@@ -49,7 +49,7 @@ static DWORD WINAPI code( void *arg )
         DWORD old;
 
         if (!p) continue;
-        if (was_plain[slot( p )] || was_code[slot( p )]) InterlockedIncrement( &reused );
+        if (used[slot( p )]) InterlockedIncrement( &reused );
         write_code( p + at, v );
         if (later) VirtualProtect( p, size, PAGE_EXECUTE_READWRITE, &old );
         run( p + at, v, "fresh code" );
@@ -62,8 +62,7 @@ static DWORD WINAPI code( void *arg )
             write_code( p + at, v = InterlockedIncrement( &next ) );
             run( p + at, v, "code after a decommit" );
         }
-        was_code[slot( p )] = 1;
-        was_plain[slot( p )] = 0;
+        used[slot( p )] = 1;
         VirtualFree( p, 0, MEM_RELEASE );
         if (seed & 0x800000)
         {
@@ -90,7 +89,7 @@ static DWORD WINAPI plain( void *arg )
 
         if (!p) continue;
         memset( p, 0xcc, 65536 );
-        was_plain[slot( p )] = 1;
+        used[slot( p )] = 1;
         if (seed & 0x100000) VirtualFree( p, 65536, MEM_DECOMMIT );
         VirtualFree( p, 0, MEM_RELEASE );
     }

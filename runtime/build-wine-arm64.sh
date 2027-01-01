@@ -1052,7 +1052,7 @@ package_module() { # <module> <the package's wine tree> <the build's install pre
   else
     case "$m" in *.*) n="$m" ;; *) n="$m.dll" ;; esac
     for f in "aarch64-windows/$n" "i386-windows/$n" "aarch64-unix/${m%.*}.so"; do
-      # the C runtime patches are for arm64 and arm64ec code only: 32-bit programs keep Mach9's
+      # 32-bit programs keep Mach9's msvcrt and ucrtbase. own/wine/0042 (kept C++ errors) is not in those two
       case "$m:$f" in msvcrt:i386-*|ucrtbase:i386-*) continue ;; esac
       [ -f "$lib/$f" ] || [ -f "$from/$f" ] || continue
       [ -f "$lib/$f" ] && [ -f "$from/$f" ] || die "$f is in only one of the bundle and the build"

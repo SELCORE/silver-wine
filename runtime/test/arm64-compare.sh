@@ -61,8 +61,8 @@ run() { # <side> <log> <program> [args]: its exit code, 124 when it hung. $draws
   ( cd "$OUT" && wenv "$s" "$OUT/$s/wine/bin/wine" "$@" ) </dev/null >"$log" 2>&1 & pid=$!
   while kill -0 $pid 2>/dev/null; do
     if [ $t -ge $((${LIMIT:-120} * 5)) ]; then server "$s" -k; sleep 1; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null; return 124; fi
-    # Wine loads the Vulkan driver on a D3DMetal side too, so there only D3DMetal counts
-    case "$draws" in *D3DMetal*) ;; *) [ $((t % 5)) = 4 ] && draws="$draws $(drawn_with "$s")";; esac
+    # once a second, and only in the first 10 s: looking costs time, on every side the same
+    [ $t -lt 50 ] && [ $((t % 5)) = 4 ] && draws="$draws $(drawn_with "$s")"
     sleep 0.2; t=$((t + 1))
   done
   wait $pid
@@ -101,7 +101,7 @@ for ((r = 1; r <= ${ROUNDS:-2}; r++)); do
     [ $rc = 0 ] || { bad=1; echo "$s $p, run $n: exit $rc $(grep -E 'FAILED|BLACK|WRONG|HANG|SETUP' "$f" | head -n 2 | tr '\n' ' ')"; }
     [ -z "${draws// /}" ] || : > "$OUT/$s/seen"
     case "$(cat "$OUT/$s/want")/$draws" in   # a short run may end before its libraries are seen
-      D3DMetal/*D3DMetal*) ;;
+      D3DMetal/*D3DMetal*) ;;   # Wine loads the Vulkan driver there too
       /*D3DMetal*|D3DMetal/*kosmickrisp*) echo "compare: $s draws with: $draws"; exit 3;;
     esac
   done; done

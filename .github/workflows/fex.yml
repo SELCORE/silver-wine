@@ -3,7 +3,7 @@ name: fex
 # fex's own asm tests on linux arm64 with our patches in. the mac build has no tests for them
 on:
   push:
-    paths: ['patches/arm64/fex/**', '.github/workflows/fex.yml']
+    paths: ['patches/arm64/fex/**', 'runtime/build-wine-arm64.sh', '.github/workflows/fex.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,6 +31,7 @@ jobs:
       - name: fex + patches
         run: |
           ref="$(sed -n 's/^FEX_REF="${FEX_REF:-\([0-9a-f]*\)}"$/\1/p' runtime/build-wine-arm64.sh)"
+          [ "${#ref}" = 40 ] || { echo "no FEX_REF in build-wine-arm64.sh"; exit 1; }
           git init -q fex && cd fex && git fetch -q --depth 1 https://github.com/athei/FEX "$ref" && git checkout -q FETCH_HEAD
           git submodule update -q --init --depth 1 --recursive
           for p in ../patches/arm64/fex/*.patch; do git apply --index "$p"; done

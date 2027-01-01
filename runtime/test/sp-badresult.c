@@ -47,7 +47,6 @@ int main( void )
     char *p;
     ULONG_PTR count = 1;
     ULONG gran;
-    void *first;
 
     ro = VirtualAlloc( NULL, 4096, MEM_COMMIT, PAGE_READWRITE );
     check( "control", 0 );
@@ -61,8 +60,6 @@ int main( void )
     p = VirtualAlloc( NULL, 65536, MEM_COMMIT | MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE );
     p[0] = 1;
     check( "watch", NtGetWriteWatch( GetCurrentProcess(), 0, p, 65536, (void **)ro, &count, &gran ) );
-    first = p;
-    (void)first;
     printf( "badresult: ok\n" );
     return 0;
 }
