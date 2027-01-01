@@ -1,0 +1,100 @@
+ntdll, wow64: a 32-bit program that ends while its threads are busy no longer hangs
+wow64 takes memory from the 64-bit heap for most 32-bit calls. a thread ended in the middle of that kept the lock, and the code that runs at exit waited for it for good. 0064 takes the heap before the other threads are ended, now wow64 does the same for the 64-bit one, for a second at most (the thread that has it may be gone already). idea from the x86_64 wine of silver-palace-launcher (1205), without a limit there. test: sp-exitheap.c as i686
+---
+diff --git a/dlls/ntdll/heap.c b/dlls/ntdll/heap.c
+--- a/dlls/ntdll/heap.c
++++ b/dlls/ntdll/heap.c
+@@ -2311,9 +2311,10 @@
+ }
+ 
+ 
+-/* take the process heap before the other threads are ended. The owner of the lock may be gone already
++/* also for wow64.dll, which does the same for the 64-bit heap under a 32-bit program:
++ * take the process heap before the other threads are ended. The owner of the lock may be gone already
+  * (TerminateThread), so don't wait for one that keeps it: a lock that changes hands is alive. */
+-BOOL heap_lock_for_exit(void)
++BOOL CDECL __wine_heap_lock_for_exit(void)
+ {
+     RTL_CRITICAL_SECTION *cs = &process_heap->cs;
+     HANDLE owner = NULL, current;
+@@ -2337,7 +2338,7 @@
+     return FALSE;
+ }
+ 
+-void heap_unlock_for_exit(void)
++void CDECL __wine_heap_unlock_for_exit(void)
+ {
+     RtlLeaveCriticalSection( &process_heap->cs );
+ }
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4071,10 +4071,10 @@
+     RtlAcquirePebLock();
+     exit_code = status;
+     /* as on Windows: a thread ended halfway through an allocation leaves a broken heap to the code that runs at exit */
+-    locked = heap_lock_for_exit();
++    locked = __wine_heap_lock_for_exit();
+     NtTerminateProcess( 0, status );
+     threads_were_ended = TRUE;
+-    if (locked) heap_unlock_for_exit();
++    if (locked) __wine_heap_unlock_for_exit();
+     LdrShutdownProcess();
+     for (;;) NtTerminateProcess( GetCurrentProcess(), status );
+ }
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1778,6 +1778,10 @@
+ @ extern -private -arch=arm64ec __wine_unix_call_dispatcher_arm64ec
+ @ extern -private __wine_unixlib_handle
+ 
++# Process exit, used by wow64
++@ cdecl -norelay __wine_heap_lock_for_exit()
++@ cdecl -norelay __wine_heap_unlock_for_exit()
++
+ # Debugging
+ @ stdcall -norelay __wine_dbg_write(ptr long)
+ @ cdecl -norelay __wine_dbg_get_channel_flags(ptr)
+diff --git a/dlls/ntdll/ntdll_misc.h b/dlls/ntdll/ntdll_misc.h
+--- a/dlls/ntdll/ntdll_misc.h
++++ b/dlls/ntdll/ntdll_misc.h
+@@ -120,8 +120,8 @@
+ }
+ 
+ /* heap */
+-extern BOOL heap_lock_for_exit(void);
+-extern void heap_unlock_for_exit(void);
++extern BOOL CDECL __wine_heap_lock_for_exit(void);
++extern void CDECL __wine_heap_unlock_for_exit(void);
+ extern BOOL threads_were_ended;
+ 
+ /* A thread killed while it starts or cleans up after itself left the loader lock and the process heap taken
+diff --git a/dlls/wow64/process.c b/dlls/wow64/process.c
+--- a/dlls/wow64/process.c
++++ b/dlls/wow64/process.c
+@@ -33,6 +33,9 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wow);
+ 
++extern BOOL CDECL __wine_heap_lock_for_exit(void);
++extern void CDECL __wine_heap_unlock_for_exit(void);
++
+ 
+ static BOOL is_process_wow64( HANDLE handle )
+ {
+@@ -1146,10 +1149,14 @@
+     HANDLE handle = get_handle( &args );
+     LONG exit_code = get_ulong( &args );
+ 
++    BOOL locked = FALSE;
+     NTSTATUS status;
+ 
+     if (!handle && pBTCpuProcessTerm) pBTCpuProcessTerm( handle, FALSE, 0 );
++    /* most 32-bit calls take memory from the 64-bit heap: no thread may be ended halfway through that */
++    if (!handle) locked = __wine_heap_lock_for_exit();
+     status = NtTerminateProcess( handle, exit_code );
++    if (locked) __wine_heap_unlock_for_exit();
+     if (!handle && pBTCpuProcessTerm) pBTCpuProcessTerm( handle, TRUE, status );
+     return status;
+ }
