@@ -1,0 +1,49 @@
+msctf: say which keyboard is active
+GetActiveProfile was "not implemented". a game that asks it (unreal does, from memory) then thinks it has no input method it knows, and letters still being put together are not drawn in its chat: korean was invisible until space. now it answers with the keyboard layout, like windows without a text service. same change as silver_active_keyboard in silver-palace-launcher, where it was tried with the real input methods on a github mac and the normal wine. here it only compiles so far
+---
+diff --git a/dlls/msctf/inputprocessor.c b/dlls/msctf/inputprocessor.c
+index 511d302..c166a0e 100644
+--- a/dlls/msctf/inputprocessor.c
++++ b/dlls/msctf/inputprocessor.c
+@@ -867,15 +867,21 @@ static HRESULT WINAPI InputProcessorProfileMgr_UnregisterProfile(ITfInputProcess
+ static HRESULT WINAPI InputProcessorProfileMgr_GetActiveProfile(ITfInputProcessorProfileMgr *iface, REFGUID catid,
+         TF_INPUTPROCESSORPROFILE *pProfile)
+ {
+-    static int once;
++    InputProcessorProfiles *This = impl_from_ITfInputProcessorProfileMgr(iface);
+ 
+-    if (!once++)
+-    {
+-        InputProcessorProfiles *This = impl_from_ITfInputProcessorProfileMgr(iface);
+-        FIXME("(%p)->(%s %p)\n", This, debugstr_guid(catid), pProfile);
+-    }
++    TRACE("(%p)->(%s %p)\n", This, debugstr_guid(catid), pProfile);
+ 
+-    return E_NOTIMPL;
++    if (!catid || !pProfile) return E_INVALIDARG;
++    if (!IsEqualGUID(catid, &GUID_TFCAT_TIP_KEYBOARD)) return E_NOTIMPL;
++
++    /* The host's input methods reach programs through IMM, so for them it is always a keyboard layout that is active. */
++    memset(pProfile, 0, sizeof(*pProfile));
++    pProfile->dwProfileType = TF_PROFILETYPE_KEYBOARDLAYOUT;
++    pProfile->hkl = GetKeyboardLayout(0);
++    pProfile->langid = LOWORD(pProfile->hkl);
++    pProfile->catid = *catid;
++    pProfile->dwFlags = TF_IPP_FLAG_ACTIVE | TF_IPP_FLAG_ENABLED;
++    return S_OK;
+ }
+ 
+ static const ITfInputProcessorProfileMgrVtbl InputProcessorProfileMgrVtbl = {
+diff --git a/include/msctf.idl b/include/msctf.idl
+index a1c40e9..a86c278 100644
+--- a/include/msctf.idl
++++ b/include/msctf.idl
+@@ -100,6 +100,8 @@ cpp_quote("#define TF_MOD_IGNORE_ALL_MODIFIER   0x0400")
+ 
+ cpp_quote("#define TF_PROFILETYPE_INPUTPROCESSOR  0x0001")
+ cpp_quote("#define TF_PROFILETYPE_KEYBOARDLAYOUT  0x0002")
++cpp_quote("#define TF_IPP_FLAG_ACTIVE                     0x00000001")
++cpp_quote("#define TF_IPP_FLAG_ENABLED                    0x00000002")
+ 
+ cpp_quote("#define TF_IPSINK_FLAG_ACTIVE 0x0001")
+ 

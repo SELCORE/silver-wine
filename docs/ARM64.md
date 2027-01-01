@@ -854,6 +854,9 @@ that can compile pipelines in the background.
 - `runtime/test/arm64-coldpipes.cpp` makes pipelines nobody has seen, uses one half and drops the other, and measures small
   frames meanwhile. `runtime/test/arm64-compare.sh` runs it and passbench on two or more wines in turns and prints one table.
   both tried on a linux wine with a software gpu only
+- own/wine 0055 and 0056: letters that are still being put together (korean, japanese, chinese) show in chats that ask msctf
+  for the keyboard, and a half typed one does not come back in the next chat. tried on a github mac with the normal wine
+  (silver-palace-launcher, `wine-ime.yml`), here they only compile
 - the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
   whether that is quick on every mac is not measured
 
