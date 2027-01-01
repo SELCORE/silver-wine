@@ -827,20 +827,21 @@ that can compile pipelines in the background.
   same faults our patches fix. so moving the base is the next big step, not more single fixes
 - left out: more room for the handler of a full stack
   (written for intel macs), and the longer wait for a second services.exe, which made a new prefix 28 s slower there
-- `mesa/0002`: with `KK_LAZY_PIPELINES=1` the vulkan driver does not wait for metal when the game creates a pipeline.
-  the game makes thousands of them ahead of time after an install or an update, that took 8 to 9 cores for more than 15
-  minutes (MEASURED on a6-beta13 and a6-beta17). off by default. tried against a fake metal on linux: 19 runs with up to
-  16 threads, thread and address sanitizer find nothing in it. MEASURED on a mac with small d3d12 programs, no game: 180
-  new pipelines created and used once take 11.0 s without it and 1.7 s with it, the pixels are the same in 4 cases, 9 of 9
-  quits and kills with a full queue are clean, 20 of 20 threads killed while recording are ok, and a draw that has to wait
-  for its pipeline gets it no later than before (5.2 against 5.3 s). not tried with the game yet.
-  the old way with the game (MEASURED, a6-beta19 driver code, empty caches): first picture after about 40 s, then 8 to 12
-  cores for the compiler and still not done after 23 minutes, 90 fps at the title and 15 on average in the last minute,
-  where the memory use says the world was loading. so the second form of the patch leaves the cores to the game: pipelines
-  the game dropped before their turn compile on a third of the cores, on one thread while draws have to wait, and what is
-  left at a quit goes on at the next start. only tried on linux with the fake metal: goes on after a quit and after
-  kill -9, damaged cache files, two programs at once, 20 against 5 pipelines a second when the program draws, sanitizers
-  find nothing in it. the mac numbers above are from the first form
+- the vulkan driver is athei/mesa of 2026-12-31 now (0c42cfc8, was 2026-12-25). it compiles pipelines on threads of its
+  own, does not wait for them when a command list only binds them, keeps its disk cache over macos updates and puts fewer
+  fences around image stores. not built or run on a mac with our patches yet
+- `mesa/0002` is written new for it and much smaller. what it still adds: the game makes thousands of pipelines ahead of
+  time after an install or an update and drops most at once (MEASURED on a6-beta13 and a6-beta17: 8 to 9 cores for more
+  than 15 minutes). the new driver would compile all of those too, on 7 of 8 cores at normal priority. with the patch a
+  dropped one leaves only its key, and a few low priority threads compile it when nothing else waits, over several starts
+  if needed. on by default, `KK_LAZY_PIPELINES=0` is the plain driver.
+  tried on linux against a fake metal where a compile takes 100 ms on average (MEASURED, 4 threads, made up numbers for
+  metal, so only good for comparing): 200 pipelines made and dropped take 7.9 s with the old driver, 0.05 s with the new
+  one. 80 pipelines made and most of them drawn with: 3.2 s old, 1.05 s new, 0.95 s new + patch. 3 s after 800 dropped
+  ones the plain driver had compiled 128 shaders, with the patch 25. goes on after a quit and after kill -9, damaged cache files,
+  two programs at once, failing compiles and pipelines dropped while they compile are fine, address sanitizer finds
+  nothing in it, thread sanitizer only races in mesa's own nir and spirv code.
+  the first form of the patch on a mac (small d3d12 programs, no game): 180 new pipelines 11.0 s without, 1.7 s with it
 - the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
   whether that is quick on every mac is not measured
 

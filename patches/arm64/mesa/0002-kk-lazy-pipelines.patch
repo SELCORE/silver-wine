@@ -1,121 +1,216 @@
-kosmickrisp: compile pipelines in the background
-metal needs about a quarter of a second for a pipeline it has not seen, and the driver waited for it inside vkCreate*Pipelines. the game creates thousands of them at its first start and drops most right away, only to fill the cache. that ran the mac's shader compiler at 8 to 12 cores for more than 20 minutes, also while playing. now creating ends with the metal source, a few low priority threads compile afterwards, and a draw that needs a pipeline early compiles it itself. a pipeline that fails to compile shows up at vkEndCommandBuffer instead of at its creation.
-the ones the game dropped before their turn are only a list of keys. they are loaded from the disk cache and compiled when nothing else waits, on a third of the cores, and on one thread for 10 s after a draw had to wait. the list is saved in the disk cache, so the next start goes on where a quit stopped.
-KK_LAZY_PIPELINES=1 turns it on, KK_LAZY_THREADS sets the number of threads (default two thirds of the cores), KK_LAZY_EARLY_THREADS how many of them may work on dropped ones, KK_LAZY_STATS=1 prints counts every 10 s. off unless set.
+kosmickrisp: dropped pipelines compile later, on a few quiet threads
+the driver compiles pipelines on threads of its own now. the game creates thousands of pipelines at its first start and after every update and drops most right away, only to fill the cache. the driver then compiled all of those too, on 7 of 8 cores at normal priority, and kept the metal source of each in memory until its turn.
+with this a pipeline that is dropped before its compile began leaves only its key. when nothing the game still has is waiting, a few low priority threads (a third of the cores, one for 10 s after a draw had to wait) load it from the disk cache and compile it. the list of keys is saved in the disk cache, so the next start goes on where a quit stopped. a new pipeline waits 30 ms before a thread takes it, so the ones dropped at once never start. a draw that needs one does not wait for that.
+KK_LAZY_PIPELINES=0 turns it off, KK_LAZY_EARLY_THREADS sets the number of threads, KK_LAZY_STATS=1 prints counts every 10 s.
 ---
-diff --git a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
-index c63aaa5b0514..7d0bf4f1c425 100644
---- a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
-+++ b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
-@@ -155,6 +155,10 @@ kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
+diff --git a/src/kosmickrisp/vulkan/kk_compile_queue.c b/src/kosmickrisp/vulkan/kk_compile_queue.c
+index 133b104d6653..78fe8d5dccfc 100644
+--- a/src/kosmickrisp/vulkan/kk_compile_queue.c
++++ b/src/kosmickrisp/vulkan/kk_compile_queue.c
+@@ -8,6 +8,8 @@
  
-    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+ #include "kk_device.h"
  
-+   /* The pipeline may be missing, and the command buffer is invalid */
-+   if (vk_command_buffer_has_error(&cmd->vk))
-+      return;
-+
-    struct kk_descriptor_state *desc = &cmd->state.cs.descriptors;
-    desc->root_dirty |= desc->root.cs.base_group[0] != baseGroupX;
-    desc->root_dirty |= desc->root.cs.base_group[1] != baseGroupY;
-@@ -211,6 +215,10 @@ kk_CmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer,
++#include "util/os_time.h"
++#include "util/timespec.h"
+ #include "util/u_atomic.h"
+ #include "util/u_cpu_detect.h"
+ #include "util/u_thread.h"
+@@ -19,8 +21,8 @@ kk_compile_queue_take(struct kk_compile_queue *queue,
  {
-    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+    assert(job->state == KK_COMPILE_QUEUED);
+    list_del(&job->link);
+-   queue->job_count--;
+-   job->state = KK_COMPILE_RUNNING;
++   p_atomic_dec(&queue->job_count);
++   p_atomic_set(&job->state, KK_COMPILE_RUNNING);
+    return job;
+ }
  
-+   /* The pipeline may be missing, and the command buffer is invalid */
-+   if (vk_command_buffer_has_error(&cmd->vk))
-+      return;
+@@ -52,16 +54,34 @@ kk_compile_thread(void *data)
+ 
+    mtx_lock(&queue->lock);
+    while (true) {
+-      while (!queue->stopped && list_is_empty(&queue->jobs)) {
++      if (queue->stopped)
++         break;
++      int64_t wait_ns = INT64_MAX;
++      if (!list_is_empty(&queue->jobs)) {
++         const struct kk_compile_job *first =
++            list_first_entry(&queue->jobs, struct kk_compile_job, link);
++         wait_ns = first->start_ns ? first->start_ns - os_time_get_nano() : 0;
++      }
++      if (wait_ns > 0) {
+          queue->idle_threads++;
+-         cnd_wait(&queue->added, &queue->lock);
++         if (wait_ns == INT64_MAX || queue->timed_wait) {
++            cnd_wait(&queue->added, &queue->lock);
++         } else {
++            struct timespec end;
++            timespec_get(&end, TIME_UTC);
++            timespec_add_nsec(&end, &end, wait_ns);
++            queue->timed_wait = true;
++            cnd_timedwait(&queue->added, &queue->lock, &end);
++            queue->timed_wait = false;
++         }
+          queue->idle_threads--;
++         continue;
+       }
+-      if (queue->stopped)
+-         break;
+ 
+       struct kk_compile_job *job = kk_compile_queue_take(
+          queue, list_first_entry(&queue->jobs, struct kk_compile_job, link));
++      if (!list_is_empty(&queue->jobs))
++         cnd_signal(&queue->added);
+       mtx_unlock(&queue->lock);
+       kk_compile_queue_run(dev, job);
+       mtx_lock(&queue->lock);
+@@ -130,7 +150,7 @@ kk_compile_queue_add(struct kk_device *dev, struct kk_compile_job *job)
+    mtx_lock(&queue->lock);
+    job->state = KK_COMPILE_QUEUED;
+    list_addtail(&job->link, &queue->jobs);
+-   queue->job_count++;
++   p_atomic_inc(&queue->job_count);
+ 
+    if (!queue->stopped && queue->job_count > queue->idle_threads &&
+        queue->thread_count < queue->max_threads &&
+@@ -138,7 +158,9 @@ kk_compile_queue_add(struct kk_device *dev, struct kk_compile_job *job)
+                        dev) == thrd_success)
+       queue->thread_count++;
+ 
+-   cnd_signal(&queue->added);
++   /* A thread that waits for the first job's time wakes the others */
++   if (job->start_ns == 0 || !queue->timed_wait)
++      cnd_signal(&queue->added);
+    mtx_unlock(&queue->lock);
+ }
+ 
+@@ -162,6 +184,21 @@ kk_compile_queue_wait(struct kk_device *dev, struct kk_compile_job *job)
+    mtx_unlock(&queue->lock);
+ }
+ 
++bool
++kk_compile_queue_cancel(struct kk_device *dev, struct kk_compile_job *job)
++{
++   struct kk_compile_queue *queue = &dev->compile_queue;
 +
-    struct kk_descriptor_state *desc = &cmd->state.cs.descriptors;
-    desc->root_dirty |= desc->root.cs.base_group[0] != 0;
-    desc->root_dirty |= desc->root.cs.base_group[1] != 0;
-@@ -258,6 +266,10 @@ kk_cmd_dispatch_generated(struct kk_cmd_buffer *cmd,
-    struct libkk_dgc_params params;
-    struct kk_dgc_buffers bufs;
- 
-+   /* The pipeline may be missing, and the command buffer is invalid */
-+   if (vk_command_buffer_has_error(&cmd->vk))
-+      return;
++   mtx_lock(&queue->lock);
++   const bool queued = job->state == KK_COMPILE_QUEUED;
++   if (queued) {
++      kk_compile_queue_take(queue, job);
++      p_atomic_set(&job->state, KK_COMPILE_DONE);
++   }
++   mtx_unlock(&queue->lock);
++   return queued;
++}
 +
-    if (!kk_dgc_prepare(cmd, layout, info, &params, &bufs))
-       return;
+ bool
+ kk_compile_queue_remove(struct kk_device *dev, struct kk_compile_job *job,
+                         bool may_orphan)
+diff --git a/src/kosmickrisp/vulkan/kk_compile_queue.h b/src/kosmickrisp/vulkan/kk_compile_queue.h
+index dafb881d002a..72a8ecffdbe0 100644
+--- a/src/kosmickrisp/vulkan/kk_compile_queue.h
++++ b/src/kosmickrisp/vulkan/kk_compile_queue.h
+@@ -35,6 +35,9 @@ struct kk_compile_job {
+    struct list_head link;
+    uint32_t state;
+    bool orphaned;
++   /* The queue's threads leave it alone until then. A thread that waits for
++    * it does not. */
++   int64_t start_ns;
+ };
  
-diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 0b4c6b2b0734..d5ca7f7cb1d9 100644
---- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
-+++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -3261,6 +3261,10 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
-    if (!roots && kk_draw_icb(cmd, data))
-       return;
+ /* The compiles no call waits for. The number of jobs has no limit, so that
+@@ -53,6 +56,8 @@ struct kk_compile_queue {
+    struct list_head jobs;
+    uint32_t job_count;
+    uint32_t idle_threads;
++   /* One of them waits for the first job's time */
++   bool timed_wait;
+    uint32_t thread_count;
+    uint32_t max_threads;
+    bool stopped;
+@@ -78,6 +83,9 @@ void kk_compile_queue_add(struct kk_device *dev, struct kk_compile_job *job);
+  * this never waits for the jobs before it. */
+ void kk_compile_queue_wait(struct kk_device *dev, struct kk_compile_job *job);
  
-+   /* A pipeline may be missing, and the command buffer is invalid */
-+   if (vk_command_buffer_has_error(&cmd->vk))
-+      return;
++/* Takes back a job that no thread has started. False when it is too late. */
++bool kk_compile_queue_cancel(struct kk_device *dev, struct kk_compile_job *job);
 +
-    /* Convert to indirect and process predicates. Skip draw if we fail. */
-    bool draw_was_predicated = data->predicate_count > 0;
-    if (data->predicate_count > 0 && !kk_predicate_draws(cmd, data))
+ /* Before its owner frees a job. False when the job is not done and may_orphan
+  * is set: the queue finishes it, for Metal's cache, and destroys it. */
+ bool kk_compile_queue_remove(struct kk_device *dev, struct kk_compile_job *job,
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 35451c032015..682a4714229b 100644
+index 9251ed4af189..1a433d17d673 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -428,6 +428,8 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
-    if (dev->mtl_compiler_handle == NULL)
+@@ -429,6 +429,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
        goto fail_init;
  
+    kk_compile_queue_init(dev);
 +   kk_lazy_init(dev);
-+
+ 
     /* We need to initialize the device residency set before any bo is created. */
     simple_mtx_init(&dev->residency_set.mutex, mtx_plain);
-    dev->residency_set.handle = mtl_new_residency_set(dev->mtl_handle);
-@@ -531,8 +533,10 @@ fail_query_table:
- fail_meta:
-    kk_device_finish_meta(dev);
- fail_mem_cache:
+@@ -520,6 +521,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    return VK_SUCCESS;
+ 
+ fail_atomic64:
 +   kk_lazy_stop(dev);
-    vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
- fail_queue:
+    kk_compile_queue_stop(dev);
+    simple_mtx_destroy(&dev->atomic64.lock);
+    kk_destroy_bo(dev, dev->atomic64.bo);
+@@ -544,6 +546,7 @@ fail_vab_memory:
+    mtl_release(dev->residency_set.handle);
+    simple_mtx_destroy(&dev->residency_set.mutex);
+ fail_compiler:
 +   kk_lazy_finish(dev);
-    if (dev->has_queue) {
-       kk_queue_finish(dev, &dev->queue);
-       dev->has_queue = false;
-@@ -572,7 +576,9 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    kk_compile_queue_finish(dev);
+    kk_release_compiler(dev);
+ fail_init:
+@@ -576,6 +579,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+ 
+    /* Before anything the compiles use. Pipelines destroyed below are no
+     * longer compiled. */
++   kk_lazy_stop(dev);
+    kk_compile_queue_stop(dev);
  
     /* Meta first since it may destroy Vulkan objects */
-    kk_device_finish_meta(dev);
-+   kk_lazy_stop(dev);
-    vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
+@@ -608,6 +612,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    mtl_release(dev->residency_set.handle);
+    simple_mtx_destroy(&dev->residency_set.mutex);
+ 
 +   kk_lazy_finish(dev);
-    kk_device_finish_lib(dev);
-    kk_query_table_finish(dev, &dev->occlusion_queries);
-    kk_destroy_sampler_heap(dev, &dev->samplers);
+    kk_compile_queue_finish(dev);
+    kk_release_compiler(dev);
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index c93c1cccf784..30dd790d1083 100644
+index 676b2fae58cd..c18b5c97295d 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -8,6 +8,7 @@
- #ifndef KK_DEVICE_H
- #define KK_DEVICE_H 1
- 
-+#include "kk_lazy.h"
+@@ -11,6 +11,7 @@
  #include "kk_private.h"
  
+ #include "kk_compile_queue.h"
++#include "kk_lazy.h"
  #include "kk_query_table.h"
-@@ -124,6 +125,8 @@ struct kk_device {
+ #include "kk_queue.h"
  
-    struct kk_precompiled_cache precompiled_cache;
+@@ -88,6 +89,7 @@ struct kk_device {
+    uint32_t gpu_core_count;
  
+    struct kk_compile_queue compile_queue;
 +   struct kk_lazy_queue lazy;
-+
-    bool has_queue;
-    struct kk_queue queue;
  
+    /* Dispatch table exposed to the user. Required since we need to record all
+     * commands due to Metal limitations */
 diff --git a/src/kosmickrisp/vulkan/kk_lazy.c b/src/kosmickrisp/vulkan/kk_lazy.c
 new file mode 100644
-index 000000000000..6ca9ab0f3278
+index 000000000000..67852550cd7f
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_lazy.c
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,475 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -144,10 +239,8 @@ index 000000000000..6ca9ab0f3278
 +#include <pthread/qos.h>
 +#endif
 +
-+DEBUG_GET_ONCE_BOOL_OPTION(kk_lazy, "KK_LAZY_PIPELINES", false)
++DEBUG_GET_ONCE_BOOL_OPTION(kk_lazy, "KK_LAZY_PIPELINES", true)
 +DEBUG_GET_ONCE_BOOL_OPTION(kk_lazy_stats, "KK_LAZY_STATS", false)
-+DEBUG_GET_ONCE_NUM_OPTION(kk_lazy_threads, "KK_LAZY_THREADS", 0)
-+
 +DEBUG_GET_ONCE_NUM_OPTION(kk_lazy_early_threads, "KK_LAZY_EARLY_THREADS", 0)
 +
 +/* After the application had to wait for a pipeline, it most likely needs more
@@ -156,6 +249,13 @@ index 000000000000..6ca9ab0f3278
 +
 +/* The disk cache writes on a thread of its own, so a key waits this long */
 +#define KK_LAZY_MIN_AGE_NS (1ll * NSEC_PER_SEC)
++
++/* An application that creates a pipeline only for the cache destroys it at
++ * once. The compile queue waits this long, so that it gets no such one. */
++#define KK_LAZY_GRACE_NS (30ll * 1000000)
++
++/* How often to look whether the compile queue is empty */
++#define KK_LAZY_QUEUE_NS (100ll * 1000000)
 +
 +#define KK_LAZY_SAVE_NS (10ll * NSEC_PER_SEC)
 +
@@ -179,8 +279,8 @@ index 000000000000..6ca9ab0f3278
 +   uint32_t key_size;
 +};
 +
-+/* The queue's threads compile the shaders they load right away */
-+static thread_local bool on_queue_thread;
++/* Set on the threads here */
++static thread_local bool on_lazy_thread;
 +
 +static uint32_t
 +kk_lazy_key_hash(const void *key)
@@ -334,72 +434,49 @@ index 000000000000..6ca9ab0f3278
 +   if (!now && time_ns < q->stats.next_ns)
 +      return;
 +
-+   q->stats.next_ns = time_ns + 10000000000ll;
-+   mesa_logi("kk: lazy: %u queued, %u compiled, %u at bind, %u waited for at "
-+             "bind (%.0f ms, longest %.0f ms), %u failed, %u left; destroyed "
-+             "early: %u (%u by their creator, %u listed before), %u from the "
-+             "last start, %u compiled, %u missing, %u left, %u threads",
-+             q->stats.queued, q->stats.compiled, q->stats.compiled_at_bind,
-+             q->stats.waited_at_bind, q->stats.bind_ns / 1e6,
-+             q->stats.bind_max_ns / 1e6, q->stats.failed, list_length(&q->live),
-+             q->stats.early_ends, q->stats.early_ends_by_creator,
-+             q->stats.listed, q->stats.loaded, q->stats.compiled_early, q->stats.missing,
-+             q->early_set->entries, q->early_threads);
-+}
-+
-+/* With the lock held, which it gives up for the compile. Returns whether the
-+ * shader has become an orphan: from then on it may only be used if it has. */
-+static bool
-+kk_lazy_compile(struct kk_device *dev, struct kk_shader *shader)
-+{
-+   struct kk_lazy_queue *q = &dev->lazy;
-+
-+   assert(shader->lazy.state == KK_LAZY_QUEUED);
-+   list_del(&shader->lazy.link);
-+   p_atomic_set(&shader->lazy.state, KK_LAZY_RUNNING);
-+   mtx_unlock(&q->lock);
-+
-+   VkResult result = kk_shader_compile_pipelines(dev, shader);
-+
-+   mtx_lock(&q->lock);
-+   shader->lazy.failed = result != VK_SUCCESS;
-+   q->stats.failed += shader->lazy.failed;
-+   const bool orphan = shader->lazy.orphan;
-+   /* A thread that finds the shader ready does not take the lock, and may
-+    * free the shader */
-+   p_atomic_set(&shader->lazy.state, KK_LAZY_READY);
-+   cnd_broadcast(&q->ready);
-+
-+   return orphan;
++   q->stats.next_ns = time_ns + 10ll * NSEC_PER_SEC;
++   mesa_logi("kk: lazy: %u pipelines, %u waited for (%.0f ms, longest %.0f "
++             "ms); destroyed early: %u (%u listed before), %u from the last "
++             "start, %u compiled, %u missing, %u left, %u threads",
++             p_atomic_read(&q->stats.queued), q->stats.waits,
++             q->stats.wait_ns / 1e6, q->stats.wait_max_ns / 1e6,
++             q->stats.early_ends, q->stats.listed, q->stats.loaded,
++             q->stats.compiled_early, q->stats.missing, q->early_set->entries,
++             q->running_count);
 +}
 +
 +/* With the lock held. Returns how long a thread has to wait before it may
-+ * compile the first of the early ones. */
++ * compile the first of the pipelines. */
 +static int64_t
-+kk_lazy_early_wait_ns(const struct kk_lazy_queue *q, int64_t time_ns)
++kk_lazy_wait_ns(struct kk_device *dev, int64_t time_ns)
 +{
-+   /* A thread that ends its compile looks for the next one itself */
-+   if (list_is_empty(&q->early) || q->early_threads >= q->max_early_threads)
++   const struct kk_lazy_queue *q = &dev->lazy;
++
++   if (list_is_empty(&q->early))
 +      return INT64_MAX;
++
++   /* What the application still has comes first */
++   if (p_atomic_read(&dev->compile_queue.job_count) > 0u)
++      return KK_LAZY_QUEUE_NS;
 +
 +   const struct kk_lazy_key *key =
 +      list_first_entry(&q->early, struct kk_lazy_key, link);
 +   int64_t start_ns = key->time_ns ? key->time_ns + KK_LAZY_MIN_AGE_NS : 0;
-+   if (q->early_threads > 0u)
++   if (q->running_count > 0u)
 +      start_ns = MAX2(start_ns, q->busy_until_ns);
 +   return MAX2(start_ns - time_ns, 0);
 +}
 +
 +/* With the lock held, which it gives up for the compile */
 +static void
-+kk_lazy_compile_early(struct kk_device *dev)
++kk_lazy_compile(struct kk_device *dev)
 +{
 +   struct kk_lazy_queue *q = &dev->lazy;
 +   struct kk_lazy_key *key =
 +      list_first_entry(&q->early, struct kk_lazy_key, link);
 +
 +   kk_lazy_remove_key(q, key);
-+   q->early_threads++;
++   q->running_count++;
 +   mtx_unlock(&q->lock);
 +
 +   const bool found =
@@ -407,7 +484,7 @@ index 000000000000..6ca9ab0f3278
 +   free(key);
 +
 +   mtx_lock(&q->lock);
-+   q->early_threads--;
++   q->running_count--;
 +   if (found)
 +      q->stats.compiled_early++;
 +   else
@@ -418,7 +495,6 @@ index 000000000000..6ca9ab0f3278
 +static void
 +kk_lazy_wait(struct kk_lazy_queue *q, int64_t time_ns)
 +{
-+   q->idle_count++;
 +   if (time_ns == INT64_MAX) {
 +      cnd_wait(&q->work, &q->lock);
 +   } else {
@@ -427,7 +503,6 @@ index 000000000000..6ca9ab0f3278
 +      timespec_add_nsec(&end, &end, time_ns);
 +      cnd_timedwait(&q->work, &q->lock, &end);
 +   }
-+   q->idle_count--;
 +}
 +
 +static int
@@ -440,40 +515,41 @@ index 000000000000..6ca9ab0f3278
 +#ifdef __APPLE__
 +   pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
 +#endif
-+   on_queue_thread = true;
++   on_lazy_thread = true;
 +
 +   mtx_lock(&q->lock);
 +   while (!q->stop) {
 +      const int64_t time_ns = os_time_get_nano();
 +
 +      kk_lazy_print_stats(q, false);
-+      if (!q->list_loading && q->keep_list &&
-+          q->stats.queued >= KK_LAZY_MIN_PIPELINES)
++      if (!q->list_loading)
 +         kk_lazy_load_list(dev);
 +      kk_lazy_save_list(dev, time_ns);
 +
-+      if (!list_is_empty(&q->live)) {
-+         struct kk_shader *shader =
-+            list_first_entry(&q->live, struct kk_shader, lazy.link);
-+         const bool orphan = kk_lazy_compile(dev, shader);
-+         q->stats.compiled++;
-+         if (orphan) {
-+            mtx_unlock(&q->lock);
-+            kk_shader_free(dev, shader, NULL);
-+            mtx_lock(&q->lock);
-+         }
-+         continue;
-+      }
-+
-+      const int64_t wait_ns = kk_lazy_early_wait_ns(q, time_ns);
-+      if (wait_ns > 0 && !q->stop)
++      /* Both may have given up the lock */
++      if (q->stop)
++         break;
++      const int64_t wait_ns = kk_lazy_wait_ns(dev, time_ns);
++      if (wait_ns > 0)
 +         kk_lazy_wait(q, wait_ns);
-+      else if (!q->stop)
-+         kk_lazy_compile_early(dev);
++      else
++         kk_lazy_compile(dev);
 +   }
 +   mtx_unlock(&q->lock);
 +
 +   return 0;
++}
++
++/* With the lock held */
++static void
++kk_lazy_start_threads(struct kk_device *dev)
++{
++   struct kk_lazy_queue *q = &dev->lazy;
++
++   while (!q->stop && q->thread_count < q->max_threads &&
++          u_thread_create(&q->threads[q->thread_count], kk_lazy_thread, dev) ==
++             thrd_success)
++      q->thread_count++;
 +}
 +
 +void
@@ -481,19 +557,16 @@ index 000000000000..6ca9ab0f3278
 +{
 +   struct kk_lazy_queue *q = &dev->lazy;
 +
-+   if (!debug_get_option_kk_lazy())
++   /* Without a disk cache nothing could be loaded later */
++   if (!debug_get_option_kk_lazy() || kk_lazy_disk_cache(dev) == NULL)
 +      return;
 +
 +   /* Most of a compile runs in Metal's compiler service while the thread
 +    * waits for it, so this is the number of cores the compiles take. */
-+   int64_t max_threads = debug_get_option_kk_lazy_threads();
++   int64_t max_threads = debug_get_option_kk_lazy_early_threads();
 +   if (max_threads <= 0)
-+      max_threads = util_get_cpu_caps()->nr_cpus * 2 / 3;
++      max_threads = util_get_cpu_caps()->nr_cpus / 3;
 +   q->max_threads = CLAMP(max_threads, 1, 64);
-+   int64_t max_early_threads = debug_get_option_kk_lazy_early_threads();
-+   if (max_early_threads <= 0)
-+      max_early_threads = q->max_threads / 2;
-+   q->max_early_threads = CLAMP(max_early_threads, 1, q->max_threads);
 +   q->threads = calloc(q->max_threads, sizeof(*q->threads));
 +   q->early_set = _mesa_set_create(NULL, kk_lazy_key_hash, kk_lazy_key_equal);
 +   if (q->threads == NULL || q->early_set == NULL) {
@@ -504,10 +577,7 @@ index 000000000000..6ca9ab0f3278
 +
 +   mtx_init(&q->lock, mtx_plain);
 +   cnd_init(&q->work);
-+   cnd_init(&q->ready);
-+   list_inithead(&q->live);
 +   list_inithead(&q->early);
-+   q->keep_list = kk_lazy_disk_cache(dev) != NULL;
 +   q->stats.enabled = debug_get_option_kk_lazy_stats();
 +   q->enabled = true;
 +}
@@ -539,7 +609,6 @@ index 000000000000..6ca9ab0f3278
 +      return;
 +
 +   kk_lazy_stop(dev);
-+   assert(list_is_empty(&q->live) && "the shaders must be destroyed first");
 +
 +   mtx_lock(&q->lock);
 +   kk_lazy_print_stats(q, true);
@@ -551,112 +620,78 @@ index 000000000000..6ca9ab0f3278
 +   _mesa_set_destroy(q->early_set, NULL);
 +   free(q->threads);
 +
-+   cnd_destroy(&q->ready);
 +   cnd_destroy(&q->work);
 +   mtx_destroy(&q->lock);
 +   q->enabled = false;
 +}
 +
 +bool
-+kk_lazy_add(struct kk_device *dev, struct kk_shader *shader)
++kk_lazy_new_pipeline(struct kk_device *dev, struct kk_shader *shader)
 +{
 +   struct kk_lazy_queue *q = &dev->lazy;
 +
-+   if (!q->enabled || on_queue_thread)
++   if (!q->enabled)
 +      return false;
-+
-+   mtx_lock(&q->lock);
-+   if (!q->stop && q->idle_count == 0u && q->thread_count < q->max_threads &&
-+       u_thread_create(&q->threads[q->thread_count], kk_lazy_thread, dev) ==
-+          thrd_success)
-+      q->thread_count++;
-+
-+   if (q->thread_count == 0u) {
-+      mtx_unlock(&q->lock);
-+      return false;
-+   }
-+
-+   p_atomic_set(&shader->lazy.state, KK_LAZY_QUEUED);
-+   shader->lazy.creator = thrd_current();
-+   list_addtail(&shader->lazy.link, &q->live);
-+   q->stats.queued++;
-+   cnd_signal(&q->work);
-+   mtx_unlock(&q->lock);
-+
-+   return true;
-+}
-+
-+bool
-+kk_lazy_finish_compile(struct kk_device *dev, struct kk_shader *shader)
-+{
-+   struct kk_lazy_queue *q = &dev->lazy;
-+
-+   if (likely(p_atomic_read(&shader->lazy.state) == KK_LAZY_READY))
-+      return !shader->lazy.failed;
-+
-+   const int64_t start_ns = os_time_get_nano();
-+
-+   mtx_lock(&q->lock);
-+   if (shader->lazy.state == KK_LAZY_QUEUED) {
-+      kk_lazy_compile(dev, shader);
-+      q->stats.compiled_at_bind++;
-+   } else if (shader->lazy.state == KK_LAZY_RUNNING) {
-+      while (shader->lazy.state != KK_LAZY_READY)
-+         cnd_wait(&q->ready, &q->lock);
-+      q->stats.waited_at_bind++;
-+   }
-+   const int64_t end_ns = os_time_get_nano();
-+   const uint64_t time_ns = end_ns - start_ns;
-+   q->busy_until_ns = end_ns + KK_LAZY_BUSY_NS;
-+   q->stats.bind_ns += time_ns;
-+   q->stats.bind_max_ns = MAX2(q->stats.bind_max_ns, time_ns);
-+   mtx_unlock(&q->lock);
-+
-+   return !shader->lazy.failed;
-+}
-+
-+bool
-+kk_lazy_remove(struct kk_device *dev, struct kk_shader *shader, bool can_keep)
-+{
-+   struct kk_lazy_queue *q = &dev->lazy;
-+
-+   if (p_atomic_read(&shader->lazy.state) == KK_LAZY_READY)
++   if (on_lazy_thread)
 +      return true;
 +
++   shader->compile.start_ns = os_time_get_nano() + KK_LAZY_GRACE_NS;
++
++   /* The threads start with the pipeline that makes the program one with many,
++    * and read the list of its last start */
++   if (p_atomic_inc_return(&q->stats.queued) == KK_LAZY_MIN_PIPELINES) {
++      mtx_lock(&q->lock);
++      kk_lazy_start_threads(dev);
++      mtx_unlock(&q->lock);
++   }
++   return false;
++}
++
++void
++kk_lazy_waited(struct kk_device *dev, int64_t start_ns)
++{
++   struct kk_lazy_queue *q = &dev->lazy;
++
++   if (!q->enabled || on_lazy_thread)
++      return;
++
++   const int64_t end_ns = os_time_get_nano();
++   const uint64_t time_ns = end_ns - start_ns;
 +   mtx_lock(&q->lock);
-+   if (shader->lazy.state != KK_LAZY_READY) {
-+      q->stats.early_ends++;
-+      if (thrd_equal(shader->lazy.creator, thrd_current()))
-+         q->stats.early_ends_by_creator++;
-+   }
-+   if (shader->lazy.state == KK_LAZY_QUEUED) {
-+      list_del(&shader->lazy.link);
-+      p_atomic_set(&shader->lazy.state, KK_LAZY_READY);
-+
-+      /* A shader that no pipeline cache knows has none */
-+      static const blake3_hash no_key = {0};
-+      const uint8_t *key = shader->vk.pipeline.cache_key;
-+      if (q->keep_list && memcmp(key, no_key, sizeof(no_key)))
-+         kk_lazy_add_key(q, key, os_time_get_nano());
-+   } else if (shader->lazy.state == KK_LAZY_RUNNING) {
-+      /* Only the queue's threads compile a shader that nothing uses */
-+      if (can_keep)
-+         shader->lazy.orphan = true;
-+      else
-+         while (shader->lazy.state != KK_LAZY_READY)
-+            cnd_wait(&q->ready, &q->lock);
-+   }
-+   const bool orphan = shader->lazy.orphan;
++   q->busy_until_ns = end_ns + KK_LAZY_BUSY_NS;
++   q->stats.waits++;
++   q->stats.wait_ns += time_ns;
++   q->stats.wait_max_ns = MAX2(q->stats.wait_max_ns, time_ns);
 +   mtx_unlock(&q->lock);
++}
 +
-+   return !orphan;
++bool
++kk_lazy_keep(struct kk_device *dev, struct kk_shader *shader)
++{
++   struct kk_lazy_queue *q = &dev->lazy;
++
++   if (!q->enabled || kk_compile_job_is_done(&shader->compile))
++      return false;
++
++   /* A shader that no pipeline cache knows has none */
++   static const blake3_hash no_key = {0};
++   const uint8_t *key = shader->vk.pipeline.cache_key;
++   if (!memcmp(key, no_key, sizeof(no_key)) ||
++       !kk_compile_queue_cancel(dev, &shader->compile))
++      return false;
++
++   mtx_lock(&q->lock);
++   q->stats.early_ends++;
++   kk_lazy_add_key(q, key, os_time_get_nano());
++   mtx_unlock(&q->lock);
++   return true;
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_lazy.h b/src/kosmickrisp/vulkan/kk_lazy.h
 new file mode 100644
-index 000000000000..de54711a84de
+index 000000000000..424198cad538
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_lazy.h
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,84 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -665,7 +700,6 @@ index 000000000000..de54711a84de
 +#define KK_LAZY_H 1
 +
 +#include "util/list.h"
-+#include "util/simple_mtx.h"
 +#include "util/u_thread.h"
 +
 +#include <stdbool.h>
@@ -674,63 +708,29 @@ index 000000000000..de54711a84de
 +struct kk_device;
 +struct kk_shader;
 +
-+enum kk_lazy_state {
-+   /* The Metal pipelines are there, or they failed to compile */
-+   KK_LAZY_READY = 0,
-+   /* In one of the lists of struct kk_lazy_queue */
-+   KK_LAZY_QUEUED,
-+   /* A thread compiles it */
-+   KK_LAZY_RUNNING,
-+};
-+
-+/* The part of a shader that belongs to the queue. All but the state is only
-+ * used with the queue's lock held. */
-+struct kk_lazy_compile {
-+   struct list_head link;
-+   uint32_t state;
-+   /* The application destroyed the shader during its compile, and the thread
-+    * that compiles it frees it */
-+   bool orphan;
-+   bool failed;
-+   thrd_t creator;
-+};
-+
-+/* Metal takes about a quarter of a second for a pipeline it has not seen, and
-+ * an application that creates thousands of them at its start waits for
-+ * minutes. With this queue, creating a pipeline ends with its MSL text. A few
-+ * threads of low priority let Metal compile the pipelines afterwards, and a
-+ * pipeline that is bound before its turn comes compiles on the thread that
-+ * binds it.
++/* Pipelines that the application destroys before the compile queue got to
++ * them. Applications create pipelines only to have them in the driver's cache,
++ * and Metal's own cache only gets what was compiled, so these have to compile
++ * too. That can be tens of thousands, and nobody waits for them: they must
++ * leave the cores to the application.
 + *
-+ * A pipeline that is destroyed before its turn compiles nevertheless:
-+ * applications create pipelines only to have them in the driver's cache, and
-+ * Metal's own cache only gets what was compiled. That can be tens of thousands
-+ * of them, and nobody waits for them, so they have to leave the cores to the
-+ * application. The queue only keeps the key of such a pipeline and loads it
-+ * from the disk cache when its turn comes. The keys that are left are in the
-+ * disk cache too, and the application's next start goes on with them. */
++ * Only the key of such a pipeline is kept. When the compile queue is empty, a
++ * few threads of low priority load the pipeline from the disk cache, which
++ * compiles it, and free it again. The keys that are left are in the disk cache
++ * too, and the application's next start goes on with them. */
 +struct kk_lazy_queue {
 +   bool enabled;
 +
 +   mtx_t lock;
-+   /* Signaled when there is something to do for the threads */
 +   cnd_t work;
-+   /* Signaled when a pipeline becomes ready */
-+   cnd_t ready;
-+
-+   struct list_head live;
 +
 +   /* struct kk_lazy_key, each key once */
 +   struct list_head early;
 +   struct set *early_set;
-+   /* Threads that compile one of those, and how many there may be */
-+   uint32_t early_threads;
-+   uint32_t max_early_threads;
 +   /* Until then the application waits for new pipelines */
 +   int64_t busy_until_ns;
 +
-+   /* The list as it is on the disk, if there is a disk cache */
-+   bool keep_list;
++   /* The list as it is on the disk */
 +   bool list_loading;
 +   bool list_loaded;
 +   bool list_changed;
@@ -738,7 +738,7 @@ index 000000000000..de54711a84de
 +   int64_t next_save_ns;
 +
 +   bool stop;
-+   uint32_t idle_count;
++   uint32_t running_count;
 +   uint32_t thread_count;
 +   uint32_t max_threads;
 +   thrd_t *threads;
@@ -746,18 +746,14 @@ index 000000000000..de54711a84de
 +   /* How often each of these happened, for KK_LAZY_STATS */
 +   struct {
 +      uint32_t queued;
-+      uint32_t compiled;
-+      uint32_t compiled_at_bind;
-+      uint32_t waited_at_bind;
-+      uint32_t failed;
++      uint32_t waits;
 +      uint32_t compiled_early;
 +      uint32_t loaded;
 +      uint32_t missing;
 +      uint32_t early_ends;
-+      uint32_t early_ends_by_creator;
 +      uint32_t listed;
-+      uint64_t bind_ns;
-+      uint64_t bind_max_ns;
++      uint64_t wait_ns;
++      uint64_t wait_max_ns;
 +      int64_t next_ns;
 +      bool enabled;
 +   } stats;
@@ -768,208 +764,76 @@ index 000000000000..de54711a84de
 +void kk_lazy_stop(struct kk_device *dev);
 +void kk_lazy_finish(struct kk_device *dev);
 +
-+/* Takes a complete shader whose Metal pipelines do not exist yet. Returns
-+ * false when they must be compiled right away. */
-+bool kk_lazy_add(struct kk_device *dev, struct kk_shader *shader);
++/* For each new pipeline, before it goes to the compile queue. True on a thread
++ * that loads one only to compile it: it must not go there then. */
++bool kk_lazy_new_pipeline(struct kk_device *dev, struct kk_shader *shader);
 +
-+/* Makes sure that nothing changes the shader's pipelines any more. Returns
-+ * false when they failed to compile. */
-+bool kk_lazy_finish_compile(struct kk_device *dev, struct kk_shader *shader);
++/* The application had to wait for a compile this long */
++void kk_lazy_waited(struct kk_device *dev, int64_t start_ns);
 +
-+/* Before a shader is freed. Returns false when a thread still compiles it, and
-+ * then that thread frees it. can_keep says whether it may. */
-+bool kk_lazy_remove(struct kk_device *dev, struct kk_shader *shader,
-+                    bool can_keep);
++/* Before a shader is freed. True when its compile had not begun and is left to
++ * the threads here. The shader itself is no longer needed then. */
++bool kk_lazy_keep(struct kk_device *dev, struct kk_shader *shader);
 +
 +#endif /* KK_LAZY_H */
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 9bd136185552..6241772700e4 100644
+index 04b8041b4cd9..5e85e319996d 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -1675,12 +1675,10 @@ kk_msl_new_library(struct kk_device *device,
-    return library;
+@@ -36,6 +36,7 @@
+ #include "vk_pipeline.h"
+ 
+ #define XXH_INLINE_ALL
++#include "util/os_time.h"
+ #include "util/xxhash.h"
+ 
+ #ifdef HAVE_ZLIB
+@@ -1898,7 +1899,8 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+       dev->vk.alloc.pfnFree == default_free &&
+       (pAllocator == NULL || pAllocator->pfnFree == default_free);
+ 
+-   if (kk_compile_queue_remove(dev, &shader->compile, may_orphan))
++   if (kk_lazy_keep(dev, shader) ||
++       kk_compile_queue_remove(dev, &shader->compile, may_orphan))
+       kk_shader_free(dev, shader, pAllocator);
  }
  
--static void
--kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
--                  const VkAllocationCallbacks *pAllocator)
-+void
-+kk_shader_free(struct kk_device *dev, struct kk_shader *shader,
-+               const VkAllocationCallbacks *pAllocator)
+@@ -3299,13 +3301,20 @@ kk_shader_queue_compile(struct kk_device *dev, struct kk_shader *shader)
+ 
+    shader->compile.run = kk_shader_compile;
+    shader->compile.destroy = kk_shader_destroy_orphan;
+-   kk_compile_queue_add(dev, &shader->compile);
++   if (kk_lazy_new_pipeline(dev, shader))
++      kk_shader_compile(dev, &shader->compile);
++   else
++      kk_compile_queue_add(dev, &shader->compile);
+ }
+ 
+ bool
+ kk_shader_finish_compile(struct kk_device *dev, struct kk_shader *shader)
  {
--   struct kk_device *dev = container_of(vk_dev, struct kk_device, vk);
--
-    struct kk_pipeline_handles *pipe = &shader->pipeline;
+-   kk_compile_queue_wait(dev, &shader->compile);
++   if (!kk_compile_job_is_done(&shader->compile)) {
++      const int64_t start_ns = os_time_get_nano();
++      kk_compile_queue_wait(dev, &shader->compile);
++      kk_lazy_waited(dev, start_ns);
++   }
  
-    if (shader->info.stage == MESA_SHADER_COMPUTE) {
-@@ -1734,6 +1732,20 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
-    vk_shader_free(&dev->vk, pAllocator, &shader->vk);
- }
- 
-+static void
-+kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
-+                  const VkAllocationCallbacks *pAllocator)
-+{
-+   struct kk_device *dev = container_of(vk_dev, struct kk_device, vk);
-+
-+   /* An allocator of the application's does not outlive this call */
-+   const bool device_alloc =
-+      pAllocator == NULL ||
-+      memcmp(pAllocator, &dev->vk.alloc, sizeof(*pAllocator)) == 0;
-+   if (kk_lazy_remove(dev, shader, device_alloc))
-+      kk_shader_free(dev, shader, pAllocator);
-+}
-+
- static bool
- gather_vs_inputs(nir_builder *b, nir_intrinsic_instr *intr, void *data)
- {
-@@ -2941,10 +2953,6 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
-       }
-    }
- 
--   if (vs->info.vs.has_ds) {
--      pipe->gfx.ds_handle = kk_compile_ds_state(device, &vs->info);
--   }
--
-    /* Only draws without a tessellation or geometry stage run from indirect
-     * command buffers */
-    pipe->gfx.render_icb = !(vs->info.vs.additional_stages_bits &
-@@ -2958,6 +2966,34 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
-    return result;
- }
- 
-+/* Compiles what shader, a compute shader or the vertex shader of a graphics
-+ * pipeline, needs of Metal. All it uses of the shader is there when the shader
-+ * is created and does not change, apart from the handles it sets. */
-+VkResult
-+kk_shader_compile_pipelines(struct kk_device *dev, struct kk_shader *shader)
-+{
-+   if (shader->info.stage != MESA_SHADER_COMPUTE)
-+      return kk_compile_graphics_pipeline(dev, shader);
-+
-+   const struct mtl_size size = shader->info.cs.local_size;
-+   return kk_compile_compute_pipeline(
-+      dev, &shader->msl_data[MESA_SHADER_COMPUTE], size.x * size.y * size.z,
-+      &shader->pipeline.cs);
-+}
-+
-+/* The last step of a new shader, compiled or from a cache */
-+static VkResult
-+kk_shader_create_pipelines(struct kk_device *dev, struct kk_shader *shader)
-+{
-+   if (shader->info.stage == MESA_SHADER_VERTEX && shader->info.vs.has_ds)
-+      shader->pipeline.gfx.ds_handle = kk_compile_ds_state(dev, &shader->info);
-+
-+   if (kk_lazy_add(dev, shader))
-+      return VK_SUCCESS;
-+
-+   return kk_shader_compile_pipelines(dev, shader);
-+}
-+
- /* Whether the pipeline of vs names a color attachment exactly where the render
-  * pass has one. The formats are the same then: the API only lets either side
-  * have none. */
-@@ -3673,12 +3709,7 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
-    if (shaders[0]->vk.stage == MESA_SHADER_COMPUTE) {
-       struct kk_shader *s = shaders[0];
-       s->info.cs.takes_from_queue = takes_from_queue;
--      uint32_t local_size_threads = s->info.cs.local_size.x *
--                                    s->info.cs.local_size.y *
--                                    s->info.cs.local_size.z;
--      result =
--         kk_compile_compute_pipeline(dev, &s->msl_data[MESA_SHADER_COMPUTE],
--                                     local_size_threads, &s->pipeline.cs);
-+      result = kk_shader_create_pipelines(dev, s);
-    } else {
-       if (empty_fs_index != UINT32_MAX) {
-          struct kk_shader *empty = shaders[empty_fs_index];
-@@ -3688,7 +3719,7 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
-       gather_graphics_pipeline_create_info(state, shaders, total_shaders);
-       shaders[0]->info.vs.internal_gs = passthrough_index != UINT32_MAX;
-       shaders[0]->info.vs.raster_data |= point_gs;
--      result = kk_compile_graphics_pipeline(dev, shaders[0]);
-+      result = kk_shader_create_pipelines(dev, shaders[0]);
- 
-       uint32_t out = 0;
-       for (uint32_t i = 0; i < total_shaders; i++) {
-@@ -3854,16 +3885,8 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
-    /* Not for an entry that was rejected above */
-    kk_device_lock_atomic64(dev, shader->info.atomic64_locked);
- 
--   if (info.stage == MESA_SHADER_COMPUTE) {
--      uint32_t local_size_threads = shader->info.cs.local_size.x *
--                                    shader->info.cs.local_size.y *
--                                    shader->info.cs.local_size.z;
--      result = kk_compile_compute_pipeline(
--         dev, &shader->msl_data[MESA_SHADER_COMPUTE], local_size_threads,
--         &shader->pipeline.cs);
--   } else if (info.stage == MESA_SHADER_VERTEX) {
--      result = kk_compile_graphics_pipeline(dev, shader);
--   }
-+   if (info.stage == MESA_SHADER_COMPUTE || info.stage == MESA_SHADER_VERTEX)
-+      result = kk_shader_create_pipelines(dev, shader);
- 
-    if (result != VK_SUCCESS)
-       goto fail;
-@@ -3924,6 +3947,11 @@ kk_cmd_bind_shaders(struct vk_command_buffer *cmd_buffer, uint32_t stage_count,
-    for (uint32_t i = 0; i < stage_count; i++) {
-       struct kk_shader *shader = container_of(shaders[i], struct kk_shader, vk);
- 
-+      /* Without the pipeline nothing runs any more, see kk_dispatch_draw and
-+       * the dispatches in kk_cmd_dispatch.c */
-+      if (shader && !kk_lazy_finish_compile(kk_cmd_buffer_device(cmd), shader))
-+         vk_command_buffer_set_error(cmd_buffer, VK_ERROR_OUT_OF_DEVICE_MEMORY);
-+
-       if (stages[i] == MESA_SHADER_COMPUTE || stages[i] == MESA_SHADER_KERNEL)
-          kk_cmd_bind_compute_shader(cmd, shader);
-       else
-diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 7372d7f492cd..25c2d6f9d027 100644
---- a/src/kosmickrisp/vulkan/kk_shader.h
-+++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -9,6 +9,7 @@
- #define KK_SHADER_H 1
- 
- #include "kk_device_memory.h"
-+#include "kk_lazy.h"
- #include "kk_private.h"
- 
- #include "kosmickrisp/bridge/mtl_format.h"
-@@ -221,6 +222,8 @@ struct kk_shader {
-    struct msl_compile_data gs_count;
-    struct msl_compile_data gs_pre;
-    struct msl_compile_data fs_stats;
-+
-+   struct kk_lazy_compile lazy;
- };
- 
- VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
-@@ -261,6 +264,12 @@ bool kk_nir_lower_pixel_writes(nir_shader *nir);
- bool kk_nir_writes_texture(nir_shader *nir);
- bool kk_nir_lower_discarded_writes(nir_shader *nir);
- 
-+VkResult kk_shader_compile_pipelines(struct kk_device *dev,
-+                                     struct kk_shader *shader);
-+/* Frees a shader that nothing refers to, not even dev->lazy */
-+void kk_shader_free(struct kk_device *dev, struct kk_shader *shader,
-+                    const VkAllocationCallbacks *pAllocator);
-+
- bool kk_shader_has_color_slots(const struct kk_shader *vs,
-                                const enum mtl_pixel_format *pass_formats);
- const struct kk_render_variant *
+    return shader->info.stage == MESA_SHADER_COMPUTE
+              ? shader->pipeline.cs != NULL
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 1d9ae2ec38e3..4dedbf932697 100644
+index a7dcc6418874..02e402e5af6e 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -84,6 +84,8 @@ kk_files = files(
-   'kk_format.c',
-   'kk_icb.h',
-   'kk_icb.c',
+@@ -69,6 +69,8 @@ kk_files = files(
+   'kk_cmd_pool.c',
+   'kk_compile_queue.h',
+   'kk_compile_queue.c',
 +  'kk_lazy.h',
 +  'kk_lazy.c',
-   'kk_image_layout.h',
-   'kk_image_layout.c',
-   'kk_image_view.h',
+   'kk_debug.h',
+   'kk_debug.c',
+   'kk_descriptor_set_layout.h',
 diff --git a/src/vulkan/runtime/vk_pipeline.c b/src/vulkan/runtime/vk_pipeline.c
 index 2f53e6b4161b..4a76d73f500a 100644
 --- a/src/vulkan/runtime/vk_pipeline.c

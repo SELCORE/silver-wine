@@ -97,7 +97,8 @@ MESA_REV=6ecb972258d9f4806e4f360c1e1cc7940013a05e
 # athei/mesa macos-patched of 2026-12-24, which has a disk cache of its own (ours is gone) and the fixes that
 # runtime/test/arm64-vk-host.sh checks (docs/ARM64.md "host vulkan checks").
 # a6-beta17: the same branch as of 2026-12-25 + one patch of ours.
-MESA_KK_REV="${MESA_KK_REV:-260cbd27c97fb33345379f2ceeeef9631fca52c9}"
+# a6-beta20: 2026-12-31, pipelines compile on the driver's own threads now. mesa 0002 is only the part for dropped ones.
+MESA_KK_REV="${MESA_KK_REV:-0c42cfc8de5f89ea0b455bde00974d0e4941c550}"
 
 # Endfield_FineWine at build-wine.sh's pin; ARM64_PATCHES is the part that fits this Wine.
 ENDFIELD_REV="$(sed -n 's/^ENDFIELD_REV="\${ENDFIELD_REV:-\([0-9a-f]*\)}"$/\1/p' "$HERE/build-wine.sh")"
