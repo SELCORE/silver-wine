@@ -845,7 +845,8 @@ that can compile pipelines in the background.
 - fex is athei/FEX of 2026-12-31 (d30aef65, was 12-27): two hot functions no longer push each other out of the small
   lookup table, no branch for the suspend check at each block, no page query on a read fault, return targets are dropped
   together. all 11 patches of ours are on it. `fex/0003` only got a new cache number, `fex/0013` also takes back 84555e69b,
-  which needs the same newer wine. both modules compile in the cloud, not run yet
+  which needs the same newer wine. both modules compile in the cloud, and fex's own asm tests (7704, a few skipped by fex)
+  pass with our patches on linux arm64 (`.github/workflows/fex.yml`). not run on a mac yet
 - dxmt is athei/dxmt of 2026-12-31 (e98af841, was 12-27), fixes only. all our patches and edits apply, not built yet
 - fex can keep translated code on the disk (`FEX_DISKCACHE=1`). tried on linux arm64 with a python start that runs much
   code once (MEASURED, 5 runs, medians): 1535 ms without, 1381 ms with it, but the first start takes 1782 ms. 10% for a
