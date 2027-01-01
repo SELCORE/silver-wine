@@ -857,6 +857,8 @@ that can compile pipelines in the background.
 - own/wine 0055 and 0056: letters that are still being put together (korean, japanese, chinese) show in chats that ask msctf
   for the keyboard, and a half typed one does not come back in the next chat. tried on a github mac with the normal wine
   (silver-palace-launcher, `wine-ime.yml`), here they only compile
+- own/wine 0057: the sound goes on when headphones come or go. the program got an error for its latency in that moment.
+  two edits of the x86_64 wine, proven there on a mac. here it only applies, the next mac build compiles it
 - the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
   whether that is quick on every mac is not measured
 
