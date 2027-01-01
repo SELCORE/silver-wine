@@ -890,7 +890,8 @@ that can compile pipelines in the background.
   free 10-11.6 -> 1.3-1.6, heap grow 12.7 -> 1.5. left: unmap section about 8, unmap file 6, protect 3
 - own/wine 0062: ten thread pool fixes from athei/wine of 2026-12-26 and 27 (in own/wine because they go on top of 0028 and 0039).
   wine's own threadpool test of 7ba5ef2 (MEASURED, linux build): the old ntdll fails 25 checks and then hangs, with 0062 0 of 4908
-  in 3 runs. the first port was wrong (a restarted timeout on the other clock), that test caught it. not run on a mac yet
+  in 3 runs. the first port was wrong (a restarted timeout on the other clock), that test caught it. same on the M5 (MEASURED,
+  msync): 23 failed checks and a hang before, 0 of 4908 in 3 runs as x86_64 and 1 as arm64 after
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
