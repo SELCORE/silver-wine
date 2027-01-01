@@ -804,6 +804,11 @@ that can compile pipelines in the background.
   wrong before and right after, numbers in the patches. not measured on a mac with this wine yet
 - `own/wine/0049`: no slow 10 to 18 s after the window was hidden when amd's frame generation runs, which only happens with
   apple's d3dmetal. MEASURED in made-up time only (`runtime/test/return-gap.sh` in silver-palace-launcher), not in a game
+- `own/wine/0050` to `0052`: window events still arrive after their window is gone (0050), text from several threads at once
+  does not crash (0051), a video player that closes its work queue from its own callback does not freeze (0052). MEASURED on
+  the linux build with `runtime/test/sp-libstorm.c` in silver-palace-launcher: 4 of 4 runs fail before, 0 of 4 after, each
+  fix checked alone too. the fourth one of that lot, lost signals of thread pool waits, is left out: 0039 already looks at
+  its update event first, and 30000 tries here lost none
 - `upstream/wine/0016` to `0027`: what wine fixed after the 12.0-rc2 this wine is based on (101 commits up to 2026-12-23,
   rc3 included) and a game can meet. kept registers of a suspended thread (0016, 0018), stack bounds (0017), which
   `__finally` blocks an exception runs (0019, 0020), very long timeouts (0021), a thread that waited for a message only
