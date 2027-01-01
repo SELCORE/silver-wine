@@ -9,11 +9,32 @@
 #   ROUNDS       default 2; each goes through the sides once forward and once back
 #   LIMIT        s before a run counts as hung (default 120)
 #   PRECHECK     command run before every Wine start; non-zero stops with exit 9
+# arm64-compare.sh --place <wine dir> <gptk lib dir>: only puts them into that Wine (a copy of your own, where it stays).
 # The Wine dirs are copied, never changed. HOME is a folder in OUT, so no cache of the real user is read or written.
 # Exit: 0 every run drew what it should; 1 one did not (the table still comes); 2 usage or setup; 3 a side draws with the
 #       other d3d12 than it was meant to; 9 stopped by PRECHECK; 130 by a signal.
 set -u
 die() { echo "compare: $*" >&2; exit 2; }
+clone() { cp -cRp "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -Rp "$1" "$2"; }; }   # $2 is always new
+place_d3dmetal() { # <wine dir> <gptk lib dir>
+  local L="$1/lib" G d n
+  G="$(cd "$2" && pwd)" && [ -e "$G/external/D3DMetal.framework" ] && [ -e "$G/wine/aarch64-windows/d3d12.dll" ] || die "no D3DMetal for arm64 in $2"
+  clone "$G/external/D3DMetal.framework" "$L/external/D3DMetal.framework" && cp "$G/external/libd3dshared.dylib" "$L/external/" || exit 2
+  # Mach9's compatdb loads these from the tree of its graphics choice (dxgi/dxmt), which has a d3d12.dll of its own
+  for d in "$L/wine" "$L"/wine/dxgi/*; do
+    [ -d "$d/aarch64-windows" ] || continue
+    mkdir -p "$d/aarch64-unix"
+    for n in d3d10 d3d11 d3d12 d3d12core dxgi; do
+      rm -f "$d/aarch64-windows/$n.dll" "$d/aarch64-unix/$n.so"
+      cp "$G/wine/aarch64-windows/$n.dll" "$d/aarch64-windows/" && ln -s "$L/external/libd3dshared.dylib" "$d/aarch64-unix/$n.so" || exit 2
+    done
+  done
+}
+if [ "${1:-}" = --place ]; then
+  [ $# = 3 ] && [ -x "$2/bin/wine" ] || die "--place <wine dir> <gptk lib dir>"
+  [ ! -e "$2/lib/external/D3DMetal.framework" ] || die "$2 has a D3DMetal already"
+  place_d3dmetal "$(cd "$2" && pwd)" "$3"; exit 0
+fi
 [ $# -ge 2 ] || { sed -n 2,4p "$0" >&2; exit 2; }
 [ -n "${COLDPIPES:-}${PASSBENCH:-}" ] || die "COLDPIPES or PASSBENCH must be set"
 if [ -n "${OUT:-}" ]; then
@@ -21,13 +42,12 @@ if [ -n "${OUT:-}" ]; then
   [ -z "$(ls -A "$OUT")" ] || die "OUT is not empty: $OUT"
 else OUT="$(mktemp -d "${TMPDIR:-/tmp}/arm64-compare.XXXXXX")" || exit 2; fi
 mkdir -p "$OUT/log"; names=()
-clone() { cp -cRp "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -Rp "$1" "$2"; }; }   # $2 is always below $OUT
 
 wenv() { # <side> <command...>, with the side's own variables last
   local s="$1" v=(); shift; while IFS= read -r l; do v+=("$l"); done < "$OUT/$s/env"
   env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp}" HOME="$OUT/$s/home" WINEPREFIX="$OUT/$s/prefix" WINEMSYNC=1 \
     WINEDEBUG="${DBG:--all}" WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe,winedbg.exe=d' MESA_SHADER_CACHE_DIR="$OUT/$s/cache" \
-    DYLD_FALLBACK_LIBRARY_PATH="$OUT/$s/wine/lib:$OUT/$s/wine/lib/external:/usr/lib" DYLD_FALLBACK_FRAMEWORK_PATH="$OUT/$s/wine/lib/external" "${v[@]}" "$@"
+    DYLD_FALLBACK_LIBRARY_PATH="$OUT/$s/wine/lib:$OUT/$s/wine/lib/external:/usr/lib" DYLD_FALLBACK_FRAMEWORK_PATH="$OUT/$s/wine/lib/external" ${v[@]+"${v[@]}"} "$@"
 }
 server() { wenv "$1" "$OUT/$1/wine/bin/wineserver" "$2" 2>/dev/null; }
 cleanup() { local s; for s in ${names[@]+"${names[@]}"}; do [ ! -d "$OUT/$s/prefix" ] || server "$s" -k; done; }
@@ -50,20 +70,6 @@ drawn_with() { # the graphics libraries of this side that a program of ours has 
   for p in $(pgrep -f '(coldpipes|passbench)\.exe'); do lsof -p "$p" -Fn 2>/dev/null; done |
     sed -n -E "s#^n$OUT/$s/.*(D3DMetal|libvulkan_kosmickrisp)(\.dylib)?\$#\1#p" | sort -u | tr '\n' ' '
 }
-place_d3dmetal() { # <side> <gptk lib dir>
-  local L="$OUT/$1/wine/lib" G d n
-  G="$(cd "$2" && pwd)" && [ -e "$G/external/D3DMetal.framework" ] && [ -e "$G/wine/aarch64-windows/d3d12.dll" ] || die "no D3DMetal for arm64 in $2"
-  clone "$G/external/D3DMetal.framework" "$L/external/D3DMetal.framework" && cp "$G/external/libd3dshared.dylib" "$L/external/" || exit 2
-  # Mach9's compatdb loads these from the tree of its graphics choice (dxgi/dxmt), which has a d3d12.dll of its own
-  for d in "$L/wine" "$L"/wine/dxgi/*; do
-    [ -d "$d/aarch64-windows" ] || continue
-    mkdir -p "$d/aarch64-unix"
-    for n in d3d10 d3d11 d3d12 d3d12core dxgi; do
-      rm -f "$d/aarch64-windows/$n.dll" "$d/aarch64-unix/$n.so"
-      cp "$G/wine/aarch64-windows/$n.dll" "$d/aarch64-windows/" && ln -s "$L/external/libd3dshared.dylib" "$d/aarch64-unix/$n.so" || exit 2
-    done
-  done
-}
 
 for x in "$@"; do
   s="${x%%=*}"; rest="${x#*=}"; w="${rest%%,*}"
@@ -72,7 +78,7 @@ for x in "$@"; do
   mkdir -p "$OUT/$s/home" "$OUT/$s/cache"; clone "$w" "$OUT/$s/wine" || exit 2; : > "$OUT/$s/env"; : > "$OUT/$s/want"
   case "$rest" in *,*) printf '%s\n' "${rest#*,}" | tr ',' '\n' > "$OUT/$s/env";; esac
   g="$(sed -n 's/^D3DMETAL=//p' "$OUT/$s/env")"
-  if [ -n "$g" ]; then place_d3dmetal "$s" "$g"; echo D3DMetal > "$OUT/$s/want"; fi
+  if [ -n "$g" ]; then place_d3dmetal "$OUT/$s/wine" "$g"; echo D3DMetal > "$OUT/$s/want"; fi
   names+=("$s")
   run "$s" "$OUT/log/$s-wineboot.txt" wineboot -i || die "wineboot failed on $s: $(tail -n 3 "$OUT/log/$s-wineboot.txt")"
   server "$s" -w
