@@ -1,0 +1,83 @@
+ntdll: a program that ends itself no longer crashes on the way out
+wine turned its internal locks off at that moment as if one thread was left, but the others end a little later and can be in the middle of a memory call. the locks go on to work now, and only when one was left behind by a thread that is gone (about a second) are they turned off. from the x86_64 wine of silver-palace-launcher (1204). test: sp-exitrace.c
+---
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -64,6 +64,7 @@
+ #include <sys/thr.h>
+ #endif
+ #include <unistd.h>
++#include <sched.h>
+ #ifdef __APPLE__
+ #include <crt_externs.h>
+ #include <spawn.h>
+@@ -97,6 +98,7 @@
+ USHORT supported_machines[8] = { 0 };
+ USHORT native_machine = 0;
+ BOOL process_exiting = FALSE;
++BOOL silver_exit_unlocked = FALSE;
+ 
+ timeout_t server_start_time = 0;  /* time of server startup */
+ 
+@@ -150,6 +152,27 @@
+ }
+ 
+ /***********************************************************************
++ *           silver_exit_lock
++ *
++ * Take a lock while the program ends. The thread that has it may be gone.
++ */
++BOOL silver_exit_lock( pthread_mutex_t *mutex )
++{
++    unsigned int i;
++
++    for (i = 0; i < 10000 && !silver_exit_unlocked; i++)  /* about a second */
++    {
++        if (!pthread_mutex_trylock( mutex )) return TRUE;
++        if (i < 50) sched_yield();
++        else usleep( 100 );
++    }
++    if (!silver_exit_unlocked) WARN( "lock %p was left behind, going on without locks\n", mutex );
++    silver_exit_unlocked = TRUE;
++    return FALSE;
++}
++
++
++/***********************************************************************
+  *           server_protocol_error
+  */
+ static DECLSPEC_NORETURN void server_protocol_error( const char *err, ... )
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -540,16 +540,25 @@
+     return data;
+ }
+ 
++/* A program that ends has its other threads for a moment longer, they can be in the middle of a memory
++ * call. So the locks go on to work. Only when one was left behind by a thread that is gone do they all
++ * stop to work, before that happened as soon as the program began to end. */
++extern BOOL silver_exit_unlocked;
++extern BOOL silver_exit_lock( pthread_mutex_t *mutex );
++
+ static inline void mutex_lock( pthread_mutex_t *mutex )
+ {
+-    if (process_exiting) return;
+-    silver_held_enter();
+-    pthread_mutex_lock( mutex );
++    struct thread_data *data;
++
++    if (silver_exit_unlocked) return;
++    data = silver_held_enter();
++    if (!process_exiting) pthread_mutex_lock( mutex );
++    else if (!silver_exit_lock( mutex ) && data) data->silver_held--;
+ }
+ 
+ static inline void mutex_unlock( pthread_mutex_t *mutex )
+ {
+-    if (process_exiting) return;
++    if (silver_exit_unlocked) return;
+     pthread_mutex_unlock( mutex );
+     silver_held_leave( get_thread_data() );
+ }

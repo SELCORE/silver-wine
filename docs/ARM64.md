@@ -892,6 +892,9 @@ that can compile pipelines in the background.
   wine's own threadpool test of 7ba5ef2 (MEASURED, linux build): the old ntdll fails 25 checks and then hangs, with 0062 0 of 4908
   in 3 runs. the first port was wrong (a restarted timeout on the other clock), that test caught it. same on the M5 (MEASURED,
   msync): 23 failed checks and a hang before, 0 of 4908 in 3 runs as x86_64 and 1 as arm64 after
+- own/wine 0063, found by the x86_64 side: a program that ends itself turned wine's own locks off while its other threads were
+  still in memory calls. `sp-exitrace.c` (MEASURED, linux build): 44 of 100 programs crashed or ended with the wrong code, 0 of
+  600 after. with a lock left behind on purpose they still end, after 1.7 s. not run on a mac yet
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
