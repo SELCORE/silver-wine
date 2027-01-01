@@ -809,6 +809,11 @@ that can compile pipelines in the background.
   the linux build with `runtime/test/sp-libstorm.c` in silver-palace-launcher: 4 of 4 runs fail before, 0 of 4 after, each
   fix checked alone too. the fourth one of that lot, lost signals of thread pool waits, is left out: 0039 already looks at
   its update event first, and 30000 tries here lost none
+- `own/wine/0053`: a thread with no stack left ends the program as on windows, before it vanished with its locks and the rest
+  hung. `0054`: no crash in xaudio2 without an output device. MEASURED on the linux build, sp-memstorm.c and sp-soundstorm.c
+  in silver-palace-launcher, wrong in every run before, nothing wrong after. not on a mac yet. what sp-drvstorm.c still finds
+  wrong on this wine is known: drivers are not told about dlls and handles of other programs, that needs the server protocol
+  changed, and then every module of mach9 would have to be replaced
 - `upstream/wine/0016` to `0027`: what wine fixed after the 12.0-rc2 this wine is based on (101 commits up to 2026-12-23,
   rc3 included) and a game can meet. kept registers of a suspended thread (0016, 0018), stack bounds (0017), which
   `__finally` blocks an exception runs (0019, 0020), very long timeouts (0021), a thread that waited for a message only
@@ -820,7 +825,7 @@ that can compile pipelines in the background.
   mach9 needed two more fixes after it
 - mach9 v0.9.1 (2026-12-28) is on wine 12.0-rc3 already and has about 100 more fixes of its own, a good part of them the
   same faults our patches fix. so moving the base is the next big step, not more single fixes
-- left out: sound without an output device (xaudio2, only half of it is here), room for the handler of a full stack
+- left out: more room for the handler of a full stack
   (written for intel macs), and the longer wait for a second services.exe, which made a new prefix 28 s slower there
 - `mesa/0002`: with `KK_LAZY_PIPELINES=1` the vulkan driver does not wait for metal when the game creates a pipeline.
   the game makes thousands of them ahead of time after an install or an update, that took 8 to 9 cores for more than 15
