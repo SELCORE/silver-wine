@@ -911,6 +911,8 @@ that can compile pipelines in the background.
   behaves the same on a mac is not known yet. a lock of a thread that was gone before the exit began: ends after 1.1 s (`sp-heapgone.c`)
 - own/wine 0067, also for the next one: threads ended inside of fopen, readdir, localtime and so on. MEASURED on the linux
   build, `sp-exitmix.c` now also reads the process list: 3 of 300 programs ended with the wrong code, after it 0 of 1200
+- own/wine 0068, also for the next one: threads of a 32-bit program ended in the middle of a call. MEASURED on the linux build
+  with `sp-killquery.c` as i686: nobody got an answer any more after 26 rounds, after it 0 of 2160. as x86_64 it was fine before
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
