@@ -902,6 +902,9 @@ that can compile pipelines in the background.
   registry, sockets, windows and the heap. MEASURED on the linux build: 39 of 164 programs wrong before (and 18 of 200 as i686), 0 of
   1500 after (0 of 1800 as i686). not run on a mac yet. the rest of 1205 is not here: our killed threads have SIGQUIT blocked already,
   the lock of the 64-bit heap under wow64 showed no difference, and the asserts in win32u's list of screens were never hit
+- own/wine 0065, also for the next one: `sp-killending.c` ends 20000 threads right when they start or end. MEASURED on the linux
+  build: the program hung for good in 4 of 4 runs, after it 0 of 6. as i686 it still hangs there (not looked at: fex ends 32-bit
+  threads in its own way). not run on a mac yet
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud

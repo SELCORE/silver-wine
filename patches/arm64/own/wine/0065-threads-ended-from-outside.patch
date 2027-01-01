@@ -1,0 +1,150 @@
+ntdll, wineserver: a thread ended from outside while it starts or ends no longer hangs the program
+TerminateThread on a thread that was just starting, or cleaning up after itself, left the loader lock and the process heap taken for ever, and the next CreateThread never came back. such a thread ends a moment later now, when it has let go. and a handle that came in late for a thread that is gone made the request of another thread fail. from the x86_64 wine of silver-palace-launcher (1206, silver_kill_in_thread_init). 64-bit threads only, fex ends 32-bit ones itself. test: sp-killending.c
+---
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4098,6 +4098,7 @@
+ 
+     RtlProcessFlsData( NtCurrentTeb()->FlsSlots, 1 );
+ 
++    delay_kill();
+     RtlEnterCriticalSection( &loader_section );
+ 
+     if (!NtCurrentTeb()->SkipThreadAttach)
+@@ -4139,6 +4140,7 @@
+     RtlFreeThreadActivationContextStack();
+ 
+     heap_thread_detach();
++    allow_kill();
+ }
+ 
+ 
+@@ -4493,6 +4495,7 @@
+     }
+ 
+     RtlLeaveCriticalSection( &loader_section );
++    allow_kill();
+     pWow64LdrpInitialize( context );
+ }
+ 
+@@ -4585,6 +4588,7 @@
+ 
+     if (NtCurrentTeb()->SkipLoaderInit) return;
+ 
++    if (imports_fixup_done) delay_kill();
+     RtlEnterCriticalSection( &loader_section );
+ 
+     if (!imports_fixup_done)
+@@ -4670,6 +4674,7 @@
+         if (NtCurrentTeb()->WowTebOffset)
+         {
+             RtlLeaveCriticalSection( &loader_section );
++            allow_kill();
+             return;
+         }
+ #endif
+@@ -4680,6 +4685,7 @@
+         if (NtCurrentTeb()->SkipThreadAttach)
+         {
+             RtlLeaveCriticalSection( &loader_section );
++            allow_kill();
+             return;
+         }
+ 
+@@ -4728,12 +4734,16 @@
+     else
+     {
+         if ((status = alloc_thread_tls()) != STATUS_SUCCESS)
++        {
++            allow_kill();
+             NtTerminateThread( GetCurrentThread(), status );
++        }
+         thread_attach();
+         if (wm->ldr.TlsIndex == -1) call_tls_callbacks( wm->ldr.DllBase, DLL_THREAD_ATTACH );
+     }
+ 
+     RtlLeaveCriticalSection( &loader_section );
++    allow_kill();
+ }
+ 
+ 
+diff --git a/dlls/ntdll/ntdll_misc.h b/dlls/ntdll/ntdll_misc.h
+--- a/dlls/ntdll/ntdll_misc.h
++++ b/dlls/ntdll/ntdll_misc.h
+@@ -124,6 +124,24 @@
+ extern void heap_unlock_for_exit(void);
+ extern BOOL threads_were_ended;
+ 
++/* A thread killed while it starts or cleans up after itself left the loader lock and the process heap taken
++ * for ever. Between these two a kill only marks it (see spin_lock in sync.c), and it ends at the second. */
++static inline void delay_kill(void)
++{
++    ((volatile UCHAR *)&NtCurrentTeb()->ReservedForCodeCoverage)[2] = 1;
++    __asm__ __volatile__( "" ::: "memory" );
++}
++
++static inline void allow_kill(void)
++{
++    volatile UCHAR *mark = (volatile UCHAR *)&NtCurrentTeb()->ReservedForCodeCoverage;
++
++    if (!mark[2]) return;
++    __asm__ __volatile__( "" ::: "memory" );
++    mark[2] = 0;
++    if (mark[1]) NtTerminateThread( NtCurrentThread(), 0 );
++}
++
+ /* FLS data */
+ extern TEB_FLS_DATA *fls_alloc_data(void);
+ extern void heap_thread_detach(void);
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -866,7 +866,7 @@
+         mark[0] = 1;
+         if (!InterlockedCompareExchange( lock, -1, 0 )) return;
+         mark[0] = 0;
+-        if (mark[1]) NtTerminateThread( NtCurrentThread(), 0 );
++        if (mark[1] && !mark[2]) NtTerminateThread( NtCurrentThread(), 0 );
+         if (threads_were_ended)
+         {
+             /* the program ends and this is its last thread: a lock nobody gives back in 0.1 s is a dead one's */
+@@ -884,7 +884,7 @@
+ 
+     InterlockedExchange( lock, 0 );
+     mark[0] = 0;
+-    if (mark[1]) NtTerminateThread( NtCurrentThread(), 0 );
++    if (mark[1] && !mark[2]) NtTerminateThread( NtCurrentThread(), 0 );
+ }
+ 
+ /* called with the queue locked; may unlock it while it gets a new page */
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1765,7 +1765,7 @@
+     /* any other thread without a TEB runs no windows code, so it is in no wait-queue lock */
+     if (!teb) return FALSE;
+     mark = (volatile UCHAR *)&teb->ReservedForCodeCoverage;
+-    if (!mark[0]) return FALSE;
++    if (!mark[0] && !mark[2]) return FALSE;  /* 2: it starts or ends, see delay_kill in ../ntdll_misc.h */
+     mark[1] = 1;
+     return TRUE;
+ }
+diff --git a/server/request.c b/server/request.c
+--- a/server/request.c
++++ b/server/request.c
+@@ -387,10 +387,14 @@
+     if (ret == sizeof(data))
+     {
+         struct thread *thread;
++        unsigned int error = get_error();
+ 
+         if (data.tid) thread = get_thread_from_id( data.tid );
+         else thread = (struct thread *)grab_object( get_process_first_thread( process ));
+ 
++        /* the sender may be gone: that is no error of the request another thread has running */
++        set_error( error );
++
+         if (!thread || thread->process != process || thread->state == TERMINATED)
+         {
+             if (debug_level)
