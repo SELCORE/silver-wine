@@ -1,0 +1,19 @@
+ntdll: a thread with no stack left ends the program, it does not vanish
+when the last page of a stack is used up there is no room to tell the program. the thread was just gone then, with the locks it
+had, and everything that needed one hung. windows ends the program with STATUS_STACK_OVERFLOW, now wine does too. MEASURED on
+the linux build with the lost part of sp-memstorm.c (in silver-palace-launcher): 12 of 12 wrong before, 0 after, as x86_64 and
+i686
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index abd8454..0c69333 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -5206,6 +5206,8 @@ void *virtual_setup_exception( struct thread_data *data, void *stack_ptr, size_t
+         UINT diff = stack_info.start + host_page_size - stack;
+         ERR( "stack overflow %u bytes addr %p stack %p (%p-%p-%p)\n",
+              diff, rec->ExceptionAddress, stack, stack_info.start, stack_info.limit, stack_info.end );
++        /* Windows ends the program then. A thread that only vanishes keeps its locks, and the others hang. */
++        NtTerminateProcess( GetCurrentProcess(), STATUS_STACK_OVERFLOW );
+         abort_thread(1);
+     }
+     else if (stack < stack_info.limit)
