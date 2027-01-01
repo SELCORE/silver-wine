@@ -1,17 +1,17 @@
 ntdll, wineserver: a thread ended from outside while it starts or ends no longer hangs the program
-TerminateThread on a thread that was just starting, or cleaning up after itself, left the loader lock and the process heap taken for ever, and the next CreateThread never came back. such a thread ends a moment later now, when it has let go. and a handle that came in late for a thread that is gone made the request of another thread fail. from the x86_64 wine of silver-palace-launcher (1206, silver_kill_in_thread_init). 64-bit threads only, fex ends 32-bit ones itself. test: sp-killending.c
+TerminateThread on a thread that was just starting, or cleaning up after itself, left the loader lock and the process heap taken for ever, and the next CreateThread never came back. such a thread ends a moment later now, when it has let go. and a handle that came in late for a thread that is gone made the request of another thread fail. from the x86_64 wine of silver-palace-launcher (1206, silver_kill_in_thread_init). 64-bit threads only, fex ends 32-bit ones itself. the same went for the FLS lock while the thread runs its FLS callbacks (1207 there). tests: sp-killending.c, sp-flskill.c
 ---
 diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
 --- a/dlls/ntdll/loader.c
 +++ b/dlls/ntdll/loader.c
-@@ -4098,6 +4098,7 @@
- 
-     RtlProcessFlsData( NtCurrentTeb()->FlsSlots, 1 );
+@@ -4096,6 +4096,7 @@
+     /* don't do any detach calls if process is exiting */
+     if (process_detaching) return;
  
 +    delay_kill();
-     RtlEnterCriticalSection( &loader_section );
+     RtlProcessFlsData( NtCurrentTeb()->FlsSlots, 1 );
  
-     if (!NtCurrentTeb()->SkipThreadAttach)
+     RtlEnterCriticalSection( &loader_section );
 @@ -4139,6 +4140,7 @@
      RtlFreeThreadActivationContextStack();
  
