@@ -1,0 +1,49 @@
+name: fex
+
+# our fex patches on linux arm64: they build, fex's own asm tests pass with them, and the disk cache test
+on:
+  push:
+    paths: ['patches/arm64/fex/**', 'runtime/test/fex-*', '.github/workflows/fex.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fex-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CC: clang-18
+  CXX: clang++-18
+
+jobs:
+  diskcache:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends clang-18 lld-18 cmake ninja-build nasm ccache
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: fex-${{ github.run_id }}
+          restore-keys: fex-
+      - name: fex + patches
+        run: |
+          ref="$(sed -n 's/^FEX_REF="${FEX_REF:-\([0-9a-f]*\)}"$/\1/p' runtime/build-wine-arm64.sh)"
+          git init -q fex && cd fex && git fetch -q --depth 1 https://github.com/athei/FEX "$ref" && git checkout -q FETCH_HEAD
+          git submodule update -q --init --depth 1 --recursive
+          for p in ../patches/arm64/fex/*.patch; do git apply --index "$p"; done
+      - name: build
+        run: |
+          cmake -S fex -B b -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=False -DBUILD_FEXCONFIG=False -DBUILD_TESTING=False -DENABLE_CCACHE=True > /dev/null
+          ninja -C b FEX FEXServer
+      - name: x86_64 python
+        run: |
+          id="$(docker create --platform linux/amd64 python:3.12-slim)"; mkdir root
+          docker export "$id" | tar x -C root --exclude=dev --exclude=proc --exclude=sys
+      - name: disk cache
+        run: runtime/test/fex-diskcache.sh "$PWD/b/Bin/FEX" "$PWD/root"
+      - name: the damaged files must fail without 0014
+        run: |
+          git -C fex apply -R ../patches/arm64/fex/0014-*.patch && ninja -C b FEX FEXServer > /dev/null
+          if runtime/test/fex-diskcache.sh "$PWD/b/Bin/FEX" "$PWD/root" 3; then echo "the test sees nothing"; exit 1; fi

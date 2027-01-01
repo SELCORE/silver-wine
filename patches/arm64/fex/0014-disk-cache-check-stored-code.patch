@@ -1,0 +1,50 @@
+DiskCache: check the stored code before it runs
+the disk cache (FEX_DISKCACHE=1, off by default) keeps translated code between starts. it checked that the x86 code is the same, but not that its own file is: after a power cut the index can name bytes that never got to the disk, and those ran as code. now every block has a hash over the host code and its tables, and a wrong one is translated again. the format number goes up, old files are not used
+---
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.cpp b/FEXCore/Source/Interface/Core/DiskCache.cpp
+index 48db92330..68661e72c 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.cpp
++++ b/FEXCore/Source/Interface/Core/DiskCache.cpp
+@@ -850,6 +850,11 @@ namespace DiskCache {
+       return std::nullopt;
+     }
+ 
++    if (XXH3_64bits(HitData.Blob.data() + BlobOffset, EntrySizeWithoutGuestCode - sizeof(Header)) != Header.HostHash) {
++      LogMan::Msg::IFmt("DiskCache: the entry for the block at {:#x} is damaged", GuestRIP);
++      return std::nullopt;
++    }
++
+     if (Entry.GuestSize != Header.GuestSize || !XXH128_isEqual(Header.GuestHash, Entry.GuestHash)) {
+       return std::nullopt;
+     }
+@@ -1253,6 +1258,7 @@ namespace DiskCache {
+       }
+       Header.GuestHash = XXH3_128bits_digest(&HashState);
+     }
++    Header.HostHash = XXH3_64bits(BlobData + HostCodeOffset, GuestCodeOffset - HostCodeOffset);
+     memcpy(BlobData + HeaderOffset, &Header, sizeof(Header));
+ 
+     auto RangeInfo = CTX->SyscallHandler->QueryGuestExecutableRange(Thread, GuestRIP);
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
+index e38501cd8..54254c074 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.h
++++ b/FEXCore/Source/Interface/Core/DiskCache.h
+@@ -82,6 +82,9 @@ namespace DiskCache {
+     uint32_t SmallRelocCount;
+     uint32_t ThunkRelocCount;
+     XXH128_hash_t GuestHash;
++    // Of everything between this header and the guest code. After a power cut, the index can name bytes that never
++    // reached the disk, and nothing else tells that the host code is not what was stored.
++    uint64_t HostHash;
+   };
+ 
+   // packed struct for types 0, 2 and 3. type 1 is bigger and separate below
+@@ -269,7 +272,7 @@ namespace DiskCache {
+   // The current version of the diskcache.
+   // This must be changed any time codegen changes occur!
+   // Be aware of the impact of changing this frequently!
+-  static constexpr uint16_t FormatVersion = 66;
++  static constexpr uint16_t FormatVersion = 67;
+ 
+   static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
+ 
