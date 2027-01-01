@@ -869,6 +869,8 @@ that can compile pipelines in the background.
   receives that finish at once, a signal inside malloc, a server crash when a process ends itself by ending another one.
   not taken: the return to emulated code without a signal (from metalsharp-wine, AGPL), the newer msync waits (they need
   a rework our tree doesn't have), the thread pool and window changes (not looked at closely enough)
+  `sp-badresult.c`: on the old tree the first call hung every other thread, with 0029 all four kinds work (MEASURED on the
+  linux build). `sp-clockcall.c`: what the counter costs and if it is right
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
