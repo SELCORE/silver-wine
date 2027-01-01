@@ -1,0 +1,164 @@
+server: a registry file broken by a crash comes back from the save before
+when the mac goes down while wine saves, system.reg or user.reg can be left empty, cut short or full of zeros, and wine went on
+with an empty registry. the save before stays as a .bak file now, a file without its last line
+(";; End") is taken for broken and the .bak takes its place, files of another wine are read as before.
+MEASURED on the linux build with sp-regbreak.sh (in silver-palace-launcher): 12 of 20 checks wrong before, 0 after
+---
+diff --git a/server/registry.c b/server/registry.c
+index e71d023..d0fd36b 100644
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -36,6 +36,7 @@
+ #include <stdlib.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
++#include <time.h>
+ #include <unistd.h>
+ #ifdef HAVE_SYS_PERSONALITY_H
+ #include <sys/personality.h>
+@@ -1748,11 +1749,77 @@ static void load_registry( struct key *key, obj_handle_t handle )
+     }
+ }
+ 
++/* A new registry file is renamed over the old one at once, but its contents may reach the disk later. When the machine
++ * goes down in between, the file is empty or cut short: without system.reg no program starts, and a user.reg like that
++ * was never written again. So the file before is kept as *.reg.bak, and each file says that it has a last line and has one. */
++static const char registry_head[] = "WINE REGISTRY Version 2\n";
++static const char registry_note[] = ";; Complete with its last line\n";
++static const char registry_end[] = ";; End\n";
++
++/* 1: whole, 0: broken, -1: not there */
++static int check_registry_file( const char *filename )
++{
++    char head[sizeof(registry_head) + sizeof(registry_note)] = "", end[sizeof(registry_end)] = "";
++    int fd, ret = 0;
++    off_t size;
++
++    if ((fd = open( filename, O_RDONLY )) == -1) return -1;
++    size = lseek( fd, 0, SEEK_END );
++    if (size >= (off_t)sizeof(registry_end) && pread( fd, head, sizeof(head) - 1, 0 ) > 0 &&
++        pread( fd, end, sizeof(end) - 1, size - sizeof(end) + 1 ) == sizeof(end) - 1 &&
++        !strncmp( head, registry_head, sizeof(registry_head) - 1 ))
++    {
++        if (strstr( head, registry_note )) ret = !strcmp( end, registry_end );
++        else ret = end[sizeof(end) - 2] == '\n';  /* from another Wine */
++    }
++    close( fd );
++    return ret;
++}
++
++/* put the file before in the place of a broken one */
++static void repair_registry_file( const char *filename )
++{
++    char bak[32], broken[32];
++
++    if (check_registry_file( filename )) return;
++    snprintf( bak, sizeof(bak), "%s.bak", filename );
++    snprintf( broken, sizeof(broken), "%s.broken", filename );
++    if (check_registry_file( bak ) == 1)
++    {
++        fprintf( stderr, "wineserver: %s is damaged, going on with %s\n", filename, bak );
++        if (!rename( filename, broken )) rename( bak, filename );
++    }
++    else if (strcmp( filename, "system.reg" ))
++    {
++        fprintf( stderr, "wineserver: %s is damaged, starting a new one\n", filename );
++        rename( filename, broken );
++    }
++}
++
++/* Keep the file that is about to be replaced, if it was written one periodic save ago or earlier. Then fsync has little
++ * left to do, and a new prefix is complete. */
++static void backup_registry_file( const char *filename )
++{
++    struct stat st;
++    char bak[32];
++    int fd, ret;
++
++    if (lstat( filename, &st ) || (time( NULL ) - st.st_mtime < 25 && time( NULL ) >= st.st_mtime)) return;
++    if ((fd = open( filename, O_RDONLY )) == -1) return;
++    ret = fsync( fd );
++    close( fd );
++    if (ret) return;
++    snprintf( bak, sizeof(bak), "%s.bak", filename );
++    unlink( bak );
++    link( filename, bak );
++}
++
+ /* load one of the initial registry files */
+ static int load_init_registry_from_file( const char *filename, struct key *key )
+ {
+     FILE *f;
+ 
++    repair_registry_file( filename );
+     if ((f = fopen( filename, "r" )))
+     {
+         load_keys( key, filename, f, 0 );
+@@ -1967,9 +2034,10 @@ void init_registry(void)
+ }
+ 
+ /* save a registry branch to a file */
+-static void save_all_subkeys( struct key *key, FILE *f )
++static void save_all_subkeys( struct key *key, FILE *f, int whole )
+ {
+-    fprintf( f, "WINE REGISTRY Version 2\n" );
++    fputs( registry_head, f );
++    if (whole) fputs( registry_note, f );
+     fprintf( f, ";; All keys relative to " );
+     dump_path( key, NULL, f );
+     fprintf( f, "\n" );
+@@ -1985,6 +2053,7 @@ static void save_all_subkeys( struct key *key, FILE *f )
+         break;
+     }
+     save_subkeys( key, key, f );
++    if (whole) fputs( registry_end, f );
+ }
+ 
+ /* save a registry branch to a file handle */
+@@ -2001,7 +2070,7 @@ static void save_registry( struct key *key, obj_handle_t handle )
+         FILE *f = fdopen( fd, "w" );
+         if (f)
+         {
+-            save_all_subkeys( key, f );
++            save_all_subkeys( key, f, 0 );
+             if (fclose( f )) file_set_error();
+         }
+         else
+@@ -2017,6 +2086,8 @@ static int save_branch( struct key *key, const char *filename )
+ {
+     struct stat st;
+     char tmp[32];
++    char bak[32];
++    struct stat bak_st;
+     int fd, count = 0, ret = 0;
+     FILE *f;
+ 
+@@ -2027,6 +2098,11 @@ static int save_branch( struct key *key, const char *filename )
+     }
+     tmp[0] = 0;
+ 
++    /* a backup that is still the file itself (stopped halfway) */
++    snprintf( bak, sizeof(bak), "%s.bak", filename );
++    if (!lstat( bak, &bak_st ) && !lstat( filename, &st ) && bak_st.st_ino == st.st_ino && bak_st.st_dev == st.st_dev)
++        unlink( bak );
++
+     /* test the file type */
+ 
+     if ((fd = open( filename, O_WRONLY )) != -1)
+@@ -2067,12 +2143,14 @@ static int save_branch( struct key *key, const char *filename )
+         dump_operation( key, NULL, "saving" );
+     }
+ 
+-    save_all_subkeys( key, f );
+-    ret = !fclose(f);
++    save_all_subkeys( key, f, 1 );
++    ret = !ferror(f);
++    if (fclose(f)) ret = 0;
+ 
+     if (tmp[0])
+     {
+         /* if successfully written, rename to final name */
++        if (ret) backup_registry_file( filename );
+         if (ret) ret = !rename( tmp, filename );
+         if (!ret) unlink( tmp );
+     }
