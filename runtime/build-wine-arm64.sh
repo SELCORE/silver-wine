@@ -861,8 +861,8 @@ include/wine/unixlib.h ad55eb16dfd95ce4ce8e2fd5564038a338562572 ntdll win32u
 include/winternl.h 399484089594a58c68c40fea9fc807972d3cdaba ntdll"
 
 # The Wine modules to package, one a line, from the paths that differ from the pinned commit in the tree as it is
-# (new files too): dlls/<module>/... -> <module>, server/... -> wineserver, and what ARM64_ALSO_BUILT names for the
-# path. It prints them all or dies: at a path that needs a line there and has none for what it holds now, at a
+# (new files too): dlls/<module>/... -> <module>, programs/<name>/... -> <name>.exe, server/... -> wineserver, and
+# what ARM64_ALSO_BUILT names for the path. It prints them all or dies: at a path that needs a line there and has none for what it holds now, at a
 # line that is there twice or that nothing reads, at a changed server protocol (every module would have to be
 # replaced), at a tree with no change. So it is called on a line of its own or as x="$(changed_modules)", where
 # the die ends the run, never as "for m in $(changed_modules)".
@@ -883,6 +883,7 @@ changed_modules() {
       dlls/*/*) m="${f#dlls/}"; m="${m%%/*}"; out="$out$m"$'\n'; f="dlls/$m"
         case $'\n'"$parents"$'\n' in *$'\n'"$m"$'\n'*) ;; *) need=0 ;; esac ;;
       server/*) out="${out}wineserver"$'\n'; continue ;;
+      programs/*/*) m="${f#programs/}"; out="$out${m%%/*}.exe"$'\n'; continue ;;
     esac
     keys="$keys$need $f"$'\n'
   done <<< "$paths"

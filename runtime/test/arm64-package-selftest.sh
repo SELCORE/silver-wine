@@ -155,8 +155,8 @@ want bundle-missing 1 "the Mach9 bundle in $AWORK/cache is not the pinned file (
 
 # the modules to package: a tiny Wine with a module (a) whose sources another one (b) is built from too, a
 # module of its own (c), the server, two headers and a file right under dlls/
-check=modules; SRC="$T/wine"; mkdir -p "$SRC/dlls/a" "$SRC/dlls/b" "$SRC/dlls/c" "$SRC/server" "$SRC/include"
-( cd "$SRC" && $G init -q . && for f in dlls/a/x.c dlls/b/y.c dlls/c/w.c dlls/c/z.c server/s.c server/protocol.def include/h.h include/hxh include/k.h dlls/top.txt h.h configure; do echo 1 >"$f"; done &&
+check=modules; SRC="$T/wine"; mkdir -p "$SRC/dlls/a" "$SRC/dlls/b" "$SRC/dlls/c" "$SRC/programs/p" "$SRC/server" "$SRC/include"
+( cd "$SRC" && $G init -q . && for f in dlls/a/x.c dlls/b/y.c dlls/c/w.c dlls/c/z.c programs/p/p.c server/s.c server/protocol.def include/h.h include/hxh include/k.h dlls/top.txt h.h configure; do echo 1 >"$f"; done &&
   printf 'MODULE = b.dll\nPARENTSRC    = ../a\n' >dlls/b/Makefile.in && echo 1 >dlls/c/gen.c && echo gen.c >.gitignore &&
   $G add -f . && $G commit -q -m first ) || exit 2   # gen.c: a file of the commit that an ignore rule names
 WINE_REV="$(git -C "$SRC" rev-parse HEAD)"
@@ -173,6 +173,8 @@ unlisted() { echo "$1 is changed and ARM64_ALSO_BUILT does not say which modules
 ARM64_ALSO_BUILT=""
 touched server/s.c dlls/c/z.c dlls/c/w.c
 want modules-own-folders 0 "=c wineserver"
+touched programs/p/p.c dlls/c/z.c
+want modules-and-a-program 0 "=c p.exe"
 touched dlls/c/new.c   # a file git does not know yet counts too
 want modules-of-a-new-file 0 "=c"
 touched

@@ -1,0 +1,82 @@
+services: one service manager after wineboot -i, and a slow service doesn't make another one fail
+"wine wineboot -i" in a new prefix started a second services.exe next to the one wine starts by itself, and with two of them a
+service can be waited for by the wrong one until its timeout. wineboot looks for the one that runs now. StartService also gave
+up after 3 seconds while another service was still starting (the first start of anything is slow under a translator), and asked
+in the queue even for one that runs already: 30 seconds now like the rest of this file, and a running one says so at once.
+MEASURED on the linux build: service managers after wineboot -i 2 -> 1, sp-svcwait (a service that takes 6 s, in
+silver-palace-launcher) "error 1055 after 3018 ms" before, fine after as x86_64 and i686
+---
+diff --git a/programs/services/rpc.c b/programs/services/rpc.c
+index 2f4d4a5..27d50ee 100644
+--- a/programs/services/rpc.c
++++ b/programs/services/rpc.c
+@@ -1279,6 +1279,7 @@ DWORD __cdecl svcctl_StartServiceW(
+     LPCWSTR *lpServiceArgVectors)
+ {
+     struct sc_service_handle *service;
++    BOOL running;
+     DWORD err;
+ 
+     WINE_TRACE("(%p, %ld, %p)\n", hService, dwNumServiceArgs, lpServiceArgVectors);
+@@ -1289,7 +1290,14 @@ DWORD __cdecl svcctl_StartServiceW(
+     if (service->service_entry->config.dwStartType == SERVICE_DISABLED)
+         return ERROR_SERVICE_DISABLED;
+ 
+-    if (!scmdatabase_lock_startup(service->service_entry->db, 3000))
++    /* another service may take long to start, which doesn't matter for one that runs already */
++    service_lock(service->service_entry);
++    running = service->service_entry->process &&
++              WaitForSingleObject(service->service_entry->process->process, 0) == WAIT_TIMEOUT;
++    service_unlock(service->service_entry);
++    if (running) return ERROR_SERVICE_ALREADY_RUNNING;
++
++    if (!scmdatabase_lock_startup(service->service_entry->db, 30000))
+         return ERROR_SERVICE_DATABASE_LOCKED;
+ 
+     err = service_start(service->service_entry, dwNumServiceArgs, lpServiceArgVectors);
+diff --git a/programs/services/services.c b/programs/services/services.c
+index 127332c..8e68d2b 100644
+--- a/programs/services/services.c
++++ b/programs/services/services.c
+@@ -1352,6 +1352,7 @@ int __cdecl main(int argc, char *argv[])
+         process_monitor_thread = CreateThread(NULL, 0, process_monitor_thread_proc, NULL, 0, NULL);
+         SetEvent(started_event);
+         WaitForSingleObject(exit_event, INFINITE);
++        CloseHandle(started_event);  /* a wineboot that comes now needs a new services.exe */
+         PostQueuedCompletionStatus(job_completion_port, 0, 0, NULL);
+         WaitForSingleObject(process_monitor_thread, INFINITE);
+         scmdatabase_wait_terminate(active_database);
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index 65b402e..e54f192 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1484,6 +1484,20 @@ static BOOL create_native_process( const WCHAR *app, WCHAR *cmdline, BOOL inheri
+     return ret;
+ }
+ 
++/* The first program of a prefix starts "wineboot --init" by itself, so for "wine wineboot -i" services.exe runs already.
++ * A second one starts every service again and hangs until its timeouts. The event is there as long as services.exe is. */
++static BOOL services_running(void)
++{
++    static const WCHAR svcctl_started_event[] = SVCCTL_STARTED_EVENT;
++    HANDLE event = OpenEventW( SYNCHRONIZE, FALSE, svcctl_started_event );
++    DWORD ret;
++
++    if (!event) return FALSE;
++    ret = WaitForSingleObject( event, 30000 );
++    CloseHandle( event );
++    return !ret;
++}
++
+ static BOOL start_services_process(void)
+ {
+     static const WCHAR svcctl_started_event[] = SVCCTL_STARTED_EVENT;
+@@ -1955,7 +1969,7 @@ int __cdecl main( int argc, char *argv[] )
+     if (init || (kill && !restart))
+     {
+         ProcessRunKeys( HKEY_LOCAL_MACHINE, L"RunServices", FALSE, FALSE );
+-        start_services_process();
++        if (!services_running()) start_services_process();
+     }
+     if (init || update) update_wineprefix( update );
+ 
