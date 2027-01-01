@@ -84,7 +84,7 @@ BASE_SHA256=59ad449a083849a3e08cd6211b73f41812b4a6764be35bd067bdaab1c39b440c
 # Mach9's other forks are pinned by branch in its pins/*.ref; these are the commits those branches
 # were at for v0.8.0's scripts, passed to its build as *_REF so a rebuild gets the same sources.
 # v0.8.0 itself had FEX babdaa53 and DXMT 1308b66e; since a6 both are newer (docs/ARM64.md).
-FEX_REF="${FEX_REF:-d30aef655fb46a744585b2e59a809e6aebef7a48}"
+FEX_REF="${FEX_REF:-d9520e01d137607e5aebd49b4cb148e53cb306ab}"
 DXMT_REF="${DXMT_REF:-e98af841b790a6e3e87172167fda7d79eb607a00}"
 
 # The commit Mach9's bundle has its Vulkan driver from ("Mesa 27.0.0-devel (git-ec4684d478)" in it).

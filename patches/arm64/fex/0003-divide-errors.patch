@@ -9,8 +9,8 @@ index 1077297a2..e38501cd8 100644
    // The current version of the diskcache.
    // This must be changed any time codegen changes occur!
    // Be aware of the impact of changing this frequently!
--  static constexpr uint16_t FormatVersion = 65;
-+  static constexpr uint16_t FormatVersion = 66;
+-  static constexpr uint16_t FormatVersion = 66;
++  static constexpr uint16_t FormatVersion = 67;
  
    static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
  
@@ -152,8 +152,8 @@ diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/I
 index 1e2c4f7cf..9e12e04ff 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -3095,6 +3095,9 @@ private:
-   Ref SegmentLoadFaults(Ref Selector, uint32_t SegmentReg);
+@@ -3102,6 +3102,9 @@ private:
+   FarPointer LoadFarPointer(FEXCore::X86Tables::DecodedOp Op);
    // Raises #GP(0) at this instruction when Fault is non-zero, and continues in a new block otherwise.
    void RaiseGPIf(FEXCore::X86Tables::DecodedOp Op, Ref Fault);
 +  // Raises #DE at this DIV or IDIV when the divisor is zero or the quotient doesn't fit, and continues in a new block

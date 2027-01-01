@@ -1,0 +1,162 @@
+kk: keep textures compressed when their views have the same components
+
+metal doesn't compress a texture that has MTLTextureUsagePixelFormatView, and every mutable image got that. vkd3d-proton makes
+most render targets mutable, also typed ones: rgba8 and bgra8 for srgb, r10g10b10a2, r16g16b16a16_unorm, r8 and so on for the
+uint view of a clear. apple's text asks for the flag only when number, size or order of the components differ. so with a format
+list where they don't the flag is left out. no list, block formats, depth, planes, r32 atomics: as before.
+KK_COMPRESS_VIEWS=0 turns it off. the rule itself is checked by runtime/test/arm64-texviews.m
+
+---
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index 61517ca0aa3d..0717ccf2561e 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -858,6 +858,8 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+    image->disjoint = image->plane_count > 1 &&
+                      (pCreateInfo->flags & VK_IMAGE_CREATE_DISJOINT_BIT);
+ 
++   const VkImageFormatListCreateInfo *views =
++      vk_find_struct_const(pCreateInfo->pNext, IMAGE_FORMAT_LIST_CREATE_INFO);
+    const struct vk_format_ycbcr_info *ycbcr_info =
+       vk_format_get_ycbcr_info(pCreateInfo->format);
+    for (uint8_t plane = 0; plane < image->plane_count; plane++) {
+@@ -868,7 +870,7 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+       const uint8_t height_scale =
+          ycbcr_info ? ycbcr_info->planes[plane].denominator_scales[1] : 1;
+       kk_image_layout_init(dev, &image->vk, vk_format_to_pipe_format(format),
+-                           width_scale, height_scale,
++                           views, width_scale, height_scale,
+                            &image->planes[plane].layout);
+    }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
+index 6fa633f0376e..30ea1e548a91 100644
+--- a/src/kosmickrisp/vulkan/kk_image_layout.c
++++ b/src/kosmickrisp/vulkan/kk_image_layout.c
+@@ -14,7 +14,12 @@
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ #include "kosmickrisp/bridge/mtl_format.h"
+ 
++#include "vk_format.h"
++
+ #include "util/format/u_format.h"
++#include "util/u_debug.h"
++
++DEBUG_GET_ONCE_BOOL_OPTION(kk_compress_views, "KK_COMPRESS_VIEWS", true)
+ 
+ static enum mtl_texture_type
+ vk_image_to_mtl_texture_type(const struct vk_image *image,
+@@ -39,9 +44,70 @@ vk_image_to_mtl_texture_type(const struct vk_image *image,
+    }
+ }
+ 
++/* Metal needs MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW for views whose pixels have
++ * other components than those of the texture, as in their number, size or
++ * order, and does not compress a texture that has it. */
++static bool
++kk_format_has_same_components(enum pipe_format a, enum pipe_format b)
++{
++   if (a == b)
++      return true;
++
++   const struct util_format_description *a_desc = util_format_description(a);
++   const struct util_format_description *b_desc = util_format_description(b);
++   if (a_desc->layout != UTIL_FORMAT_LAYOUT_PLAIN ||
++       b_desc->layout != UTIL_FORMAT_LAYOUT_PLAIN ||
++       util_format_is_depth_or_stencil(a) ||
++       util_format_is_depth_or_stencil(b) ||
++       a_desc->nr_channels != b_desc->nr_channels ||
++       memcmp(a_desc->swizzle, b_desc->swizzle, sizeof(a_desc->swizzle)))
++      return false;
++
++   for (uint32_t i = 0u; i < a_desc->nr_channels; ++i) {
++      if (a_desc->channel[i].size != b_desc->channel[i].size ||
++          (a_desc->channel[i].type == UTIL_FORMAT_TYPE_VOID) !=
++             (b_desc->channel[i].type == UTIL_FORMAT_TYPE_VOID))
++         return false;
++   }
++
++   return true;
++}
++
++static bool
++kk_image_needs_format_views(const struct vk_image *image,
++                            enum pipe_format format,
++                            const VkImageFormatListCreateInfo *views)
++{
++   if (!(image->create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT))
++      return false;
++
++   if (!debug_get_option_kk_compress_views() || views == NULL ||
++       views->viewFormatCount == 0u ||
++       vk_format_get_plane_count(image->format) > 1u)
++      return true;
++
++   /* The atomics of a view are not those of the texture */
++   const bool atomics = image->usage & VK_IMAGE_USAGE_STORAGE_BIT;
++   for (uint32_t i = 0u; i < views->viewFormatCount; ++i) {
++      const enum pipe_format view =
++         vk_format_to_pipe_format(views->pViewFormats[i]);
++      const struct kk_va_format *va_format = kk_get_va_format(view);
++
++      /* The view has a swizzle for what its own pixel format lacks, so the
++       * ones Metal gets are compared as well. */
++      if (va_format == NULL || (atomics && va_format->atomic) ||
++          !kk_format_has_same_components(format, view) ||
++          memcmp(&va_format->unswizzle, &kk_get_va_format(format)->unswizzle,
++                 sizeof(va_format->unswizzle)))
++         return true;
++   }
++
++   return false;
++}
++
+ static enum mtl_texture_usage
+ vk_image_usage_flags_to_mtl_texture_usage(VkImageUsageFlags usage_flags,
+-                                          VkImageCreateFlags create_flags,
++                                          bool format_views,
+                                           bool supports_atomics)
+ {
+    enum mtl_texture_usage usage = 0u;
+@@ -63,7 +129,7 @@ vk_image_usage_flags_to_mtl_texture_usage(VkImageUsageFlags usage_flags,
+    if (usage_flags & render_attachment)
+       usage |= MTL_TEXTURE_USAGE_RENDER_TARGET;
+ 
+-   if (create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)
++   if (format_views)
+       usage |= MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
+ 
+    if (supports_atomics) {
+@@ -264,7 +330,9 @@ kk_image_layout_calc_offsets(const struct kk_device *dev,
+ 
+ void
+ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
+-                     enum pipe_format format, const uint8_t width_scale,
++                     enum pipe_format format,
++                     const VkImageFormatListCreateInfo *views,
++                     const uint8_t width_scale,
+                      const uint8_t height_scale, struct kk_image_layout *layout)
+ {
+    const struct kk_physical_device *pdev = kk_device_physical(dev);
+@@ -286,7 +354,8 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
+       (usage & VK_IMAGE_USAGE_STORAGE_BIT) && image->samples == 1u &&
+       (image->create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
+    layout->usage = vk_image_usage_flags_to_mtl_texture_usage(
+-      usage, image->create_flags, supported_format->atomic || int64_views);
++      usage, kk_image_needs_format_views(image, format, views),
++      supported_format->atomic || int64_views);
+    layout->create_flags = image->create_flags;
+    layout->format.pipe = format;
+    layout->format.mtl = supported_format->mtl_pixel_format;
+diff --git a/src/kosmickrisp/vulkan/kk_image_layout.h b/src/kosmickrisp/vulkan/kk_image_layout.h
+index d8c416726019..05c46055527c 100644
+--- a/src/kosmickrisp/vulkan/kk_image_layout.h
++++ b/src/kosmickrisp/vulkan/kk_image_layout.h
+@@ -230,6 +230,7 @@ bool kk_image_layout_can_optimize(const struct kk_physical_device *pdev,
+ 
+ void kk_image_layout_init(const struct kk_device *dev,
+                           const struct vk_image *image, enum pipe_format format,
++                          const VkImageFormatListCreateInfo *views,
+                           const uint8_t width_scale, const uint8_t height_scale,
+                           struct kk_image_layout *layout);
+ 
