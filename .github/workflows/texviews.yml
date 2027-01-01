@@ -1,0 +1,28 @@
+name: metal texture views
+
+# the rule mesa 0003 is built on, on github's macs (an M1 behind a virtual gpu): runtime/test/arm64-texviews.m
+on:
+  push:
+    paths: [runtime/test/arm64-texviews.m, .github/workflows/texviews.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  texviews:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: clang -O2 -fobjc-arc -Wall -framework Metal -framework Foundation runtime/test/arm64-texviews.m -o texviews
+      - name: plain
+        run: ./texviews
+      - name: with metal's checks
+        run: MTL_DEBUG_LAYER=1 ./texviews
+      - name: a wrong view has to fail
+        run: "! MTL_DEBUG_LAYER=1 ./texviews wrong"
