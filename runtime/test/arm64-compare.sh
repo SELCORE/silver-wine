@@ -107,5 +107,5 @@ done
 awk -v names="${names[*]}" '$3 ~ /^[0-9.]+$/ { k = $1 " " $2; if (!(k in m) || $3 + 0 < m[k] + 0) m[k] = $3; if (!($2 in s)) { s[$2] = 1; o[++n] = $2 } }
   END { c = split(names, a, " "); printf "%-26s", "ms, best of the runs"; for (j = 1; j <= c; j++) printf " %12s", a[j]; print ""
     for (i = 1; i <= n; i++) { printf "%-26s", o[i]; f = m[a[1] " " o[i]]
-      for (j = 1; j <= c; j++) { v = m[a[j] " " o[i]]; printf " %12s", v == "" ? "-" : (j == 1 || f + 0 == 0) ? v : sprintf("%s %3.0f%%", v, v / f * 100) } print "" } }' "$OUT/results.txt"
+      for (j = 1; j <= c; j++) { v = m[a[j] " " o[i]]; if (v == "") v = "-"; else if (j > 1 && f + 0 > 0) v = sprintf("%s %3.0f%%", v, v / f * 100); printf " %12s", v } print "" } }' "$OUT/results.txt"
 echo "logs: $OUT"; exit $bad
