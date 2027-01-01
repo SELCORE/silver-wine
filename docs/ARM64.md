@@ -842,6 +842,11 @@ that can compile pipelines in the background.
   two programs at once, failing compiles and pipelines dropped while they compile are fine, address sanitizer finds
   nothing in it, thread sanitizer only races in mesa's own nir and spirv code.
   the first form of the patch on a mac (small d3d12 programs, no game): 180 new pipelines 11.0 s without, 1.7 s with it
+- fex is athei/FEX of 2026-12-31 (d30aef65, was 12-27): two hot functions no longer push each other out of the small
+  lookup table, no branch for the suspend check at each block, no page query on a read fault, return targets are dropped
+  together. all 11 patches of ours are on it. `fex/0003` only got a new cache number, `fex/0013` also takes back 84555e69b,
+  which needs the same newer wine. both modules compile in the cloud, not run yet
+- dxmt is athei/dxmt of 2026-12-31 (e98af841, was 12-27), fixes only. all our patches and edits apply, not built yet
 - the faster start of the normal wine (`silver_boot_name`) is not here: this wine asks for the mac's name in the newer way.
   whether that is quick on every mac is not measured
 

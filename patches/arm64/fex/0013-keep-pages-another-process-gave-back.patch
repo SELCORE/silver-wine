@@ -1,26 +1,66 @@
-FEX: undo upstream 059f0d3de until our wine has its other half
+FEX: undo upstream 059f0d3de and 84555e69b until our wine has its other half
 that commit takes a page for read-only when another process sets it so, and counts on a newer wine that shows other processes the program's own protection. our wine (mach9 v0.8.0) shows them the write trap's, so a WriteProcessMemory from another process into an RWX page that holds compiled code would give back "read-only" and the program's next write there would be an access violation. to drop when wine reports the guest's protection (athei/wine, not in v0.8.0)
+84555e69b asks wine for the same thing after a full work list, so a trapped page would be forgotten there too
 ---
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index 5477858b7..f0c060bcc 100644
+index 1be3fb33c..0016dd84b 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
-@@ -1626,6 +1626,10 @@ void FlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+@@ -1647,14 +1647,17 @@ void NotifyUnmapViewOfSection(void* Address, BOOL After, NTSTATUS Status) {
+   }
+ }
+ 
+-// Wine calls this with a null range, once it had no room for the work of another process
+-void FlushInstructionCacheHeavy(const void*, SIZE_T) {
++void FlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+   if (!InvalidationTracker || !GetCPUArea().ThreadState()) {
+     return;
    }
  
    std::scoped_lock Lock(ThreadCreationMutex);
+-  InvalidationTracker->HandleLostWork();
 +  // Wine flushes everything without a range when it dropped queued work, see ProcessCrossProcessWork
 +  if (!Address && !Size) {
 +    InvalidationTracker->HandleCrossProcessWorkLost();
 +  }
-   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++  InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
  }
  
+ // Wine calls this for a flush of this process's own, and in the cross-process work for one another process queued.
+diff --git a/Source/Windows/Common/Handle.h b/Source/Windows/Common/Handle.h
+index 028cb03eb..fd5f11ec0 100644
+--- a/Source/Windows/Common/Handle.h
++++ b/Source/Windows/Common/Handle.h
+@@ -57,12 +57,9 @@ inline bool ValidateHandleAccess(HANDLE Handle, ACCESS_MASK Access) {
+   return (Info.GrantedAccess & Access) == Access;
+ }
+ 
+-// Returns an empty handle if the call fails
+ inline ScopedHandle DupHandle(HANDLE Handle, ACCESS_MASK Access) {
+-  HANDLE Duplicated;
+-  if (NtDuplicateObject(NtCurrentProcess(), Handle, NtCurrentProcess(), &Duplicated, Access, 0, 0)) {
+-    return {};
+-  }
++  HANDLE Duplicated = INVALID_HANDLE_VALUE;
++  NtDuplicateObject(NtCurrentProcess(), Handle, NtCurrentProcess(), &Duplicated, Access, 0, 0);
+   return ScopedHandle {Duplicated};
+ }
+ } // namespace FEX::Windows
 diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
-index 00fac89c7..b9c1f3763 100644
+index 422b5a056..612a4987e 100644
 --- a/Source/Windows/Common/InvalidationTracker.cpp
 +++ b/Source/Windows/Common/InvalidationTracker.cpp
-@@ -92,6 +92,7 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+@@ -12,9 +12,6 @@
+ #include <ntstatus.h>
+ #include <windef.h>
+ #include <winternl.h>
+-#include <handleapi.h>
+-
+-#include "Handle.h"
+ 
+ namespace FEX::Windows {
+ InvalidationTracker::InvalidationTracker(FEXCore::Context::Context& CTX, const std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*>& Threads,
+@@ -95,6 +92,7 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
          RWXIntervals.Remove(ProtInterval);
          ForgetValidatedPages(ProtInterval);
          TrappedIntervals.Remove(ProtInterval);
@@ -28,7 +68,7 @@ index 00fac89c7..b9c1f3763 100644
        } else if (!ProtIsWritable(Prot) && CodeLockHeld) {
          // Without FixMemoryInfo, VirtualQuery reports PAGE_EXECUTE_READ for a page FEX trapped, so the guest may be
          // restoring a protection it got there, which on Windows leaves the page writable. Only a page FEX never trapped
-@@ -112,6 +113,7 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+@@ -115,6 +113,7 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
        RWXIntervals.Remove(ProtInterval);
        ForgetValidatedPages(ProtInterval);
        TrappedIntervals.Remove(ProtInterval);
@@ -36,7 +76,7 @@ index 00fac89c7..b9c1f3763 100644
        if (DEPDisabled) {
          DEPPromotedIntervals.Remove(ProtInterval);
        }
-@@ -130,16 +132,39 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
+@@ -133,16 +132,39 @@ void InvalidationTracker::HandleMemoryProtectionNotification(uint64_t Address, u
  void InvalidationTracker::HandleCrossProcessProtectNotification(uint64_t Address, uint64_t Size, ULONG Prot) {
    const auto AlignedBase = Address & FEXCore::Utils::FEX_PAGE_MASK;
    const auto AlignedEnd = (Address + Size + FEXCore::Utils::FEX_PAGE_SIZE - 1) & FEXCore::Utils::FEX_PAGE_MASK;
@@ -84,7 +124,7 @@ index 00fac89c7..b9c1f3763 100644
        // In the cross-process work, queries go to the syscall without FixMemoryInfo, see ProcessCrossProcessWork
        for (auto Begin = AlignedBase; Begin < AlignedEnd;) {
          MEMORY_BASIC_INFORMATION Info;
-@@ -148,9 +173,22 @@ void InvalidationTracker::HandleCrossProcessProtectNotification(uint64_t Address
+@@ -151,9 +173,22 @@ void InvalidationTracker::HandleCrossProcessProtectNotification(uint64_t Address
          }
          const auto RegionEnd = std::min<uint64_t>(AlignedEnd, reinterpret_cast<uint64_t>(Info.BaseAddress) + Info.RegionSize);
          if (!ProtIsWritable(Info.Protect)) {
@@ -110,7 +150,7 @@ index 00fac89c7..b9c1f3763 100644
          }
          Begin = RegionEnd;
        }
-@@ -158,6 +196,20 @@ void InvalidationTracker::HandleCrossProcessProtectNotification(uint64_t Address
+@@ -161,6 +196,20 @@ void InvalidationTracker::HandleCrossProcessProtectNotification(uint64_t Address
    }
  
    HandleMemoryProtectionNotification(Address, Size, Prot);
@@ -131,7 +171,7 @@ index 00fac89c7..b9c1f3763 100644
  }
  
  bool InvalidationTracker::ProtectTakesCodeAway(uint64_t Address, uint64_t Size, ULONG Prot) {
-@@ -291,6 +343,7 @@ void InvalidationTracker::HandleProcessExecuteFlagsChange(ULONG Flags) {
+@@ -294,6 +343,7 @@ void InvalidationTracker::HandleProcessExecuteFlagsChange(ULONG Flags) {
        RWXIntervals.Remove(Interval);
        ForgetValidatedPages(Interval);
        TrappedIntervals.Remove(Interval);
@@ -139,7 +179,7 @@ index 00fac89c7..b9c1f3763 100644
      }
      DEPPromotedIntervals.Clear();
    }
-@@ -370,6 +423,7 @@ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::Inva
+@@ -373,6 +423,7 @@ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::Inva
      RWXIntervals.Remove({SectionBase, SectionBase + SectionSize});
      ForgetValidatedPages({SectionBase, SectionBase + SectionSize});
      TrappedIntervals.Remove({SectionBase, SectionBase + SectionSize});
@@ -147,7 +187,7 @@ index 00fac89c7..b9c1f3763 100644
      ForgetFetchFaultPages(SectionBase, SectionBase + SectionSize);
      ForgetSharedWritePages({SectionBase, SectionBase + SectionSize});
      UnmappingSection = {SectionBase, SectionBase + SectionSize};
-@@ -409,7 +463,9 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
+@@ -412,7 +463,9 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
      // in FinishSectionUnmap. So a free outside of both has no block to invalidate.
      if (!XIntervals.Intersect({AlignedBase, AlignedBase + AlignedSize}) &&
          FetchFaultPages.lower_bound(AlignedBase) == FetchFaultPages.lower_bound(AlignedBase + AlignedSize)) {
@@ -158,7 +198,7 @@ index 00fac89c7..b9c1f3763 100644
        ForgetSharedWritePages({AlignedBase, AlignedBase + AlignedSize});
        return;
      }
-@@ -417,6 +473,7 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
+@@ -420,6 +473,7 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
      RWXIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
      ForgetValidatedPages({AlignedBase, AlignedBase + AlignedSize});
      TrappedIntervals.Remove({AlignedBase, AlignedBase + AlignedSize});
@@ -166,7 +206,64 @@ index 00fac89c7..b9c1f3763 100644
      ForgetFetchFaultPages(AlignedBase, AlignedBase + AlignedSize);
      ForgetSharedWritePages({AlignedBase, AlignedBase + AlignedSize});
    }
-@@ -817,7 +874,8 @@ FEXCore::HLE::ExecutableRangeInfo InvalidationTracker::QueryExecutableRange(uint
+@@ -427,56 +481,6 @@ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t S
+   InvalidateIntervalInternal(AlignedBase, AlignedSize, CodeLockHeld);
+ }
+ 
+-void InvalidationTracker::HandleLostWork() {
+-  // Through a handle, Wine answers as it does for another process, with the protection the guest gave a trapped page
+-  const auto Process = DupHandle(NtCurrentProcess(), PROCESS_QUERY_INFORMATION);
+-  std::scoped_lock CodeLock(CTX.GetCodeInvalidationMutex());
+-
+-  {
+-    std::unique_lock Lock(IntervalsLock);
+-
+-    FEXCore::IntervalList<uint64_t> Writable;
+-    for (const auto& Interval : RWXIntervals) {
+-      for (auto Begin = Interval.Offset; Begin < Interval.End;) {
+-        MEMORY_BASIC_INFORMATION Info;
+-        if (!Process || NtQueryVirtualMemory(*Process, reinterpret_cast<void*>(Begin), MemoryBasicInformation, &Info, sizeof(Info), nullptr)) {
+-          // The trapped pages can't be told from the read-only ones. A trapped one has to stay, or its next write faults in the guest.
+-          Writable.Insert({Begin, Interval.End});
+-          break;
+-        }
+-        const auto End = std::min<uint64_t>(Interval.End, reinterpret_cast<uint64_t>(Info.BaseAddress) + Info.RegionSize);
+-        if (Info.State == MEM_COMMIT && ProtIsEffectivelyExecutable(Info.Protect) && ProtIsWritable(Info.Protect)) {
+-          Writable.Insert({Begin, End});
+-        }
+-        Begin = End;
+-      }
+-    }
+-
+-    // A page that isn't writable for the guest has no trap left: Wine drops it with the change of the protection
+-    const auto Forget = [this](FEXCore::IntervalList<uint64_t>::Interval Range) {
+-      XIntervals.Remove(Range);
+-      RWXIntervals.Remove(Range);
+-      ForgetValidatedPages(Range);
+-      TrappedIntervals.Remove(Range);
+-      DEPPromotedIntervals.Remove(Range);
+-    };
+-    uint64_t Begin = 0;
+-    for (const auto& Interval : Writable) {
+-      if (Begin < Interval.Offset) {
+-        Forget({Begin, Interval.Offset});
+-      }
+-      Begin = Interval.End;
+-    }
+-    Forget({Begin, std::numeric_limits<uint64_t>::max()});
+-    FetchFaultPages.clear();
+-    SharedWriteIntervals.Clear();
+-    SharedWriteCheckedIntervals.Clear();
+-  }
+-
+-  // IntervalsLock cannot be held during invalidation. No compile runs in between.
+-  InvalidateIntervalInternalLocked(0, std::numeric_limits<uint64_t>::max());
+-}
+-
+ void InvalidationTracker::HandleMemoryFreeNotification(uint64_t Address, uint64_t Size, bool CodeLockHeld) {
+   // A release reports what it freed, but Wine reports no size for a decommit without one, which decommits the whole
+   // allocation from its base. The allocation is still reserved, so its regions are walked to its end.
+@@ -870,7 +874,8 @@ FEXCore::HLE::ExecutableRangeInfo InvalidationTracker::QueryExecutableRange(uint
    // each compile that reaches it. The lock is held across the query, so a change of protection or a release that
    // notifies after its syscall can't be overwritten by what the query saw before it. ThreadCreationMutex can't be taken
    // for that. The locks go in the order ThreadCreationMutex, code invalidation mutex, IntervalsLock, and a compile holds
@@ -177,7 +274,7 @@ index 00fac89c7..b9c1f3763 100644
    // already keeps what a compile finds here out of the intervals, see TrackExecutableMapping.
    // A view another mapping can write is asked about here too, see SharedWriteIntervals.
 diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
-index aff31ce03..ecb084324 100644
+index dc520555d..345042728 100644
 --- a/Source/Windows/Common/InvalidationTracker.h
 +++ b/Source/Windows/Common/InvalidationTracker.h
 @@ -44,6 +44,8 @@ public:
@@ -189,7 +286,19 @@ index aff31ce03..ecb084324 100644
    void HandleProcessExecuteFlagsChange(ULONG Flags);
    void HandleImageMap(std::string_view Name, uint64_t Address);
    struct InvalidateContainingSectionResult {
-@@ -181,6 +183,10 @@ private:
+@@ -55,11 +57,6 @@ public:
+   // InvalidateContainingSection before it. Ends the range that call kept out of the intervals, if it found a section.
+   void FinishSectionUnmap();
+   void InvalidateAlignedInterval(uint64_t Address, uint64_t Size, bool Free, bool CodeLockHeld = false);
+-  // Called when work that other processes queued for this one was lost. It can be any change of any page, so this drops all
+-  // code and what is known of the pages, which the next compile asks Wine about again. The pages the guest can still
+-  // write and execute stay in RWXIntervals, as Wine reports the trap's protection for one that is trapped. Called with
+-  // ThreadCreationMutex held, in a state where the hooks are not called for FEX's syscalls.
+-  void HandleLostWork();
+   // Called after a successful free syscall, with the range it reported
+   void HandleMemoryFreeNotification(uint64_t Address, uint64_t Size, bool CodeLockHeld);
+ 
+@@ -188,6 +185,10 @@ private:
    // exclusively, or held shared and TrappedIntervalsLock held.
    FEXCore::IntervalList<uint64_t> TrappedIntervals;
    std::mutex TrappedIntervalsLock;
@@ -201,17 +310,24 @@ index aff31ce03..ecb084324 100644
    std::atomic<bool> AnyTrapped {false};
    const bool GuestQueriesFixed;
 diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
-index 208907d41..84bd619d1 100644
+index 553ce2e34..eada0d2ca 100644
 --- a/Source/Windows/WOW64/Module.cpp
 +++ b/Source/Windows/WOW64/Module.cpp
-@@ -1618,6 +1618,10 @@ void BTCpuFlushInstructionCache2(const void* Address, SIZE_T Size) {
- void BTCpuFlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+@@ -1644,11 +1644,14 @@ void BTCpuFlushInstructionCache2(const void* Address, SIZE_T Size) {
+   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+ }
+ 
+-// Wine calls this with a null range, once it had no room for the work of another process
+-void BTCpuFlushInstructionCacheHeavy(const void*, SIZE_T) {
++void BTCpuFlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
    ScopedSyscallCallback Callback;
    std::scoped_lock Lock(ThreadCreationMutex);
+-  InvalidationTracker->HandleLostWork();
 +  // Wine flushes everything without a range when it dropped queued work, see ProcessCrossProcessWork
 +  if (!Address && !Size) {
 +    InvalidationTracker->HandleCrossProcessWorkLost();
 +  }
-   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
++  InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
  }
  
+ void __wine_fix_memory_info(MEMORY_BASIC_INFORMATION* Info) {

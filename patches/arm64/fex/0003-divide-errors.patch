@@ -2,23 +2,23 @@ OpcodeDispatcher: raise #DE on DIV and IDIV
 a zero divisor or a quotient that doesn't fit gave a wrong result and no exception. same goal as https://github.com/FEX-Emu/FEX/pull/6182 (open), written differently: checked before the divide, and windows gets overflow and zero as different codes
 ---
 diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
-index 8a827d9b5..49edb7abb 100644
+index 1077297a2..e38501cd8 100644
 --- a/FEXCore/Source/Interface/Core/DiskCache.h
 +++ b/FEXCore/Source/Interface/Core/DiskCache.h
 @@ -269,7 +269,7 @@ namespace DiskCache {
    // The current version of the diskcache.
    // This must be changed any time codegen changes occur!
    // Be aware of the impact of changing this frequently!
--  static constexpr uint16_t FormatVersion = 61;
-+  static constexpr uint16_t FormatVersion = 62;
+-  static constexpr uint16_t FormatVersion = 65;
++  static constexpr uint16_t FormatVersion = 66;
  
    static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 4db996e33..2a3ad27ca 100644
+index 40c476640..eee529b6d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -3910,10 +3910,118 @@ void OpDispatchBuilder::NEGOp(OpcodeArgs) {
+@@ -3937,10 +3937,118 @@ void OpDispatchBuilder::NEGOp(OpcodeArgs) {
    }
  }
  
@@ -137,7 +137,7 @@ index 4db996e33..2a3ad27ca 100644
    // This loads the divisor. 32-bit/64-bit paths mask inside the JIT, 8/16 do not.
    Ref Divisor = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.AllowUpperGarbage = Size >= OpSize::i32Bit});
  
-@@ -3956,6 +4064,10 @@ void OpDispatchBuilder::DIVOp(OpcodeArgs) {
+@@ -3983,6 +4091,10 @@ void OpDispatchBuilder::DIVOp(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::IDIVOp(OpcodeArgs) {
@@ -149,10 +149,10 @@ index 4db996e33..2a3ad27ca 100644
    Ref Divisor = LoadSourceGPR(Op, Op->Dest, Op->Flags);
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index e425fc22f..c1a7e5268 100644
+index 1e2c4f7cf..9e12e04ff 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -3088,6 +3088,9 @@ private:
+@@ -3095,6 +3095,9 @@ private:
    Ref SegmentLoadFaults(Ref Selector, uint32_t SegmentReg);
    // Raises #GP(0) at this instruction when Fault is non-zero, and continues in a new block otherwise.
    void RaiseGPIf(FEXCore::X86Tables::DecodedOp Op, Ref Fault);
@@ -180,7 +180,7 @@ index 4386f0c9d..7063b18d8 100644
    };
  } // namespace Core
 diff --git a/Source/Windows/Common/Exception.h b/Source/Windows/Common/Exception.h
-index 6bf369be2..917847c87 100644
+index 7ba9e1bc5..152474a7f 100644
 --- a/Source/Windows/Common/Exception.h
 +++ b/Source/Windows/Common/Exception.h
 @@ -26,6 +26,10 @@ static inline EXCEPTION_RECORD ReconstructExceptionRecordFromSynchronousFault(FE
@@ -194,7 +194,7 @@ index 6bf369be2..917847c87 100644
    case FEXCore::Core::FAULT_SIGTRAP:
      switch (Fault.TrapNo) {
      case FEXCore::X86State::X86_TRAPNO_DB: Record.ExceptionCode = EXCEPTION_SINGLE_STEP; break;
-@@ -161,6 +165,9 @@ static inline EXCEPTION_RECORD HandleGuestException(TMutex& ThreadCreationMutex,
+@@ -179,6 +183,9 @@ static inline EXCEPTION_RECORD HandleGuestException(TMutex& ThreadCreationMutex,
  
    switch (Fault.Signal) {
    case FEXCore::Core::FAULT_SIGILL: Dst.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION; return Dst;
