@@ -1,0 +1,78 @@
+ntdll: macos stands for ever when a file is read into a mapping of the same part of it
+a broken or odd image can have sections on top of each other. a later one that isn't aligned was read with pread into pages that were a mapping of the same file already. macos never comes back from that, not even for SIGKILL, and the program stood with virtual_mutex locked. the read goes over a buffer there now, normal images never get there. from the x86_64 wine of silver-palace-launcher (1211). tests are there: sp-memstorm.c badimage, and sp-selfread.c without wine. don't run them on an older build, the processes stay until the mac restarts
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -2536,6 +2536,42 @@
+ }
+ 
+ 
++/* The part of an image that is a mapping of its file already. virtual_mutex must be held. */
++static const struct file_view *image_view;
++static char *image_mapped_end;
++
++/***********************************************************************
++ *           read_file_into_view
++ *
++ * Sections of a broken or odd image may lie on top of each other, then a later one is read into pages that are a mapping
++ * of the same file. macOS can stand in that read for ever (the read holds the file, and the page that it writes to needs
++ * the file as well), with virtual_mutex locked for the rest of the program. Go over a buffer there.
++ */
++static void read_file_into_view( const struct file_view *view, int fd, char *addr, size_t size, off_t offset )
++{
++#ifdef __APPLE__
++    if (view == image_view && addr < image_mapped_end)
++    {
++        static char buffer[0x10000];  /* virtual_mutex is held */
++        ssize_t ret;
++
++        while (size && (ret = pread( fd, buffer, min( size, sizeof(buffer) ), offset )) > 0)
++        {
++            mach_vm_size_t done;
++
++            /* not memcpy, there may be nothing behind the page when the file is too short */
++            if (mach_vm_read_overwrite( mach_task_self(), (mach_vm_address_t)buffer, ret, (mach_vm_address_t)addr, &done )) break;
++            addr += ret;
++            offset += ret;
++            size -= ret;
++        }
++        return;
++    }
++#endif
++    pread( fd, addr, size, offset );
++}
++
++
+ /***********************************************************************
+  *           map_file_into_view
+  *
+@@ -2579,7 +2615,10 @@
+     if ((!removable || (flags & MAP_SHARED)) && host_addr == map_addr && host_size == map_size)
+     {
+         if (mmap( host_addr, host_size, prot, flags, fd, offset ) != MAP_FAILED)
++        {
++            if (view == image_view) image_mapped_end = max( image_mapped_end, host_addr + host_size );
+             return STATUS_SUCCESS;
++        }
+ 
+         switch (errno)
+         {
+@@ -2611,7 +2650,7 @@
+     }
+ 
+     mprotect( map_addr, map_size, PROT_READ | PROT_WRITE );
+-    pread( fd, map_addr, size, offset );
++    read_file_into_view( view, fd, map_addr, size, offset );
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -3277,6 +3316,8 @@
+     header_map_size = min( image_info->header_map_size, ROUND_SIZE( 0, st.st_size, host_page_mask ));
+     if ((status = map_pe_header( view->base, header_size, header_map_size, fd, &removable )))
+         return status;
++    image_view = view;
++    image_mapped_end = ptr + header_map_size;
+ 
+     status = STATUS_INVALID_IMAGE_FORMAT;  /* generic error */
+     dos = (IMAGE_DOS_HEADER *)ptr;
