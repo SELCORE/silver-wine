@@ -802,6 +802,8 @@ that can compile pipelines in the background.
   next one fail (0046), a registry file that a crash left empty or cut short comes back from the save before (0047), tls
   keys and certificates of a server are freed (0048). MEASURED on the linux build of this wine, 64 and 32 bit, each one
   wrong before and right after, numbers in the patches. not measured on a mac with this wine yet
+- `own/wine/0049`: no slow 10 to 18 s after the window was hidden when amd's frame generation runs, which only happens with
+  apple's d3dmetal. MEASURED in made-up time only (`runtime/test/return-gap.sh` in silver-palace-launcher), not in a game
 - `upstream/wine/0016` to `0027`: what wine fixed after the 12.0-rc2 this wine is based on (101 commits up to 2026-12-23,
   rc3 included) and a game can meet. kept registers of a suspended thread (0016, 0018), stack bounds (0017), which
   `__finally` blocks an exception runs (0019, 0020), very long timeouts (0021), a thread that waited for a message only
