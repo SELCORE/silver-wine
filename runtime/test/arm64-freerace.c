@@ -3,7 +3,8 @@
  * allocate plain memory meanwhile (fex/0014 lets those go on without the translator's lock).
  * Each code thread: allocates, writes a small function, runs it, changes it in place, runs it again, then decommits and
  * commits it again with new code or frees it. The plain threads do the same sizes without code, so addresses change
- * hands between code and plain all the time.
+ * hands between code and plain all the time. A view of a section that holds other code is mapped at the freed place too:
+ * that code is never written there, so nothing but the free tells the translator that the old one is gone.
  * x86_64-w64-mingw32-gcc -O2 -Wall arm64-freerace.c -o arm64-freerace.exe
  * arm64-freerace [seconds]. Exit code 1 when old code ran even once. "reused" has to be well above 0, or the run says
  * nothing. */
@@ -13,6 +14,8 @@
 
 enum { CODE = 4, PLAIN = 4, SLOTS = 65536 };
 static volatile LONG stop, wrong, runs, reused, next;
+static HANDLE sections[8];
+static volatile LONG mapped;
 static volatile LONG was_plain[SLOTS], was_code[SLOTS];
 
 static LONG slot( void *p ) { return ((ULONG_PTR)p >> 16) % SLOTS; }
@@ -62,6 +65,16 @@ static DWORD WINAPI code( void *arg )
         was_code[slot( p )] = 1;
         was_plain[slot( p )] = 0;
         VirtualFree( p, 0, MEM_RELEASE );
+        if (seed & 0x800000)
+        {
+            unsigned int i = (seed >> 12) % 8;
+            unsigned char *view = MapViewOfFileEx( sections[i], FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, 65536, p );
+
+            if (!view) continue;  /* another thread has the place already */
+            InterlockedIncrement( &mapped );
+            run( view + at, 0x70000000 + i, "code of a view" );
+            UnmapViewOfFile( view );
+        }
     }
     return 0;
 }
@@ -87,14 +100,22 @@ static DWORD WINAPI plain( void *arg )
 int main( int argc, char **argv )
 {
     HANDLE t[CODE + PLAIN];
-    int i;
+    int i, j;
 
+    for (i = 0; i < 8; i++)
+    {
+        unsigned char *view;
+        sections[i] = CreateFileMappingW( INVALID_HANDLE_VALUE, NULL, PAGE_EXECUTE_READWRITE, 0, 65536, NULL );
+        if (!(view = MapViewOfFile( sections[i], FILE_MAP_WRITE, 0, 0, 65536 ))) return 2;
+        for (j = 0; j < 16; j++) write_code( view + j * 4096, 0x70000000 + i );
+        UnmapViewOfFile( view );
+    }
     for (i = 0; i < CODE + PLAIN; i++)
         t[i] = CreateThread( NULL, 0, i < CODE ? code : plain, (void *)(ULONG_PTR)(i * 7919 + 1), 0, NULL );
     Sleep( (argc > 1 ? atoi( argv[1] ) : 10) * 1000 );
     stop = 1;
     if (WaitForMultipleObjects( CODE + PLAIN, t, TRUE, 20000 )) printf( "freerace: HANGS\n" ), wrong++;
-    printf( "freerace: %ld runs, %ld at a place used before, %ld wrong\n", runs, reused, wrong );
+    printf( "freerace: %ld runs, %ld at a place used before, %ld in views there, %ld wrong\n", runs, reused, mapped, wrong );
     fflush( stdout );
     TerminateProcess( GetCurrentProcess(), wrong ? 1 : 0 );
 }
