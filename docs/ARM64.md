@@ -764,7 +764,7 @@ that the code is wrong and the fix right, not how often it happens on a mac.
 - not here: new device names in winebus and hidclass as in the normal wine. 0 collisions of either in all these runs, and
   hidclass lets windows make the names here
 
-a6-beta20 (sources only, not built as a package): a6-beta19 with more fixes for programs that hang or crash, and a driver
+a6-beta20 (built 2027-01-02 from 2caecef, source only here): a6-beta19 with more fixes for programs that hang or crash, and a driver
 that can compile pipelines in the background.
 
 - `own/wine/0025`: a program that quits hung for good when a dll waited, while the program ends, for a lock, a condition
@@ -896,6 +896,8 @@ that can compile pipelines in the background.
   still in memory calls. `sp-exitrace.c` (MEASURED, linux build): 44 of 100 programs crashed or ended with the wrong code, 0 of
   600 after. with a lock left behind on purpose they still end, after 1.7 s. on the M5 (MEASURED): as arm64 126 of about 160
   wrong and 24 crash reports before, 0 of 900 after. as x86_64 and i686 under fex it never showed, before or after
+- the package on the M5 (MEASURED, 2027-01-02, title screen, no sound, one start each of ~4.5 min): a6-beta19 119.95 fps and 230-237% cpu,
+  a6-beta20 120.03 fps and 232-239%, memory the same, no error lines. nobody has played it yet, so nothing is known about the world
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
