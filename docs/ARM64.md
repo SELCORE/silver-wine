@@ -898,6 +898,10 @@ that can compile pipelines in the background.
   wrong and 24 crash reports before, 0 of 900 after. as x86_64 and i686 under fex it never showed, before or after
 - the package on the M5 (MEASURED, 2027-01-02, title screen, no sound, one start each of ~4.5 min): a6-beta19 119.95 fps and 230-237% cpu,
   a6-beta20 120.03 fps and 232-239%, memory the same, no error lines. nobody has played it yet, so nothing is known about the world
+- after that package, for the next one: own/wine 0064. `sp-exitmix.c`, programs that end while their threads work with files, the
+  registry, sockets, windows and the heap. MEASURED on the linux build: 39 of 164 programs wrong before (and 18 of 200 as i686), 0 of
+  1500 after (0 of 1800 as i686). not run on a mac yet. the rest of 1205 is not here: our killed threads have SIGQUIT blocked already,
+  the lock of the 64-bit heap under wow64 showed no difference, and the asserts in win32u's list of screens were never hit
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud

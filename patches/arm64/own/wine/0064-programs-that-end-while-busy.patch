@@ -1,0 +1,140 @@
+ntdll: a program that ends while its threads are busy ends, and the right way
+three things. the process heap is locked while the other threads are ended, like windows does, or the code that runs at exit gets a heap left halfway through an allocation (from the x86_64 wine of silver-palace-launcher, 1205). a killed thread that still holds one of the unix side's locks fails all its server calls until it lets go, before only the first one: the second one ended it with the lock taken, so this also helps after TerminateThread. a wait queue lock left behind by a 32-bit thread is taken after 0.1 s once the program's other threads were ended. signal_x86_64.c gets what signal_arm64.c has already, only the linux test build uses it. test: sp-exitmix.c
+---
+diff --git a/dlls/ntdll/heap.c b/dlls/ntdll/heap.c
+--- a/dlls/ntdll/heap.c
++++ b/dlls/ntdll/heap.c
+@@ -2311,6 +2311,38 @@
+ }
+ 
+ 
++/* take the process heap before the other threads are ended. The owner of the lock may be gone already
++ * (TerminateThread), so don't wait for one that keeps it: a lock that changes hands is alive. */
++BOOL heap_lock_for_exit(void)
++{
++    RTL_CRITICAL_SECTION *cs = &process_heap->cs;
++    HANDLE owner = NULL, current;
++    LARGE_INTEGER delay;
++    int i;
++
++    for (i = 0; i < 1000; i++)
++    {
++        if (RtlTryEnterCriticalSection( cs )) return TRUE;
++        current = ReadPointerAcquire( &cs->OwningThread );
++        if (!owner) owner = current;
++        else if (current && current != owner)
++        {
++            RtlEnterCriticalSection( cs );
++            return TRUE;
++        }
++        delay.QuadPart = -10000;
++        NtDelayExecution( FALSE, &delay );
++    }
++    WARN( "the process heap is locked by thread %p that doesn't let go\n", owner );
++    return FALSE;
++}
++
++void heap_unlock_for_exit(void)
++{
++    RtlLeaveCriticalSection( &process_heap->cs );
++}
++
++
+ /***********************************************************************
+  *           RtlUnlockHeap   (NTDLL.@)
+  *
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4065,10 +4065,16 @@
+  */
+ void WINAPI RtlExitUserProcess( DWORD status )
+ {
++    BOOL locked;
++
+     RtlEnterCriticalSection( &loader_section );
+     RtlAcquirePebLock();
+     exit_code = status;
++    /* as on Windows: a thread ended halfway through an allocation leaves a broken heap to the code that runs at exit */
++    locked = heap_lock_for_exit();
+     NtTerminateProcess( 0, status );
++    threads_were_ended = TRUE;
++    if (locked) heap_unlock_for_exit();
+     LdrShutdownProcess();
+     for (;;) NtTerminateProcess( GetCurrentProcess(), status );
+ }
+diff --git a/dlls/ntdll/ntdll_misc.h b/dlls/ntdll/ntdll_misc.h
+--- a/dlls/ntdll/ntdll_misc.h
++++ b/dlls/ntdll/ntdll_misc.h
+@@ -119,6 +119,11 @@
+     while (len--) *dst++ = (unsigned char)*src++;
+ }
+ 
++/* heap */
++extern BOOL heap_lock_for_exit(void);
++extern void heap_unlock_for_exit(void);
++extern BOOL threads_were_ended;
++
+ /* FLS data */
+ extern TEB_FLS_DATA *fls_alloc_data(void);
+ extern void heap_thread_detach(void);
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -848,6 +848,8 @@
+     return &futex_queues[(val >> 4) % ARRAY_SIZE(futex_queues)];
+ }
+ 
++BOOL threads_were_ended = FALSE;  /* by RtlExitUserProcess */
++
+ /* A thread killed while it holds a queue lock would leave the lock taken and every later wait or wake
+  * at that queue would spin forever. While a thread holds a lock (or is taking it) it marks byte 0 of
+  * TEB->ReservedForCodeCoverage; the unix side sees it and, instead of ending the thread, only sets
+@@ -857,6 +859,7 @@
+ static void spin_lock( LONG *lock )
+ {
+     volatile UCHAR *mark = (volatile UCHAR *)&NtCurrentTeb()->ReservedForCodeCoverage;
++    unsigned int tries = 0;
+ 
+     for (;;)
+     {
+@@ -864,6 +867,13 @@
+         if (!InterlockedCompareExchange( lock, -1, 0 )) return;
+         mark[0] = 0;
+         if (mark[1]) NtTerminateThread( NtCurrentThread(), 0 );
++        if (threads_were_ended)
++        {
++            /* the program ends and this is its last thread: a lock nobody gives back in 0.1 s is a dead one's */
++            LARGE_INTEGER delay = {.QuadPart = -10000};
++            if (++tries > 100) InterlockedExchange( lock, 0 );
++            else NtDelayExecution( FALSE, &delay );
++        }
+         YieldProcessor();
+     }
+ }
+diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -2534,6 +2534,7 @@
+     ucontext_t *sigcontext = _sigcontext;
+     struct thread_data *data = init_handler( sigcontext );
+ 
++    if (silver_futex_kill_deferred( data->teb )) { leave_handler( data, sigcontext ); return; }
+     if (is_inside_syscall( data, RSP_sig(sigcontext) )) abort_thread( 0 );
+     user_mode_abort_thread( 0, get_syscall_frame( data ));
+ }
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1755,8 +1755,9 @@
+     /* the macOS main thread runs the Cocoa run loop without a TEB and is never ended by a kill: it keeps
+      * running when the server drops it and parks itself on a SIGQUIT. nothing to defer */
+     if (is_macos_main_thread()) return FALSE;
+-    /* in an ntdll mutex or in malloc/free: ends when it leaves the last one (silver_held_leave) */
+-    if (data && data->silver_held > 0 && !data->silver_doomed)
++    /* in an ntdll mutex or in malloc/free: ends when it leaves the last one (silver_held_leave). Asked
++     * again for every server call it still makes until then, they all fail. */
++    if (data && data->silver_held > 0 && data->silver_doomed != 2)
+     {
+         data->silver_doomed = 1;
+         return TRUE;
