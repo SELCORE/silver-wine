@@ -868,7 +868,7 @@ that can compile pipelines in the background.
   thread waiting, an exception walk that never ended, x18 in contexts, memory calls into a process that crashes meanwhile,
   receives that finish at once, a signal inside malloc, a server crash when a process ends itself by ending another one.
   not taken: the return to emulated code without a signal (from metalsharp-wine, AGPL), the newer msync waits (they need
-  a rework our tree doesn't have), the thread pool and window changes (not looked at closely enough)
+  a rework our tree doesn't have), the window changes (not looked at closely enough). the thread pool ones are 0062
   `sp-badresult.c`: on the old tree the first call hung every other thread, with 0029 all four kinds work (MEASURED on the
   linux build). `sp-clockcall.c`: what the counter costs and if it is right
 - own/wine 0058: a big VirtualFree goes in steps, the other threads waited 24 ms per GB on the M5 (MEASURED, a6-beta19).
@@ -888,6 +888,9 @@ that can compile pipelines in the background.
   purpose give 29371 and 4 wrong. small command lists cost the same with and without it
 - 0058, 0060 and 0061 on the M5 (MEASURED, 512 MB): flush view 164 -> 0.05 ms, MEM_RESET 25 -> 0.03, decommit, release and heap
   free 10-11.6 -> 1.3-1.6, heap grow 12.7 -> 1.5. left: unmap section about 8, unmap file 6, protect 3
+- own/wine 0062: ten thread pool fixes from athei/wine of 2026-12-26 and 27 (in own/wine because they go on top of 0028 and 0039).
+  wine's own threadpool test of 7ba5ef2 (MEASURED, linux build): the old ntdll fails 25 checks and then hangs, with 0062 0 of 4908
+  in 3 runs. the first port was wrong (a restarted timeout on the other clock), that test caught it. not run on a mac yet
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
