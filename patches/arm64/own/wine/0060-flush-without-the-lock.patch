@@ -1,0 +1,25 @@
+ntdll: write a mapped file back without the memory lock
+silver_flush_unlocked of the x86_64 wine, the FlushViewOfFile part. every other thread's memory calls waited for msync: 56-99 ms for 512 MB on a mac
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index dbf7efaf..34d21637 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -7465,12 +7465,13 @@ NTSTATUS WINAPI NtFlushVirtualMemory( HANDLE process, LPCVOID *addr_ptr,
+     else
+     {
+         if (!size) size = view->size;
+-#ifdef MS_ASYNC
+-        if (msync( ROUND_ADDR( addr, host_page_mask ), ROUND_SIZE( addr, size, host_page_mask ), MS_ASYNC ))
+-            status = STATUS_NOT_MAPPED_DATA;
+-#endif
+     }
+     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++#ifdef MS_ASYNC
++    /* without the lock: macOS takes 56-99 ms for 512 MB, and no other thread could use its memory calls meanwhile */
++    if (view && msync( ROUND_ADDR( addr, host_page_mask ), ROUND_SIZE( addr, size, host_page_mask ), MS_ASYNC ))
++        status = STATUS_NOT_MAPPED_DATA;
++#endif
+     if (view)
+     {
+         *addr_ptr = addr;

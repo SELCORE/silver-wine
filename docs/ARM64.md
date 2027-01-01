@@ -873,6 +873,9 @@ that can compile pipelines in the background.
   linux build). `sp-clockcall.c`: what the counter costs and if it is right
 - own/wine 0058: a big VirtualFree goes in steps, the other threads waited 24 ms per GB on the M5 (MEASURED, a6-beta19).
   from the x86_64 wine (silver_big_free). after the fix only measured on linux: 13-17 ms down to 2.5-6 per GB
+- own/wine 0059 and 0060, also from the x86_64 wine: sound threads (xaudio2's mixing thread, "Pro Audio" ones) get the
+  priority of wine's own sound threads, and FlushViewOfFile no longer holds the memory lock. priority seen on linux (15), not
+  measured on a mac yet
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud

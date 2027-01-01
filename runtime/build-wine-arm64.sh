@@ -855,7 +855,7 @@ cmd_install() {
 # which is in the ones that have std::exception_ptr. The older msvcr* made from the same sources stay Mach9's.
 # dlls/msvcp90: own/wine/0042 changes nothing in msvcp100 to 120.
 # include/msctf.idl: own/wine/0055 adds two defines that only msctf uses.
-# dlls/xaudio2_7, libs/faudio: own/wine/0054, in what opens a sound device. xactengine* does too but is for xbox 360 era
+# dlls/xaudio2_7, libs/faudio: own/wine/0054 and 0059, in what opens a sound device and mixes. xactengine* does too but is for xbox 360 era
 # games and stays Mach9's; x3daudio* and xapofx* only calculate.
 ARM64_ALSO_BUILT="dlls/msvcrt 38d153920cd4027b303f8c600a6c2f80b76b4780 ucrtbase msvcr100 msvcr110 msvcr120 concrt140
 dlls/msvcp90 519038fc904fe33cd04a3c7e12fb0bf95e6a495c msvcp140
@@ -865,7 +865,7 @@ include/msctf.idl a86c2780e216d57c408695c0722c7f3bebcc4707 msctf
 include/wine/unixlib.h ad55eb16dfd95ce4ce8e2fd5564038a338562572 ntdll win32u
 include/winternl.h 399484089594a58c68c40fea9fc807972d3cdaba ntdll
 dlls/xaudio2_7 93de82cd8241ddb6e2ce616b77d19f27109ed6fe xaudio2_0 xaudio2_1 xaudio2_2 xaudio2_3 xaudio2_4 xaudio2_5 xaudio2_6 xaudio2_7 xaudio2_8 xaudio2_9
-libs/faudio/src/FAudio_platform_win32.c a63efed09a18401af8298c18bc6fe063c5b98f25 xaudio2_0 xaudio2_1 xaudio2_2 xaudio2_3 xaudio2_4 xaudio2_5 xaudio2_6 xaudio2_7 xaudio2_8 xaudio2_9"
+libs/faudio/src/FAudio_platform_win32.c 841e3e795ec69e2487ae0c506541f8d5353088dc xaudio2_0 xaudio2_1 xaudio2_2 xaudio2_3 xaudio2_4 xaudio2_5 xaudio2_6 xaudio2_7 xaudio2_8 xaudio2_9"
 
 # The Wine modules to package, one a line, from the paths that differ from the pinned commit in the tree as it is
 # (new files too): dlls/<module>/... -> <module>, programs/<name>/... -> <name>.exe, server/... -> wineserver, and
