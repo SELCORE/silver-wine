@@ -915,6 +915,7 @@ that can compile pipelines in the background.
   with `sp-killquery.c` as i686: nobody got an answer any more after 26 rounds, after it 0 of 2160. as x86_64 it was fine before
 - `sp-killcalls.c` does the same with files, folders, the registry, views, memory and process calls. nothing new found: every
   call still answers after 800 to 2000 rounds as x86_64 and 300 as i686, on the linux build
+  (with the waiting for locks of 0010 taken out on purpose, folders hang in round 0 and the process calls kill the program)
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
