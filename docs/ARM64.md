@@ -881,6 +881,10 @@ that can compile pipelines in the background.
   decommit, release and heap free 10 (0058), protect 3. reading, copying and deleting files hold nobody up
 - MEASURED on the M5 with 0028 to 0035 in: a clock call 39 -> 19 ns and right (sp-clockcall.c), sp-badresult.c hangs a6-beta19
   at the flush call and is fine now
+- fex 0014: with 0058 in, other threads' VirtualQuery waits 1-2 ms for a free of 1 GB instead of 24, their allocations still
+  waited for all of it (MEASURED on the M5). READ why: fex holds ThreadCreationMutex around every memory call. it lets go of it
+  now when the range holds no code. `arm64-freerace.c` looks for old code running at a reused place. compiled in the cloud,
+  not run with fex yet
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
