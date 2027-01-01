@@ -913,6 +913,8 @@ that can compile pipelines in the background.
   build, `sp-exitmix.c` now also reads the process list: 3 of 300 programs ended with the wrong code, after it 0 of 1200
 - own/wine 0068, also for the next one: threads of a 32-bit program ended in the middle of a call. MEASURED on the linux build
   with `sp-killquery.c` as i686: nobody got an answer any more after 26 rounds, after it 0 of 2160. as x86_64 it was fine before
+- `sp-killcalls.c` does the same with files, folders, the registry, views, memory and process calls. nothing new found: every
+  call still answers after 800 to 2000 rounds as x86_64 and 300 as i686, on the linux build
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud
