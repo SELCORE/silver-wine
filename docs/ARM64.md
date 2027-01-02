@@ -919,6 +919,9 @@ that can compile pipelines in the background.
 - own/wine 0069, also for the next one: an image with sections on top of each other could hang the program inside of macos for
   good, unkillable. seen with the normal wine on the mac (10 of 10 in a test without wine), READ to be the same code here. the
   fix only compiled on linux so far, where that part isn't used
+- own/wine 0070 and 0071, also for the next one: winhttp crashed on a request without a connection (`sp-noconnect.c`), and the
+  thread pool could be one thread short, callbacks stayed in the queue for good: 17 of 20 rounds of `sp-poolshort.c`, after it 0.
+  MEASURED on the linux build, x86_64 and i686
 - `check-patches.py` fails when a patch changes a shared header and ARM64_ALSO_BUILT doesn't name its modules
 - fex is athei/FEX of 2027-01-01 (d9520e01): code another thread wrote is picked up at cpuid, iret and serialize too.
   fex 0003 refreshed for it (its cache number is 67 now). both modules compile in the cloud

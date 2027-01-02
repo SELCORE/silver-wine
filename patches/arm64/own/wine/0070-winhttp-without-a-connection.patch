@@ -1,0 +1,56 @@
+winhttp: no crash on a request without a connection, or when the connection is cut off
+WinHttpWebSocketCompleteUpgrade and WinHttpWriteData used the connection without a look whether there is one. and a failed recv gave -1 bytes back, so the program was told that 4294967295 bytes are there to read. from the x86_64 wine of silver-palace-launcher (1212 and 1214). test: sp-noconnect.c
+---
+diff --git a/dlls/winhttp/net.c b/dlls/winhttp/net.c
+--- a/dlls/winhttp/net.c
++++ b/dlls/winhttp/net.c
+@@ -664,7 +664,11 @@
+         return ERROR_SUCCESS;
+     }
+ 
+-    if ((*recvd = sock_recv( conn->socket, buf, len, flags )) < 0) return WSAGetLastError();
++    if ((*recvd = sock_recv( conn->socket, buf, len, flags )) < 0)
++    {
++        *recvd = 0;  /* the caller adds it to what it has */
++        return WSAGetLastError();
++    }
+     return ERROR_SUCCESS;
+ }
+ 
+diff --git a/dlls/winhttp/request.c b/dlls/winhttp/request.c
+--- a/dlls/winhttp/request.c
++++ b/dlls/winhttp/request.c
+@@ -2154,6 +2154,7 @@
+     if (netconn->secure && !(request->server_cert = netconn_get_certificate( netconn )))
+     {
+         free( addressW );
++        request->netconn = NULL;
+         netconn_release( netconn );
+         return ERROR_WINHTTP_SECURE_FAILURE;
+     }
+@@ -3631,7 +3632,8 @@
+     DWORD ret;
+     int num_bytes;
+ 
+-    ret = netconn_send( request->netconn, buffer, to_write, &num_bytes, NULL );
++    if (!request->netconn) ret = ERROR_WINHTTP_INCORRECT_HANDLE_STATE;
++    else ret = netconn_send( request->netconn, buffer, to_write, &num_bytes, NULL );
+ 
+     if (async)
+     {
+diff --git a/dlls/winhttp/socket.c b/dlls/winhttp/socket.c
+--- a/dlls/winhttp/socket.c
++++ b/dlls/winhttp/socket.c
+@@ -134,6 +134,12 @@
+         SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_TYPE );
+         return NULL;
+     }
++    if (!request->netconn)  /* never connected, or the connection is gone */
++    {
++        release_object( &request->hdr );
++        SetLastError( ERROR_WINHTTP_INCORRECT_HANDLE_STATE );
++        return NULL;
++    }
+     if (!(socket = calloc( 1, sizeof(*socket) )))
+     {
+         release_object( &request->hdr );
