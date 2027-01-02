@@ -1,0 +1,194 @@
+imm32, rtworkq, dwrite, xaudio2, faudio: memory that stayed behind every time
+imm32: an input context that ends left the copy the ime keeps of it and its font, one font less for every text box, and a later context with the same handle got the old copy. rtworkq: the cleanup group of a work queue was never closed. dwrite: two lists of font files. xaudio2: a lock and a list entry of every engine. from the x86_64 wine of silver-palace-launcher (1217). test: sp-libstorm.c there, ime and mfown
+---
+diff --git a/dlls/dwrite/font.c b/dlls/dwrite/font.c
+--- a/dlls/dwrite/font.c
++++ b/dlls/dwrite/font.c
+@@ -3290,6 +3290,7 @@
+             release_fontfamily_data(collection->family_data[i]);
+         for (i = 0; i < collection->set.count; ++i)
+             release_fontset_entry(collection->set.entries[i]);
++        free(collection->set.entries);
+         free(collection->family_data);
+         free(collection);
+     }
+diff --git a/dlls/dwrite/main.c b/dlls/dwrite/main.c
+--- a/dlls/dwrite/main.c
++++ b/dlls/dwrite/main.c
+@@ -636,6 +636,7 @@
+ 
+     for (i = 0; i < factory->system_set.count; ++i)
+         release_fontset_entry(factory->system_set.entries[i]);
++    free(factory->system_set.entries);
+     memset(&factory->system_set, 0, sizeof(factory->system_set));
+ }
+ 
+diff --git a/dlls/imm32/ime.c b/dlls/imm32/ime.c
+--- a/dlls/imm32/ime.c
++++ b/dlls/imm32/ime.c
+@@ -524,6 +524,7 @@
+ 
+     if ((priv = ImmLockIMCC( ctx->hPrivate )))
+     {
++        if (priv->hfont) DeleteObject( priv->hfont );
+         memset( priv, 0, sizeof(*priv) );
+         ImmUnlockIMCC( ctx->hPrivate );
+     }
+@@ -532,6 +533,19 @@
+     return TRUE;
+ }
+ 
++/* the private data of our own IME goes, and the font it holds */
++void ime_destroy_private( HIMCC himcc )
++{
++    struct ime_private *priv;
++
++    if (himcc && (priv = ImmLockIMCC( himcc )))
++    {
++        if (priv->hfont) DeleteObject( priv->hfont );
++        ImmUnlockIMCC( himcc );
++    }
++    ImmDestroyIMCC( himcc );
++}
++
+ /* The host's input method forgets the letter it is putting together. */
+ static void ime_host_forget( INPUTCONTEXT *ctx )
+ {
+diff --git a/dlls/imm32/imm.c b/dlls/imm32/imm.c
+--- a/dlls/imm32/imm.c
++++ b/dlls/imm32/imm.c
+@@ -57,6 +57,7 @@
+     IMEINFO info;
+     WCHAR ui_class[17];
+     struct list input_contexts;
++    BOOL contexts_used; /* input_contexts took its reference */
+ 
+     BOOL (WINAPI *pImeInquire)(IMEINFO *, void *, DWORD);
+     BOOL (WINAPI *pImeConfigure)(HKL, HWND, DWORD, void *);
+@@ -429,6 +430,12 @@
+     return ret && ret->handle == handle ? ret : NULL;
+ }
+ 
++static void destroy_private( struct ime *ime, HIMCC himcc )
++{
++    if (ime->pImeSelect == ImeSelect) ime_destroy_private( himcc );
++    else ImmDestroyIMCC( himcc );
++}
++
+ /* lookup an IME from a HKL, must hold ime_cs */
+ static struct ime *find_ime_from_hkl( HKL hkl )
+ {
+@@ -452,7 +459,7 @@
+         if (!ime->pImeDestroy( 0 )) WARN( "ImeDestroy failed\n" );
+         LIST_FOR_EACH_ENTRY_SAFE( imc_entry, imc_next, &ime->input_contexts, struct imc_entry, entry )
+         {
+-            ImmDestroyIMCC( imc_entry->context.hPrivate );
++            destroy_private( ime, imc_entry->context.hPrivate );
+             free( imc_entry );
+         }
+     }
+@@ -616,7 +623,8 @@
+      * in the same way Windows does it, so it doesn't get destroyed and
+      * INPUTCONTEXT cache lost when keyboard layout is changed
+      */
+-    if (list_empty( &ime->input_contexts )) ime->refcount++;
++    if (!ime->contexts_used) ime->refcount++;
++    ime->contexts_used = TRUE;  /* stays, also when the last one is forgotten */
+ 
+     list_add_tail( &ime->input_contexts, &entry->entry );
+     LeaveCriticalSection( &ime_cs );
+@@ -698,6 +706,26 @@
+     return TRUE;
+ }
+ 
++/* what the IMEs remember of an input context goes with it. a later one can get the same handle */
++static void forget_input_context( HIMC himc )
++{
++    struct imc_entry *entry, *next;
++    struct ime *ime;
++
++    EnterCriticalSection( &ime_cs );
++    LIST_FOR_EACH_ENTRY( ime, &ime_list, struct ime, entry )
++    {
++        LIST_FOR_EACH_ENTRY_SAFE( entry, next, &ime->input_contexts, struct imc_entry, entry )
++        {
++            if (entry->himc != himc) continue;
++            list_remove( &entry->entry );
++            destroy_private( ime, entry->context.hPrivate );
++            free( entry );
++        }
++    }
++    LeaveCriticalSection( &ime_cs );
++}
++
+ static BOOL free_input_context_data( HIMC hIMC )
+ {
+     struct imc *data = query_imc_data( hIMC );
+@@ -708,6 +736,7 @@
+     TRACE( "Destroying %p\n", hIMC );
+ 
+     if ((ime = imc_select_ime( data ))) imc_release_ime( data, ime );
++    forget_input_context( hIMC );
+ 
+     ImmDestroyIMCC( data->IMC.hCompStr );
+     ImmDestroyIMCC( data->IMC.hCandInfo );
+@@ -785,7 +814,7 @@
+         FreeLibrary( ime->module );
+         LIST_FOR_EACH_ENTRY_SAFE( imc_entry, imc_next, &ime->input_contexts, struct imc_entry, entry )
+         {
+-            ImmDestroyIMCC( imc_entry->context.hPrivate );
++            destroy_private( ime, imc_entry->context.hPrivate );
+             free( imc_entry );
+         }
+ 
+diff --git a/dlls/imm32/imm_private.h b/dlls/imm32/imm_private.h
+--- a/dlls/imm32/imm_private.h
++++ b/dlls/imm32/imm_private.h
+@@ -36,6 +36,7 @@
+ #include "wine/list.h"
+ 
+ extern HMODULE imm32_module;
++extern void ime_destroy_private( HIMCC himcc );
+ 
+ /* MSIME messages */
+ extern UINT WM_MSIME_SERVICE;
+diff --git a/dlls/rtworkq/queue.c b/dlls/rtworkq/queue.c
+--- a/dlls/rtworkq/queue.c
++++ b/dlls/rtworkq/queue.c
+@@ -392,6 +392,7 @@
+         return FALSE;
+ 
+     CloseThreadpoolCleanupGroupMembers(queue->envs[0].CleanupGroup, FALSE, NULL);
++    CloseThreadpoolCleanupGroup(queue->envs[0].CleanupGroup);
+     CloseThreadpool(queue->pool);
+     queue->pool = NULL;
+ 
+diff --git a/dlls/xaudio2_7/xaudio_dll.c b/dlls/xaudio2_7/xaudio_dll.c
+--- a/dlls/xaudio2_7/xaudio_dll.c
++++ b/dlls/xaudio2_7/xaudio_dll.c
+@@ -1494,6 +1494,9 @@
+ 
+         free(This->cbs);
+ 
++        This->mst.lock.DebugInfo->Spare[0] = 0;
++        DeleteCriticalSection(&This->mst.lock);
++
+         This->lock.DebugInfo->Spare[0] = 0;
+         DeleteCriticalSection(&This->lock);
+ 
+diff --git a/libs/faudio/src/FAudio.c b/libs/faudio/src/FAudio.c
+--- a/libs/faudio/src/FAudio.c
++++ b/libs/faudio/src/FAudio.c
+@@ -196,6 +196,12 @@
+ 			destroy_voice(audio->master);
+ 		FAudio_OPERATIONSET_ClearAll(audio);
+ 		FAudio_StopEngine(audio);
++		while (audio->callbacks)
++		{
++			LinkedList *next = audio->callbacks->next;
++			audio->pFree(audio->callbacks);
++			audio->callbacks = next;
++		}
+ 		audio->pFree(audio->decoded_audio);
+ 		audio->pFree(audio->resampled_audio);
+ 		audio->pFree(audio->effect_output);
