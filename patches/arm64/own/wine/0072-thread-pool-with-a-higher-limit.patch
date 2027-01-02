@@ -1,0 +1,16 @@
+ntdll: callbacks that wait because of the thread limit of a pool run when the limit goes up
+SetThreadpoolThreadMaximum only wrote the number down. what was in the queue stood there until something else was submitted or a callback ended, for ever when they wait for each other. from the x86_64 wine of silver-palace-launcher (1215). test: sp-poolshort.c, every third round
+---
+diff --git a/dlls/ntdll/threadpool.c b/dlls/ntdll/threadpool.c
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -3209,6 +3209,9 @@
+     RtlEnterCriticalSection( &this->cs );
+     this->max_workers = max( maximum, 1 );
+     this->min_workers = min( this->min_workers, this->max_workers );
++    /* callbacks that are queued because of the old limit would wait for the next one that is submitted */
++    while (this->num_busy_workers > this->num_workers && this->num_workers < this->max_workers)
++        if (tp_new_worker_thread( this )) break;
+     RtlLeaveCriticalSection( &this->cs );
+ }
+ 
